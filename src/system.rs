@@ -6,6 +6,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     os::windows::{io::FromRawHandle, process::CommandExt},
+    path::PathBuf,
     process::Command,
     sync::{Mutex, atomic::{AtomicBool, Ordering::Relaxed}},
     time::Duration,
@@ -161,6 +162,60 @@ pub fn run_registry(commands: Vec<Vec<String>>, tolerant: bool) -> io::Result<()
         if !status.success() && !tolerant {
             return Err(io::Error::other(format!("reg {} falló", args.join(" "))));
         }
+    }
+    Ok(())
+}
+
+/// Dónde queda instalado: una carpeta del usuario, sin permisos de administrador.
+fn install_dir() -> io::Result<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA").ok_or_else(|| io::Error::other("falta LOCALAPPDATA"))?;
+    Ok(PathBuf::from(local).join("Programs").join("Explorador"))
+}
+
+fn start_menu_link() -> io::Result<PathBuf> {
+    let roaming = std::env::var_os("APPDATA").ok_or_else(|| io::Error::other("falta APPDATA"))?;
+    Ok(PathBuf::from(roaming).join(r"Microsoft\Windows\Start Menu\Programs\Explorador.lnk"))
+}
+
+/// Copia el programa (y mpv, si lo tiene) a su sitio, lo pone en el menú Inicio y lo deja por defecto.
+pub fn install() -> io::Result<()> {
+    let source = std::env::current_exe()?;
+    let dir = install_dir()?;
+    let target = dir.join("explorador.exe");
+    fs::create_dir_all(&dir)?;
+    if source != target {
+        fs::copy(&source, &target)?;
+    }
+    // mpv está junto al ejecutable o en la raíz del proyecto (dos niveles sobre target\release).
+    let mpv = source.ancestors().skip(1).take(3).map(|a| a.join(r"mpv\mpv.exe")).find(|p| p.is_file());
+    let installed_mpv = dir.join(r"mpv\mpv.exe");
+    if let Some(mpv) = mpv.filter(|m| *m != installed_mpv) {
+        fs::create_dir_all(dir.join("mpv"))?;
+        fs::copy(mpv, installed_mpv)?;
+    }
+    // Las rutas van por variables de entorno: así no hay que escaparlas dentro de la orden.
+    let script = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:EXPLORADOR_LINK); $s.TargetPath = $env:EXPLORADOR_EXE; $s.Save()";
+    let status = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", script])
+        .env("EXPLORADOR_LINK", start_menu_link()?)
+        .env("EXPLORADOR_EXE", &target)
+        .creation_flags(0x0800_0000)
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other("no se pudo crear el acceso del menú Inicio"));
+    }
+    run_registry(register_commands(&target.display().to_string(), true), false)
+}
+
+/// Deshace `install`. El ejecutable en marcha no se puede borrar a sí mismo: se avisa dónde queda.
+pub fn uninstall() -> io::Result<()> {
+    run_registry(unregister_commands(), true)?;
+    let _ = fs::remove_file(start_menu_link()?);
+    let dir = install_dir()?;
+    if std::env::current_exe()?.starts_with(&dir) {
+        println!("Borra a mano la carpeta {}", dir.display());
+    } else if dir.exists() {
+        fs::remove_dir_all(dir)?;
     }
     Ok(())
 }

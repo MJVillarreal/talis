@@ -1901,6 +1901,14 @@ fn main() {
         Some("--registrar") => register(system::register_commands(&exe, false), false),
         Some("--predeterminado") => register(system::register_commands(&exe, true), false),
         Some("--quitar-registro") => register(system::unregister_commands(), true),
+        Some(option @ ("--instalar" | "--desinstalar")) => {
+            let result = if option == "--instalar" { system::install() } else { system::uninstall() };
+            match &result {
+                Ok(()) => println!("Hecho."),
+                Err(e) => eprintln!("No se pudo: {e}"),
+            }
+            std::process::exit(i32::from(result.is_err()));
+        }
         _ => {}
     }
     // Una sola ventana: si ya hay una abierta, se le pasa la carpeta y esta se cierra.
