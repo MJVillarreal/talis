@@ -383,6 +383,14 @@ fn drive_menu(menu: PopupMenu, view: &WeakEntity<Explorer>, root: &Path, window:
     assemble(menu.min_w(px(230.0)).max_h(height), parts, view, window, cx)
 }
 
+/// Los accesos directos se muestran sin el `.lnk`, como en Windows.
+fn shown_name(name: &str) -> String {
+    match name.len().checked_sub(4).and_then(|at| name.split_at_checked(at)) {
+        Some((stem, ext)) if !stem.is_empty() && ext.eq_ignore_ascii_case(".lnk") => stem.to_owned(),
+        _ => name.to_owned(),
+    }
+}
+
 /// Monta las filas en el menú, con sus desplegables.
 fn assemble(mut menu: PopupMenu, parts: Vec<MenuPart>, view: &WeakEntity<Explorer>, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     for part in parts {
@@ -1157,7 +1165,7 @@ impl Explorer {
         )
     }
 
-    fn top_bar(&mut self, width: f32, selected: usize, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn top_bar(&mut self, width: f32, p: &Palette, cx: &mut Context<Self>) -> Div {
         const SPIN: f32 = 0.6;
         let spin = self.app.spin.filter(|t| self.animation > 0.0 && t.elapsed().as_secs_f32() < SPIN);
         let tab = &self.app.tabs[self.app.current];
@@ -1618,7 +1626,8 @@ impl Explorer {
                 let gone = leaving.contains(&row);
                 // Al cerrarse el hueco, lo de debajo sube.
                 let above = leaving.iter().filter(|&&r| r < row).count() as f32;
-                let name = e.name.clone();
+                let name = shown_name(&e.name);
+                let thumb = (!e.is_dir && extras::has_thumbnail(&e.path)).then(|| self.app.thumbs.get(&e.path)).flatten();
                 let third = match e.path.parent() {
                     Some(parent) if deep => parent.display().to_string(),
                     _ => e.kind(),
@@ -1647,12 +1656,14 @@ impl Explorer {
                             .gap(px(8.0))
                             .w(px(cols.name))
                             .px(px(8.0))
-                            .child(if hidden {
+                            .child(div().flex().flex_none().items_center().justify_center().size(px(22.0)).child(match thumb {
+                                Some(image) => {
+                                    img(image).opacity(if hidden { 0.5 } else { 1.0 }).max_w(px(22.0)).max_h(px(22.0)).rounded(px(3.0)).into_any_element()
+                                }
                                 // Los ocultos se ven desvanecidos (el icono mezclando colores, no con opacidad).
-                                theme::icon_faded(icon, 18.0, p.accent_text, if chosen { p.accent } else { p.surface })
-                            } else {
-                                theme::icon(icon, 18.0, p.accent_text)
-                            })
+                                None if hidden => theme::icon_faded(icon, 18.0, p.accent_text, if chosen { p.accent } else { p.surface }),
+                                None => theme::icon(icon, 18.0, p.accent_text),
+                            }))
                             .child(div().min_w_0().truncate().when(hidden, |d| d.opacity(0.5)).child(name)),
                     );
                 // Some(Some(ancho)): columna fija; Some(None): ocupa lo que sobra; None: no cabe y no se dibuja.
@@ -1702,7 +1713,7 @@ impl Explorer {
                 let (path, name, is_dir, kind) = (e.path.clone(), e.name.clone(), e.is_dir, e.icon());
                 let hidden = e.hidden;
                 let selected = self.app.selected.contains(&path);
-                let thumb = (!is_dir && extras::is_image(&path)).then(|| self.app.thumbs.get(&path)).flatten();
+                let thumb = (!is_dir && extras::has_thumbnail(&path)).then(|| self.app.thumbs.get(&path)).flatten();
                 let picture = match thumb {
                     Some(image) => {
                         let full = image.size(0);
@@ -1751,7 +1762,7 @@ impl Explorer {
                             .line_clamp(2)
                             .text_ellipsis()
                             .when(hidden, |d| d.opacity(0.5))
-                            .child(name),
+                            .child(shown_name(&name)),
                     );
                 cells = cells.child(self.item(cell, row, &targets, cx));
             }
@@ -2917,7 +2928,7 @@ impl Render for Explorer {
         let p = theme::palette(self.dark);
         let width = f32::from(window.viewport_size().width);
         let title_bar = self.title_bar(width, window, &p, cx);
-        let top_bar = self.top_bar(width, selected, &p, cx);
+        let top_bar = self.top_bar(width, &p, cx);
         let sidebar = self.sidebar(&p, cx);
         let split = self.app.other.is_some();
         // Reparto del ancho. Al cerrarse un panel, el suyo se encoge hasta 0 y el divisor desaparece.

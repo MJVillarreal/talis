@@ -161,6 +161,55 @@ pub fn is_image(path: &Path) -> bool {
     )
 }
 
+/// Programas y accesos directos: su miniatura es el icono que les pone Windows.
+fn has_own_icon(path: &Path) -> bool {
+    matches!(kind(path).as_str(), "exe" | "lnk" | "msi")
+}
+
+/// Lo que en la lista y en la cuadrícula se ve con su propio dibujo.
+pub fn has_thumbnail(path: &Path) -> bool {
+    is_image(path) || has_own_icon(path)
+}
+
+/// El icono que Windows muestra para este archivo (`IShellItemImageFactory`). El hilo ha de tener COM.
+fn shell_icon(path: &Path) -> Option<Arc<RenderImage>> {
+    use std::{ffi::c_void, os::windows::ffi::OsStrExt as _};
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+    const IID_IMAGE_FACTORY: Guid = Guid(0xbcc1_8b79, 0xba16, 0x442f, [0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b]);
+    #[repr(C)]
+    struct Size(i32, i32);
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHCreateItemFromParsingName(path: *const u16, context: *mut c_void, iid: *const Guid, out: *mut *mut c_void) -> i32;
+    }
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn DeleteObject(object: isize) -> i32;
+    }
+    const SIIGBF_ICONONLY: u32 = 0x4;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    unsafe {
+        let mut factory: *mut c_void = std::ptr::null_mut();
+        if SHCreateItemFromParsingName(wide.as_ptr(), std::ptr::null_mut(), &IID_IMAGE_FACTORY, &mut factory) < 0 || factory.is_null() {
+            return None;
+        }
+        let table = *factory.cast::<*const usize>();
+        // Método 3: GetImage(tamaño, opciones, &bitmap). Método 2: Release.
+        let get: unsafe extern "system" fn(*mut c_void, Size, u32, *mut isize) -> i32 = std::mem::transmute(*table.add(3));
+        let release: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*table.add(2));
+        let mut bitmap = 0isize;
+        let got = get(factory, Size(128, 128), SIIGBF_ICONONLY, &mut bitmap);
+        release(factory);
+        if got < 0 {
+            return None;
+        }
+        let icon = crate::shellmenu::icon_of(bitmap);
+        DeleteObject(bitmap);
+        icon.map(|i| i.0)
+    }
+}
+
 /// Lo que reproduce mpv. Sin `.ts`: casi siempre es código.
 fn is_media(path: &Path) -> bool {
     matches!(
@@ -216,6 +265,9 @@ fn vector(path: &Path, max: u32) -> Option<Arc<RenderImage>> {
 }
 
 fn thumbnail(path: &Path, max: u32) -> Option<Arc<RenderImage>> {
+    if has_own_icon(path) {
+        return shell_icon(path);
+    }
     if kind(path) == "svg" {
         return vector(path, max);
     }
@@ -670,6 +722,12 @@ impl Thumbs {
         let (ask, asked) = mpsc::channel::<PathBuf>();
         let (send, done) = mpsc::channel();
         std::thread::spawn(move || {
+            #[link(name = "ole32")]
+            unsafe extern "system" {
+                fn OleInitialize(reserved: *mut std::ffi::c_void) -> i32;
+                fn OleUninitialize();
+            }
+            unsafe { OleInitialize(std::ptr::null_mut()) };
             // Termina solo cuando se descarta `Thumbs`.
             for path in asked {
                 let image = thumbnail(&path, 256);
@@ -678,6 +736,7 @@ impl Thumbs {
                 }
                 wake.ping();
             }
+            unsafe { OleUninitialize() };
         });
         Self { ask, done, cache: HashMap::new() }
     }
@@ -815,6 +874,17 @@ pub fn watch(path: &Path, wake: Wake) -> Option<Watch> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_programa_tiene_su_icono() {
+        #[link(name = "ole32")]
+        unsafe extern "system" {
+            fn OleInitialize(reserved: *mut std::ffi::c_void) -> i32;
+        }
+        unsafe { OleInitialize(std::ptr::null_mut()) };
+        let windows = std::env::var("WINDIR").unwrap();
+        assert!(thumbnail(&Path::new(&windows).join("explorer.exe"), 256).is_some());
+    }
 
     /// Un aviso que no llega a nadie: las pruebas no tienen ventana.
     fn quiet() -> Wake {

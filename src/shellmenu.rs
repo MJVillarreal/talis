@@ -126,7 +126,7 @@ impl PartialEq for Icon {
 
 /// Convierte el HBITMAP que adjunta Windows a una orden del menú. Los valores pequeños (1 a 11, y -1)
 /// no son imágenes sino marcas especiales ("dibújalo tú"), y esas no se leen.
-unsafe fn icon_of(bitmap: isize) -> Option<Icon> {
+pub(crate) unsafe fn icon_of(bitmap: isize) -> Option<Icon> {
     if bitmap <= 11 {
         return None;
     }
