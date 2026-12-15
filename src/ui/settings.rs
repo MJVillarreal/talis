@@ -327,19 +327,41 @@ impl Explorer {
 
     pub(super) fn settings_view(&mut self, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
         let c = self.app.config.clone();
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .w_full()
-            .max_w(px(900.0))
-            .pb(px(40.0))
-            .child(div().flex().items_center().gap(px(10.0)).pt(px(6.0)).child(lucide(Lucide::Settings, 20.0)).child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(20.0)).child("Configuración")))
-            .child(self.general_section(&c, p, cx))
-            .child(self.menu_section(&c, window, p, cx))
-            .child(self.toolbar_section(&c, window, p, cx))
-            .child(self.shortcuts_section(&c, p, cx))
-            .child(self.footer(p, cx));
+        let title = div().flex().items_center().gap(px(10.0)).pt(px(6.0)).child(lucide(Lucide::Settings, 20.0)).child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(20.0)).child("Configuración"));
+        let general = self.general_section(&c, p, cx);
+        let menus = self.menu_section(&c, window, p, cx);
+        let toolbar = self.toolbar_section(&c, window, p, cx);
+        let shortcuts = self.shortcuts_section(&c, p, cx);
+        let footer = self.footer(p, cx);
+        let column = || div().flex().flex_col().gap(px(14.0)).flex_1().min_w_0();
+        // Con mucho ancho, dos columnas: lo general y la barra a un lado, y los menús y atajos al otro.
+        let wide = f32::from(window.viewport_size().width) >= 1400.0;
+        let content = if wide {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .w_full()
+                .max_w(px(1760.0))
+                .pb(px(40.0))
+                .child(title)
+                .child(div().flex().items_start().gap(px(14.0)).child(column().child(general).child(toolbar).child(shortcuts)).child(column().child(menus)))
+                .child(footer)
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .w_full()
+                .max_w(px(900.0))
+                .pb(px(40.0))
+                .child(title)
+                .child(general)
+                .child(menus)
+                .child(toolbar)
+                .child(shortcuts)
+                .child(footer)
+        };
         div().flex().flex_1().min_h_0().px(px(12.0)).pt(px(8.0)).child(div().id("configuracion").size_full().overflow_y_scroll().child(content))
     }
 
