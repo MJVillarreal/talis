@@ -32,6 +32,8 @@ unsafe extern "system" {
     fn IsIconic(hwnd: isize) -> i32;
     fn ShowWindow(hwnd: isize, command: i32) -> i32;
     fn SetForegroundWindow(hwnd: isize) -> i32;
+    fn SetWindowLongPtrW(hwnd: isize, index: i32, value: isize) -> isize;
+    fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
 }
 
 fn user() -> String {
@@ -118,6 +120,19 @@ pub fn raise(hwnd: isize) {
             ShowWindow(hwnd, RESTORE);
         }
         SetForegroundWindow(hwnd);
+    }
+}
+
+/// Deja la ventana sin el marco que Windows pone a una creada sin estilo (lo hace GPUI con las
+/// emergentes): sin esto se ve un borde alrededor de lo transparente.
+pub fn remove_frame(hwnd: isize) {
+    const GWL_STYLE: i32 = -16;
+    const WS_POPUP_VISIBLE: u32 = 0x9000_0000;
+    // NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | FRAMECHANGED
+    const REFRAME: u32 = 0x1 | 0x2 | 0x4 | 0x10 | 0x20;
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP_VISIBLE as i32 as isize);
+        SetWindowPos(hwnd, 0, 0, 0, 0, 0, REFRAME);
     }
 }
 

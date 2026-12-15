@@ -359,6 +359,7 @@ fn toggle(open: &Open, programs: &Programs, thumbs: &Rc<RefCell<extras::Thumbs>>
         };
         let _ = handle.update(cx, |_, window, _| {
             if let Ok(RawWindowHandle::Win32(native)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+                system::remove_frame(native.hwnd.get());
                 system::raise(native.hwnd.get());
             }
         });
