@@ -1,0 +1,3 @@
+# MinGW (w64devkit) aporta dlltool para el toolchain GNU.
+[build]
+rustflags = ["-Cdlltool=C:/Users/Juani/w64devkit/bin/dlltool.exe"]
