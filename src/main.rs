@@ -36,9 +36,11 @@ struct Entry {
 impl Entry {
     fn kind(&self) -> String {
         if self.is_dir {
-            return "Carpeta de archivos".into();
+            return "Carpeta".into();
         }
         match self.path.extension() {
+            Some(e) if e.eq_ignore_ascii_case("lnk") => "Acceso directo".into(),
+            Some(e) if e.eq_ignore_ascii_case("exe") => "Aplicación".into(),
             Some(e) => format!("Archivo {}", e.to_string_lossy().to_uppercase()),
             None => "Archivo".into(),
         }
@@ -102,13 +104,27 @@ fn format_size(bytes: u64) -> String {
 }
 
 fn format_date(time: Option<SystemTime>) -> String {
-    time.and_then(|t| jiff::Timestamp::try_from(t).ok())
-        .map(|t| {
-            t.to_zoned_datetime(jiff::tz::TimeZone::system())
-                .strftime("%d/%m/%Y %H:%M")
-                .to_string()
-        })
-        .unwrap_or_default()
+    let local = |t: SystemTime| jiff::Timestamp::try_from(t).ok().map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).datetime());
+    match (time.and_then(local), local(SystemTime::now())) {
+        (Some(then), Some(now)) => date_label(then, now.date()),
+        _ => String::new(),
+    }
+}
+
+/// "Hoy, 23:15", "Ayer, 09:02", "5 dic, 23:09" y, de otros años, "5 dic 2025".
+fn date_label(then: jiff::civil::DateTime, today: jiff::civil::Date) -> String {
+    const MONTHS: [&str; 12] = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+    let (date, time) = (then.date(), format!("{:02}:{:02}", then.hour(), then.minute()));
+    let month = MONTHS[date.month() as usize - 1];
+    if date == today {
+        format!("Hoy, {time}")
+    } else if today.yesterday().ok() == Some(date) {
+        format!("Ayer, {time}")
+    } else if date.year() == today.year() {
+        format!("{} {month}, {time}", date.day())
+    } else {
+        format!("{} {month} {}", date.day(), date.year())
+    }
 }
 
 fn title(path: &Path) -> String {
@@ -1888,6 +1904,16 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn las_fechas_se_dicen_como_se_hablan() {
+        let today = jiff::civil::date(2026, 1, 1);
+        let at = |y, m, d| date_label(jiff::civil::datetime(y, m, d, 9, 5, 0, 0), today);
+        assert_eq!(at(2026, 1, 1), "Hoy, 09:05");
+        assert_eq!(at(2025, 12, 31), "Ayer, 09:05");
+        assert_eq!(at(2025, 12, 5), "5 dic 2025");
+        assert_eq!(date_label(jiff::civil::datetime(2026, 1, 5, 23, 9, 0, 0), jiff::civil::date(2026, 3, 1)), "5 ene, 23:09");
+    }
 
     #[test]
     fn el_texto_se_parte_en_lineas_tramo_a_tramo() {
