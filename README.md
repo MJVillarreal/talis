@@ -54,6 +54,11 @@ La versión anterior, sobre egui, es el primer commit del historial.
   busca en la ruta (`program files\micro`).
 - Se puede desactivar en Configuración. No necesita permisos de administrador.
 
+### Lanzador (`Win+Alt+Espacio`)
+- Una barra flotante para buscar y abrir programas, también los de la Microsoft Store. Flechas para
+  elegir, `Intro` para abrir, `Esc` o clic fuera para cerrar.
+- Lo instala `--instalar`: queda en segundo plano y arranca con la sesión (`--lanzador`).
+
 ### Vista dividida (`Ctrl+Mayús+S`)
 - Dos paneles, cada uno con su carpeta, pestañas, selección y orden. El panel con la línea de color
   es el activo: la barra de direcciones, la caja de búsqueda y los atajos actúan sobre él.

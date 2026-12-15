@@ -3,6 +3,7 @@
 mod config;
 mod extras;
 mod index;
+mod launcher;
 mod ops;
 mod player;
 mod recycle;
@@ -2017,6 +2018,7 @@ fn main() {
             }
             std::process::exit(i32::from(result.is_err()));
         }
+        Some("--lanzador") => return launcher::run(),
         _ => {}
     }
     // Una sola ventana: si ya hay una abierta, se le pasa la carpeta y esta se cierra.

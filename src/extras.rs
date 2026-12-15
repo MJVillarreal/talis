@@ -163,7 +163,7 @@ pub fn is_image(path: &Path) -> bool {
 
 /// Programas y accesos directos: su miniatura es el icono que les pone Windows.
 fn has_own_icon(path: &Path) -> bool {
-    matches!(kind(path).as_str(), "exe" | "lnk" | "msi")
+    matches!(kind(path).as_str(), "exe" | "lnk" | "msi") || path.starts_with("shell:AppsFolder")
 }
 
 /// Lo que en la lista y en la cuadrícula se ve con su propio dibujo.
@@ -172,7 +172,7 @@ pub fn has_thumbnail(path: &Path) -> bool {
 }
 
 /// El icono que Windows muestra para este archivo (`IShellItemImageFactory`). El hilo ha de tener COM.
-fn shell_icon(path: &Path) -> Option<Arc<RenderImage>> {
+pub fn shell_icon(path: &Path) -> Option<Arc<RenderImage>> {
     use std::{ffi::c_void, os::windows::ffi::OsStrExt as _};
     #[repr(C)]
     struct Guid(u32, u16, u16, [u8; 8]);

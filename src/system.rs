@@ -46,14 +46,19 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-/// `true` si esta es la primera ventana del usuario. La marca dura hasta que el proceso termina.
-pub fn first_instance() -> bool {
-    let name = wide(&format!("Local\\Explorador-{}", user()));
-    let first = unsafe {
+/// `true` si ningún otro proceso del usuario tiene ya esta marca. Dura hasta que el proceso termina.
+pub fn claim(what: &str) -> bool {
+    let name = wide(&format!("Local\\{what}-{}", user()));
+    unsafe {
         let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         const ALREADY_EXISTS: u32 = 183;
         handle.is_null() || GetLastError() != ALREADY_EXISTS
-    };
+    }
+}
+
+/// `true` si esta es la primera ventana del usuario.
+pub fn first_instance() -> bool {
+    let first = claim("Explorador");
     OWNER.store(first, Relaxed);
     first
 }
@@ -177,12 +182,23 @@ fn start_menu_link() -> io::Result<PathBuf> {
     Ok(PathBuf::from(roaming).join(r"Microsoft\Windows\Start Menu\Programs\Explorador.lnk"))
 }
 
+/// Lo que arranca con la sesión del usuario.
+const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const LAUNCHER: &str = "ExploradorLanzador";
+
+/// Cierra el lanzador en marcha (y nada más), para poder reemplazar el ejecutable.
+fn stop_launcher() {
+    let script = "Get-CimInstance Win32_Process -Filter \"name='explorador.exe'\" | Where-Object CommandLine -like '*--lanzador*' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; Wait-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }";
+    let _ = Command::new("powershell.exe").args(["-NoProfile", "-Command", script]).creation_flags(0x0800_0000).status();
+}
+
 /// Copia el programa (y mpv, si lo tiene) a su sitio, lo pone en el menú Inicio y lo deja por defecto.
 pub fn install() -> io::Result<()> {
     let source = std::env::current_exe()?;
     let dir = install_dir()?;
     let target = dir.join("explorador.exe");
     fs::create_dir_all(&dir)?;
+    stop_launcher();
     if source != target {
         fs::copy(&source, &target)?;
     }
@@ -204,12 +220,19 @@ pub fn install() -> io::Result<()> {
     if !status.success() {
         return Err(io::Error::other("no se pudo crear el acceso del menú Inicio"));
     }
-    run_registry(register_commands(&target.display().to_string(), true), false)
+    run_registry(register_commands(&target.display().to_string(), true), false)?;
+    let autostart = format!("\"{}\" --lanzador", target.display());
+    run_registry(vec![["add", RUN, "/v", LAUNCHER, "/d", &autostart, "/f"].map(String::from).to_vec()], false)?;
+    // Y ya en marcha, sin esperar a reiniciar la sesión.
+    Command::new(target).arg("--lanzador").spawn()?;
+    Ok(())
 }
 
 /// Deshace `install`. El ejecutable en marcha no se puede borrar a sí mismo: se avisa dónde queda.
 pub fn uninstall() -> io::Result<()> {
     run_registry(unregister_commands(), true)?;
+    run_registry(vec![["delete", RUN, "/v", LAUNCHER, "/f"].map(String::from).to_vec()], true)?;
+    stop_launcher();
     let _ = fs::remove_file(start_menu_link()?);
     let dir = install_dir()?;
     if std::env::current_exe()?.starts_with(&dir) {
