@@ -9,6 +9,8 @@ clipboard-win = { version = "5", features = ["std"] }
 futures = "0.3"
 gpui = "0.3.0"
 gpui-component = "1.0.0"
+# Los iconos que la librería dibuja ella misma (el chevron de los submenús, etc.).
+gpui-kit-assets = "1.0.0"
 gpui_platform = "0.3.0"
 hayro = "0.10.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff", "ico"] }
@@ -18,7 +20,9 @@ notify = "9.0.0"
 opener = "0.9.0"
 raw-window-handle = "0.6"
 resvg = "0.51.0"
+serde = { version = "1", features = ["derive"] }
 sevenz-rust2 = "0.28.0"
+toml = "0.8"
 trash = "5.4.2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
