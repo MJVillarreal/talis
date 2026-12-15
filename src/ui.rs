@@ -480,6 +480,7 @@ impl Explorer {
         app.restore(saved);
         app.open_arg();
         app.load();
+        app.refresh_volumes();
         // Lo que terminan otros hilos llega aquí.
         cx.spawn_in(window, async move |this, cx| {
             while woken.next().await.is_some() {
@@ -1421,16 +1422,20 @@ impl Explorer {
                 }
             }))
             .child(self.favorites_header(section("Favoritos"), cx));
-        let mut drives = false;
+        let volumes = self.app.volumes.lock().map(|v| v.clone()).unwrap_or_default();
+        let favorites = self.app.favorites.len();
         let accent = p.accent_text;
         for (i, (icon, label, path)) in self.app.places.clone().into_iter().enumerate() {
-            if !drives && i > self.app.favorites.len() && matches!(icon, Icon::Drive) {
-                drives = true;
+            if i == favorites {
                 list = list.child(section("Unidades"));
             }
             let current = dir == path;
             let target = path.clone();
-            let pinned = (1..=self.app.favorites.len()).contains(&i);
+            let pinned = i < favorites;
+            // De un disco se muestra su nombre y cuánto lleva ocupado.
+            let volume = volumes.iter().find(|v| v.root == path);
+            let label = volume.map_or(label, |v| v.name.clone());
+            let used = volume.filter(|v| v.total > 0).map(|v| v.total.saturating_sub(v.free) as f32 / v.total as f32);
             let view = cx.entity().downgrade();
             let menu_path = path.clone();
             let menu_open = self.sidebar_menu.as_ref() == Some(&path);
@@ -1440,9 +1445,9 @@ impl Explorer {
             // Tras reordenar, la fila parte de donde estaba y se desliza a su sitio.
             let slide = match (&self.app.reordered, pinned) {
                 (Some((t, old)), true) => {
-                    let was = old.iter().position(|f| f == &path).unwrap_or(i - 1);
+                    let was = old.iter().position(|f| f == &path).unwrap_or(i);
                     let left = 1.0 - (t.elapsed().as_secs_f32() / REORDER).min(1.0);
-                    (was as f32 - (i - 1) as f32) * 31.0 * left * left * left
+                    (was as f32 - i as f32) * 31.0 * left * left * left
                 }
                 _ => 0.0,
             };
@@ -1456,7 +1461,7 @@ impl Explorer {
                 .flex_none()
                 .items_center()
                 .gap(px(9.0))
-                .h(px(30.0))
+                .h(px(if used.is_some() { 40.0 } else { 30.0 }))
                 .px(px(10.0))
                 .rounded(px(8.0))
                 .map(|r| match (current, menu_open) {
@@ -1466,7 +1471,12 @@ impl Explorer {
                     (false, false) => r.hover(|s| s.bg(rgb(p.hover))),
                 })
                 .child(theme::icon(icon, 17.0, p.accent_text))
-                .child(div().truncate().child(label))
+                .child(div().flex().flex_col().flex_1().min_w_0().gap(px(4.0)).child(div().truncate().child(label)).when_some(used, |d, ratio| {
+                    // Como en "Este equipo": rojo cuando queda menos del 10 %.
+                    d.child(div().h(px(3.0)).w_full().rounded(px(2.0)).bg(rgb(p.track)).child(
+                        div().h_full().w(gpui::relative(ratio)).rounded(px(2.0)).bg(rgb(if ratio > 0.9 { p.danger } else { p.accent })),
+                    ))
+                }))
                 .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Go(target.clone()), cx)));
             let row = self.droppable(row, path, cx);
             let row = match pinned {

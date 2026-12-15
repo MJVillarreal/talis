@@ -23,7 +23,9 @@ La versión anterior, sobre egui, es el primer commit del historial.
 ### Navegación
 - Pestañas (se cierran con la rueda), historial atrás y adelante, subir de nivel.
 - Ruta por tramos que se puede escribir a mano.
-- Accesos rápidos y discos en el panel lateral.
+- Panel lateral con favoritos y unidades, cada disco con su nombre y una barra de espacio usado.
+- Una sola barra arriba; los botones sobre archivos salen abajo a la derecha al seleccionar.
+- Las imágenes se ven en miniatura y los programas y accesos directos, con su icono.
 - Lista de detalles con columnas ordenables y de ancho ajustable, o vista de iconos con miniaturas.
   `Ctrl` + rueda cambia el tamaño de los iconos.
 - Filtro mientras se escribe en el buscador; con `Intro` busca también en subcarpetas
@@ -123,7 +125,7 @@ mano: se recarga solo al guardarlo y, si está mal escrito, avisa y conserva lo 
 - **General:** tema, animaciones, vista inicial, archivos ocultos, tamaño de iconos y velocidad del doble clic.
 - **Menú contextual:** qué entradas lleva (de serie, tus comandos y las órdenes de Windows en
   «Más opciones»), en qué orden (arrastrando) y cómo es el menú del hueco de la lista.
-- **Barra de herramientas:** los botones de la cápsula y cuáles de los demás se ven.
+- **Barra de herramientas:** los botones de acción y cuáles de los demás se ven.
 - **Atajos:** todos los de serie se pueden cambiar o quitar (se graban pulsando las teclas), con aviso si dos se repiten.
 - **Comandos propios:** lanzan un programa con lo seleccionado. En los argumentos valen `{path}`,
   `{paths}` (todos, como argumentos separados), `{name}`, `{stem}`, `{ext}`, `{parent}`, `{dir}` y

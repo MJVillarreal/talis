@@ -595,11 +595,15 @@ fn favorite(path: &Path) -> (Icon, String) {
 }
 
 fn places(favorites: &[PathBuf]) -> Vec<(Icon, String, PathBuf)> {
-    let mut list = vec![(Icon::Symbol(Lucide::Computer), THIS_PC.to_owned(), PathBuf::from(THIS_PC))];
-    for path in favorites {
-        let (icon, label) = favorite(path);
-        list.push((icon, label, path.clone()));
-    }
+    // Primero los favoritos (su posición en la lista es la misma que en `favorites`) y luego las unidades.
+    let mut list: Vec<_> = favorites
+        .iter()
+        .map(|path| {
+            let (icon, label) = favorite(path);
+            (icon, label, path.clone())
+        })
+        .collect();
+    list.push((Icon::Symbol(Lucide::Computer), THIS_PC.to_owned(), PathBuf::from(THIS_PC)));
     for letter in 'A'..='Z' {
         let drive = PathBuf::from(format!("{letter}:\\"));
         if drive.exists() {
@@ -964,6 +968,16 @@ impl App {
         let real = targets.first().is_some_and(|p| zips::split(p).is_none());
         self.shell = if real { shellmenu::ShellMenu::new(&targets) } else { None };
         self.shell_items = self.shell.as_ref().map(shellmenu::ShellMenu::entries).unwrap_or_default();
+    }
+
+    /// Nombre y espacio de los discos, sin esperar (lo pinta el panel lateral).
+    fn refresh_volumes(&self) {
+        let (disks, wake) = (self.volumes.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let found = volumes();
+            *disks.lock().unwrap() = found;
+            wake.ping();
+        });
     }
 
     /// Las órdenes de Windows para una unidad (BitLocker, Formatear, Expulsar, Propiedades...).
@@ -1360,6 +1374,7 @@ impl App {
             }
             Action::Reload => {
                 self.places = places(&self.favorites);
+                self.refresh_volumes();
                 self.spin = Some(Instant::now());
                 self.load();
             }
