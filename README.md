@@ -11,7 +11,7 @@ Direct3D 11.
 
 El paso de egui a GPUI es reciente:
 
-- La pantalla principal se ve como antes y los 11 tests pasan.
+- La pantalla principal se ve como antes y los tests pasan (`cargo test --release`).
 - **Sin probar todavía en GPUI:** menú contextual, diálogos, vista previa, reproductor, vista de
   iconos, arrastrar y soltar y los atajos de teclado.
 - **Sin medir todavía** el tiempo de apertura ni la memoria de la aplicación completa en GPUI.
@@ -43,17 +43,32 @@ La versión anterior, sobre egui, es el primer commit del historial.
   carpeta, se abre. También se puede soltar desde otros programas; todavía no hacia ellos.
 - ZIP, RAR y 7z se abren como carpetas de solo lectura.
 
+### Búsqueda en todo el equipo
+- El selector **Aquí / Equipo** de la caja de búsqueda (o `Ctrl+Mayús+F`) busca en todos los discos fijos
+  mientras escribes, con un índice de nombres en memoria que se construye en segundo plano (unos 40 s la
+  primera vez, unos 75 MB por millón y medio de archivos) y se refresca cada 15 minutos.
+- Varias palabras: todas deben aparecer en el nombre, sin distinguir mayúsculas. Una palabra con `\` se
+  busca en la ruta (`program files\micro`).
+- Se puede desactivar en Configuración. No necesita permisos de administrador.
+
+### Vista dividida (`Ctrl+Mayús+S`)
+- Dos paneles, cada uno con su carpeta, pestañas, selección y orden. El panel con la línea de color
+  es el activo: la barra de direcciones, la caja de búsqueda y los atajos actúan sobre él.
+- Para pasar archivos de un panel al otro, **arrástralos** (mover; con `Ctrl`, copiar). También se
+  puede soltar sobre una carpeta de la lista.
+- No se recuerda al cerrar el programa, y una búsqueda de un panel se cierra al pasar al otro.
+
 ### Vista previa (`Espacio`)
 
 | Tipo | Qué muestra |
 |------|-------------|
 | PNG, JPG, BMP, TIFF, ICO, SVG | La imagen |
-| GIF, WebP | La animación (hasta 200 fotogramas) |
-| PDF | Las 10 primeras páginas |
+| GIF, WebP | El primer fotograma al instante y la animación completa después (hasta 192 MB de fotogramas) |
+| PDF | Todas las páginas: se dibujan según te desplazas (la que ves, las 2 siguientes y las 2 anteriores) |
 | DOCX, PPTX, ODT, ODP | Solo el texto |
-| XLSX, XLS, XLSM, XLSB, ODS | Las primeras 100 filas de 3 hojas |
+| XLSX, XLS, XLSM, XLSB, ODS | Todas las hojas en pestañas, como cuadrícula con desplazamiento (hasta 200.000 filas por hoja) |
 | Vídeo y audio | Reproductor con pausa, línea de tiempo y silencio |
-| Texto y código | Los primeros 32 KB. En HTML, además, "Abrir en el navegador" |
+| Texto y código | Se lee por tramos de 256 KB según te desplazas (hasta 48 MB). En HTML, además, "Abrir en el navegador" |
 
 No admite HEIC ni AVIF.
 
@@ -99,6 +114,54 @@ GPUI no compila tal cual con este toolchain; esta carpeta lo resuelve:
 - `lib/libgcc_eh.a`: biblioteca vacía (`ar rcs libgcc_eh.a`). El enlazador la pide y w64devkit no
   la incluye.
 
+## Configuración
+
+Todo se puede cambiar desde la pantalla de Configuración (engranaje de la barra, o `Ctrl+,`) y se
+guarda en `%APPDATA%\Explorador\config.toml`, un archivo de texto que también se puede editar a
+mano: se recarga solo al guardarlo y, si está mal escrito, avisa y conserva lo anterior.
+
+- **General:** tema, animaciones, vista inicial, archivos ocultos, tamaño de iconos y velocidad del doble clic.
+- **Menú contextual:** qué entradas lleva (de serie, tus comandos y las órdenes de Windows en
+  «Más opciones»), en qué orden (arrastrando) y cómo es el menú del hueco de la lista.
+- **Barra de herramientas:** los botones de la cápsula y cuáles de los demás se ven.
+- **Atajos:** todos los de serie se pueden cambiar o quitar (se graban pulsando las teclas), con aviso si dos se repiten.
+- **Comandos propios:** lanzan un programa con lo seleccionado. En los argumentos valen `{path}`,
+  `{paths}` (todos, como argumentos separados), `{name}`, `{stem}`, `{ext}`, `{parent}`, `{dir}` y
+  `%VARIABLES%` de Windows. Cada argumento va por separado, sin pasar por ninguna consola, así que
+  un nombre con espacios o símbolos no se interpreta. Pueden ofrecerse solo en archivos, solo en
+  carpetas o solo para ciertas extensiones, y tener atajo y botón en la barra.
+
+```toml
+[[command]]
+id = "terminal"
+name = "Abrir terminal aquí"
+icon = "terminal"            # cualquier nombre de icono de Lucide
+run = "powershell.exe"
+args = ["-NoExit", "-Command", "Set-Location -LiteralPath '{dir}'"]
+applies_to = "any"           # any, file o folder
+
+[command_shortcuts]
+terminal = "ctrl+shift+t"
+
+[menu]
+items = ["open", "-", "cmd:terminal", "-", "copy", "delete", "windows"]
+```
+
+## Integración con Windows
+
+- **Una sola ventana.** Abrir el programa de nuevo (o `explorador.exe D:\fotos`) reutiliza la ventana
+  que ya está abierta y abre la carpeta en una pestaña nueva. `--nueva-ventana` fuerza una aparte.
+- **"Abrir en Explorador"** en el menú de carpetas, fondos de carpeta y discos de Windows. No se instala
+  solo; se pide, y se puede quitar:
+  - `explorador.exe --registrar`: añade la entrada al menú.
+  - `explorador.exe --predeterminado`: además la pone como acción por defecto de carpetas y discos.
+  - `explorador.exe --quitar-registro`: lo deshace todo.
+
+  Solo escribe bajo `HKCU\Software\Classes` (el usuario actual, sin permisos de administrador).
+  No cambia `Win+E` ni el icono de la barra de tareas, que lanzan `explorer.exe`.
+- **Órdenes de Windows en el menú de archivos** (7-Zip, Git, Compartir, "Enviar a", Defender...): se leen de la shell y se pintan en el propio menú, con sus submenús, tras las órdenes propias. Se omiten las que el programa ya tiene (Abrir, Cortar, Copiar, Eliminar, Propiedades...). No llevan icono.
+- **Arrastrar hacia otros programas**, y **Expulsar** unidades extraíbles en "Este equipo".
+
 ## Pruebas
 
 ```
@@ -119,6 +182,10 @@ pruebas que necesitan mpv o WinRAR se saltan si no están.
 | `src/extras.rs` | Portapapeles, vistas previas, miniaturas, búsqueda y vigilancia de carpetas |
 | `src/player.rs` | mpv incrustado en una ventana hija, controlado por una tubería |
 | `src/theme.rs` | Colores, tipografía e iconos |
+| `src/config.rs` | Configuración: archivo, atajos, comandos propios y qué entradas lleva cada menú |
+| `src/ui/settings.rs` | La pantalla de Configuración |
+| `src/index.rs` | Índice de nombres de todos los discos para la búsqueda instantánea |
+| `src/system.rs`, `src/shellmenu.rs` | Una sola ventana, registro en Windows y órdenes del menú de Windows |
 
 Las pestañas, el orden, la vista y la posición de la ventana se guardan en
 `%APPDATA%\Explorador\estado.txt`.
@@ -138,6 +205,21 @@ del Explorador (el proceso `explorer.exe` entero ronda los 90 MB).
 
 En GPUI solo se midió una **ventana mínima** (unos 110 ms y 17 MB), antes de portar la aplicación.
 La completa pesará más.
+
+## Sistema de diseño
+
+Todos los colores salen de `Palette` (`src/theme.rs`), que explica al principio el uso de cada
+token. En `ui.rs` no se escriben colores sueltos (`0x…`): si hace falta uno nuevo, se añade a la
+paleta, en claro y oscuro, junto con su regla de contraste.
+
+`cargo test` incluye `contrastes_minimos`, que falla si algún par rompe los mínimos (WCAG 2.1):
+
+- Texto: 4,5:1 sobre todas las superficies donde se usa.
+- Gráficos (barras de progreso y de disco): 3:1 contra su pista.
+- Estados: el ratón encima debe distinguirse de su base (≥1,25:1) y la selección más (≥1,6:1).
+
+Los menús y campos de `gpui-component` toman sus colores de `theme::apply`, que usa
+`Theme::update`; con `global_mut` los menús conservaban los colores por defecto.
 
 ## Detalles de GPUI
 
