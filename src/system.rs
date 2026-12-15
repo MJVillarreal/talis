@@ -127,11 +127,11 @@ pub fn raise(hwnd: isize) {
 /// emergentes): sin esto se ve un borde alrededor de lo transparente.
 pub fn remove_frame(hwnd: isize) {
     const GWL_STYLE: i32 = -16;
-    const WS_POPUP_VISIBLE: u32 = 0x9000_0000;
+    const WS_POPUP: u32 = 0x8000_0000;
     // NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | FRAMECHANGED
     const REFRAME: u32 = 0x1 | 0x2 | 0x4 | 0x10 | 0x20;
     unsafe {
-        SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP_VISIBLE as i32 as isize);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP as i32 as isize);
         SetWindowPos(hwnd, 0, 0, 0, 0, 0, REFRAME);
     }
 }

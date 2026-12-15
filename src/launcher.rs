@@ -206,7 +206,8 @@ impl Render for Launcher {
         let p = theme::palette(self.dark);
         // Entra bajando y apareciendo; sale al revés.
         let shown = match self.closing {
-            Some(since) => 1.0 - self.progress(since),
+            // Acelerando: frenando (como al entrar) casi todo el desvanecido caía en los primeros cuadros.
+            Some(since) => 1.0 - (since.elapsed().as_secs_f32() / self.animation.max(0.001)).min(1.0).powi(2),
             None => self.progress(self.opened),
         };
         let moving = self.closing.is_some() || self.opened.elapsed().as_secs_f32() < self.animation || self.grow.1.elapsed().as_secs_f32() < self.animation;
@@ -342,8 +343,12 @@ fn toggle(open: &Open, programs: &Programs, thumbs: &Rc<RefCell<extras::Thumbs>>
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, window_size))),
         window_background: WindowBackgroundAppearance::Transparent,
+        // Al salir ya no tiene el foco, y GPUI limitaría la animación a 30 fps.
+        inactive_frame_interval: None,
         titlebar: None,
         kind: WindowKind::PopUp,
+        // Se crea oculta y se muestra ya sin marco: si no, el marco parpadea un instante.
+        show: false,
         is_movable: false,
         ..Default::default()
     };
@@ -360,8 +365,9 @@ fn toggle(open: &Open, programs: &Programs, thumbs: &Rc<RefCell<extras::Thumbs>>
         let _ = handle.update(cx, |_, window, _| {
             if let Ok(RawWindowHandle::Win32(native)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
                 system::remove_frame(native.hwnd.get());
-                system::raise(native.hwnd.get());
             }
+            // La muestra y le da el foco.
+            window.activate_window();
         });
         *open.borrow_mut() = Some(handle.into());
     })
