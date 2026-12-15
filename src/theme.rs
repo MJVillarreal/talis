@@ -181,6 +181,23 @@ pub enum Icon {
 
 /// El icono en un cuadrado de `size` puntos.
 pub fn icon(icon: Icon, size: f32, accent: u32) -> AnyElement {
+    draw_icon(icon, size, accent, None)
+}
+
+/// El icono desvanecido hacia el color de fondo `background`. No se usa opacidad: las capas del icono se
+/// superponen y con ella se transparentarían unas a otras.
+pub fn icon_faded(icon: Icon, size: f32, accent: u32, background: u32) -> AnyElement {
+    draw_icon(icon, size, accent, Some(background))
+}
+
+fn draw_icon(icon: Icon, size: f32, accent: u32, fade: Option<u32>) -> AnyElement {
+    let mix = move |c: u32| match fade {
+        None => c,
+        Some(bg) => {
+            let channel = |shift: u32| (((c >> shift & 255) + (bg >> shift & 255)) / 2) << shift;
+            channel(16) | channel(8) | channel(0)
+        }
+    };
     let k = size / 18.0;
     let base = div().relative().flex_none().size(px(size));
     let block = |x: f32, y: f32, w: f32, h: f32, radius: f32, color: Rgba| {
@@ -193,6 +210,7 @@ pub fn icon(icon: Icon, size: f32, accent: u32) -> AnyElement {
             .rounded(px(radius * k))
             .bg(color)
     };
+    let block = move |x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32| block(x, y, w, h, radius, rgb(mix(color)));
     let symbol = |name: Lucide, color: u32| {
         lucide(name, size * 0.95)
             .flex()
@@ -200,13 +218,13 @@ pub fn icon(icon: Icon, size: f32, accent: u32) -> AnyElement {
             .justify_center()
             .size(px(size))
             .line_height(px(size))
-            .text_color(rgb(color))
+            .text_color(rgb(mix(color)))
     };
     match icon {
         Icon::Folder => base
-            .child(block(1.0, 2.5, 7.5, 5.0, 1.8, rgb(0x3896d6)))
-            .child(block(1.0, 4.0, 16.0, 11.5, 2.4, rgb(0x3896d6)))
-            .child(block(1.0, 6.0, 16.0, 10.0, 2.4, rgb(0x69c2f6)))
+            .child(block(1.0, 2.5, 7.5, 5.0, 1.8, 0x3896d6))
+            .child(block(1.0, 4.0, 16.0, 11.5, 2.4, 0x3896d6))
+            .child(block(1.0, 6.0, 16.0, 10.0, 2.4, 0x69c2f6))
             .into_any_element(),
         Icon::File(band) => {
             // Hoja con la esquina superior derecha doblada.
@@ -222,7 +240,7 @@ pub fn icon(icon: Icon, size: f32, accent: u32) -> AnyElement {
                         }
                         path.close();
                         if let Ok(path) = path.build() {
-                            window.paint_path(path, rgb(color));
+                            window.paint_path(path, rgb(mix(color)));
                         }
                     };
                     shape(&[(3.5, 1.0), (10.5, 1.0), (14.5, 5.0), (14.5, 17.0), (3.5, 17.0)], 0xf8f8f8);
@@ -232,7 +250,7 @@ pub fn icon(icon: Icon, size: f32, accent: u32) -> AnyElement {
             .absolute()
             .size_full();
             base.child(page)
-                .child(block(5.5, 11.0, 7.0, 3.5, 1.0, rgb(band)))
+                .child(block(5.5, 11.0, 7.0, 3.5, 1.0, band))
                 .into_any_element()
         }
         Icon::Drive => symbol(Lucide::HardDrive, 0x919191).into_any_element(),

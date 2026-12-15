@@ -1616,10 +1616,13 @@ impl Explorer {
                             .gap(px(8.0))
                             .w(px(cols.name))
                             .px(px(8.0))
-                            // Los ocultos se ven desvanecidos.
-                            .when(hidden, |d| d.opacity(0.5))
-                            .child(theme::icon(icon, 18.0, theme::palette(self.dark).accent_text))
-                            .child(div().min_w_0().truncate().child(name)),
+                            .child(if hidden {
+                                // Los ocultos se ven desvanecidos (el icono mezclando colores, no con opacidad).
+                                theme::icon_faded(icon, 18.0, p.accent_text, if chosen { p.accent } else { p.surface })
+                            } else {
+                                theme::icon(icon, 18.0, p.accent_text)
+                            })
+                            .child(div().min_w_0().truncate().when(hidden, |d| d.opacity(0.5)).child(name)),
                     );
                 // Some(Some(ancho)): columna fija; Some(None): ocupa lo que sobra; None: no cabe y no se dibuja.
                 let slots = [cols.date.map(Some), cols.kind.map(Some), cols.size.then_some(None)];
@@ -1658,6 +1661,8 @@ impl Explorer {
         let (dx, _, leaving) = self.exit_motion();
         let icon = self.app.icon_size;
         let cols = self.app.grid_cols;
+        // Las celdas se reparten todo el ancho: lo que sobra al encajar las columnas se suma a cada una.
+        let cell_w = (self.app.view_width / cols as f32 - 4.0).max(icon + 52.0);
         let mut out = Vec::new();
         for line in range {
             let mut cells = div().flex().gap(px(4.0)).pb(px(4.0)).h(px(icon + 58.0));
@@ -1672,9 +1677,10 @@ impl Explorer {
                         let full = image.size(0);
                         let (w, h) = (u32::from(full.width) as f32, u32::from(full.height) as f32);
                         let fit = (icon * 1.125 / w.max(h)).min(1.0);
-                        img(image).w(px(w * fit)).h(px(h * fit)).into_any_element()
+                        img(image).opacity(if hidden { 0.5 } else { 1.0 }).w(px(w * fit)).h(px(h * fit)).into_any_element()
                     }
-                    None => theme::icon(kind, icon, theme::palette(self.dark).accent_text),
+                    None if hidden => theme::icon_faded(kind, icon, p.accent_text, if selected { p.selected } else { p.surface }),
+                    None => theme::icon(kind, icon, p.accent_text),
                 };
                 let tip: SharedString = path.display().to_string().into();
                 let cell = div()
@@ -1684,7 +1690,7 @@ impl Explorer {
                     .flex_col()
                     .flex_none()
                     .items_center()
-                    .w(px(icon + 52.0))
+                    .w(px(cell_w))
                     .h(px(icon + 54.0))
                     .rounded(px(8.0))
                     .map(|c| match selected {
@@ -1700,7 +1706,6 @@ impl Explorer {
                             .justify_center()
                             .mt(px(8.0))
                             .h(px(icon))
-                            .when(hidden, |d| d.opacity(0.5))
                             .child(picture),
                     )
                     // El nombre, centrado y en dos líneas como mucho.
@@ -1886,7 +1891,7 @@ impl Explorer {
                 let at = event.position();
                 let y = f32::from(at.y - bounds.top() - offset.y);
                 let beside = this.app.grid
-                    && f32::from(at.x - bounds.left()) > this.app.grid_cols as f32 * (this.app.icon_size + 56.0);
+                    && f32::from(at.x - bounds.left()) > this.app.grid_cols as f32 * (this.app.view_width / this.app.grid_cols.max(1) as f32);
                 let _ = window;
                 if y > lines as f32 * cell || beside {
                     this.app.selected.clear();
