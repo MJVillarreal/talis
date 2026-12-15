@@ -1119,10 +1119,10 @@ impl Explorer {
         let plus = icon_button("nueva-pestaña", Lucide::Plus, "Nueva pestaña (Ctrl+T)", true, p)
             .on_click(cx.listener(|this, _, _, cx| this.act(Action::NewTab, cx)));
 
-        let caption = |id: &'static str, icon: Lucide, name: &'static str, area: WindowControlArea| {
+        let caption = |id: &'static str, icon: Lucide, size: f32, name: &'static str, area: WindowControlArea| {
             let close = area == WindowControlArea::Close;
             let fill = rgb(if close { p.danger_fill } else { p.hover });
-            lucide(icon, 14.0)
+            lucide(icon, size)
                 .id(id)
                 .role(Role::Button)
                 .aria_label(name)
@@ -1137,6 +1137,7 @@ impl Explorer {
                     false => s.bg(fill),
                 })
         };
+        // Los dibujos de Lucide no llenan igual su caja (la X, solo la mitad): el tamaño los iguala.
         let restore = if window.is_maximized() { Lucide::Copy } else { Lucide::Square };
         div()
             .flex()
@@ -1153,9 +1154,9 @@ impl Explorer {
                 div()
                     .flex()
                     .self_start()
-                    .child(caption("minimizar", Lucide::Minus, "Minimizar", WindowControlArea::Min))
-                    .child(caption("maximizar", restore, "Maximizar o restaurar", WindowControlArea::Max))
-                    .child(caption("cerrar", Lucide::X, "Cerrar", WindowControlArea::Close)),
+                    .child(caption("minimizar", Lucide::Minus, 16.0, "Minimizar", WindowControlArea::Min))
+                    .child(caption("maximizar", restore, 13.0, "Maximizar o restaurar", WindowControlArea::Max))
+                    .child(caption("cerrar", Lucide::X, 17.5, "Cerrar", WindowControlArea::Close)),
             )
     }
 
