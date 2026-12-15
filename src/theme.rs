@@ -4,26 +4,48 @@ use std::borrow::Cow;
 
 use gpui::{
     AnyElement, App, FontWeight, IntoElement, PathBuilder, Rgba, HighlightStyle, StyledText, Window, canvas, div, point,
-    prelude::*, px, rgb,
+    prelude::*, px, rgb, rgba,
 };
 use gpui_component::{Theme, ThemeMode};
 
 /// Iconos Lucide (licencia ISC).
 pub use lucide_icons::Icon as Lucide;
 
-pub const ACCENT: u32 = 0x0a84ff;
+// SISTEMA DE DISEÑO
+//
+// Todo color de la interfaz sale de `Palette`; no se escriben colores sueltos en `ui.rs`.
+// Cada token tiene un uso y un contraste mínimo que `contrastes_minimos` (al final de este
+// archivo) comprueba en el tema claro y en el oscuro. Mínimos (WCAG 2.1): texto 4,5:1,
+// gráficos e iconos 3:1; para estados (pasar el ratón, selección) se exige una diferencia
+// visible sobre la base en la que se usan.
+//
+//   Superficies   surface  contenido y barras      chrome  panel lateral, pestañas, menús
+//                 field    campos, tarjetas        track   fondo hundido de una barra
+//   Estados       hover    ratón encima (sobre surface o chrome, ≥1,25:1)
+//                 selected elemento elegido o ratón encima de un field (≥1,6:1 sobre chrome)
+//   Texto         text     principal               dim     secundario (≥4,5:1 en todas las bases)
+//   Acento        accent   relleno con texto `on_accent` encima, y barras de progreso
+//                 accent_text  acento como texto, icono o línea sobre una superficie
+//   Peligro       danger   texto y barras de error, danger_fill el cierre de ventana
+//   Otros         line     bordes y separadores (decorativos, sin mínimo)
+//
+// Al añadir un color: ponerlo aquí, con su regla en el test; nunca un `0x…` en la interfaz.
 
 pub struct Palette {
-    /// Panel lateral y fila de pestañas.
     pub chrome: u32,
-    /// Barras y lista.
     pub surface: u32,
     pub field: u32,
+    pub track: u32,
     pub hover: u32,
     pub selected: u32,
     pub line: u32,
     pub text: u32,
     pub dim: u32,
+    pub accent: u32,
+    pub accent_text: u32,
+    pub on_accent: u32,
+    pub danger: u32,
+    pub danger_fill: u32,
 }
 
 pub fn palette(dark: bool) -> Palette {
@@ -32,24 +54,41 @@ pub fn palette(dark: bool) -> Palette {
             chrome: 0x252527,
             surface: 0x1c1c1e,
             field: 0x303033,
-            hover: 0x2c2c2f,
-            selected: 0x404044,
-            line: 0x323235,
+            track: 0x101012,
+            hover: 0x3a3a3c,
+            selected: 0x4c4c4e,
+            line: 0x38383c,
             text: 0xf2f2f7,
-            dim: 0x98989f,
+            dim: 0xa8a8b0,
+            accent: 0x0a64c8,
+            accent_text: 0x4aa3ff,
+            on_accent: 0xffffff,
+            danger: 0xff5a50,
+            danger_fill: 0xc42b1c,
         }
     } else {
         Palette {
             chrome: 0xf2f2f7,
             surface: 0xffffff,
-            field: 0xededf2,
-            hover: 0xe8e8ed,
-            selected: 0xd8d8de,
-            line: 0xe5e5ea,
+            field: 0xe6e6ec,
+            track: 0xc0c0c8,
+            hover: 0xd8d8da,
+            selected: 0xbebec0,
+            line: 0xd2d2d8,
             text: 0x1c1c1e,
-            dim: 0x7a7a80,
+            dim: 0x5a5a62,
+            accent: 0x0a64c8,
+            accent_text: 0x0a64c8,
+            on_accent: 0xffffff,
+            danger: 0xc8102e,
+            danger_fill: 0xc42b1c,
         }
     }
+}
+
+/// Velo translúcido del color de acento, para marcar dónde se puede soltar.
+pub fn drop_wash(p: &Palette) -> Rgba {
+    rgba(p.accent << 8 | 0x66)
 }
 
 /// El ajuste de Windows "Mostrar animaciones".
@@ -81,26 +120,30 @@ pub fn apply(dark: bool, window: &mut Window, cx: &mut App) {
     let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
     Theme::change(mode, Some(window), cx);
     let p = palette(dark);
-    let theme = Theme::global_mut(cx);
-    theme.font_family = "Inter".into();
-    theme.font_size = px(13.5);
-    theme.radius = px(8.0);
-    theme.radius_lg = px(12.0);
-    theme.shadow = false;
-    let c = &mut theme.colors;
-    let color = |v: u32| gpui::Hsla::from(rgb(v));
-    c.background = color(p.surface);
-    c.foreground = color(p.text);
-    c.popover = color(p.chrome);
-    c.popover_foreground = color(p.text);
-    c.border = color(p.line);
-    c.input = color(p.line);
-    c.muted_foreground = color(p.dim);
-    c.accent = color(ACCENT);
-    c.accent_foreground = color(0xffffff);
-    c.caret = color(ACCENT);
-    c.ring = color(ACCENT);
-    c.selection = color(ACCENT).opacity(0.45);
+    // `update` (no `global_mut`) mantiene en sintonía los "tokens" que usan menús y listas;
+    // con `global_mut` el resalte de los menús se quedaba con el color por defecto.
+    Theme::update(cx, |theme| {
+        theme.font_family = "Inter".into();
+        theme.font_size = px(13.5);
+        theme.radius = px(8.0);
+        theme.radius_lg = px(12.0);
+        theme.shadow = false;
+        let c = &mut theme.colors;
+        let color = |v: u32| gpui::Hsla::from(rgb(v));
+        c.background = color(p.surface);
+        c.foreground = color(p.text);
+        c.popover = color(p.chrome);
+        c.popover_foreground = color(p.text);
+        c.border = color(p.line);
+        c.input = color(p.line);
+        c.muted_foreground = color(p.dim);
+        // Resalte de las filas de un menú: neutro y bien visible sobre el fondo del menú.
+        c.accent = color(p.selected);
+        c.accent_foreground = color(p.text);
+        c.caret = color(p.accent_text);
+        c.ring = color(p.accent_text);
+        c.selection = color(p.accent).opacity(0.55);
+    });
 }
 
 pub fn lucide(icon: Lucide, size: f32) -> gpui::Div {
@@ -137,7 +180,7 @@ pub enum Icon {
 }
 
 /// El icono en un cuadrado de `size` puntos.
-pub fn icon(icon: Icon, size: f32) -> AnyElement {
+pub fn icon(icon: Icon, size: f32, accent: u32) -> AnyElement {
     let k = size / 18.0;
     let base = div().relative().flex_none().size(px(size));
     let block = |x: f32, y: f32, w: f32, h: f32, radius: f32, color: Rgba| {
@@ -193,6 +236,64 @@ pub fn icon(icon: Icon, size: f32) -> AnyElement {
                 .into_any_element()
         }
         Icon::Drive => symbol(Lucide::HardDrive, 0x919191).into_any_element(),
-        Icon::Symbol(name) => symbol(name, ACCENT).into_any_element(),
+        Icon::Symbol(name) => symbol(name, accent).into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(c: u32) -> f64 {
+        let channel = |shift: u32| {
+            let v = f64::from(c >> shift & 255) / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    }
+
+    fn ratio(a: u32, b: u32) -> f64 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn contrastes_minimos() {
+        for dark in [true, false] {
+            let p = palette(dark);
+            let mut failures = Vec::new();
+            let mut need = |name: &str, a: u32, b: u32, min: f64| {
+                let got = ratio(a, b);
+                if got < min {
+                    failures.push(format!("{} {name}: {got:.2} < {min}", if dark { "oscuro" } else { "claro" }));
+                }
+            };
+            // Texto: 4,5:1.
+            for (n, base) in [("surface", p.surface), ("chrome", p.chrome), ("field", p.field), ("hover", p.hover), ("selected", p.selected)] {
+                need(&format!("text/{n}"), p.text, base, 4.5);
+            }
+            for (n, base) in [("surface", p.surface), ("chrome", p.chrome), ("field", p.field), ("hover", p.hover)] {
+                need(&format!("dim/{n}"), p.dim, base, 4.5);
+            }
+            for (n, base) in [("surface", p.surface), ("chrome", p.chrome), ("field", p.field)] {
+                need(&format!("accent_text/{n}"), p.accent_text, base, 4.5);
+            }
+            need("on_accent/accent", p.on_accent, p.accent, 4.5);
+            need("white/danger_fill", 0xffffff, p.danger_fill, 4.5);
+            need("danger/surface", p.danger, p.surface, 4.5);
+            need("danger/chrome", p.danger, p.chrome, 4.5);
+            // Gráficos: 3:1 contra el fondo de la barra.
+            need("accent/track", p.accent, p.track, 3.0);
+            need("danger/track", p.danger, p.track, 3.0);
+            // Estados y superficies: diferencia visible con su base.
+            need("hover/chrome", p.hover, p.chrome, 1.25);
+            need("hover/surface", p.hover, p.surface, 1.25);
+            need("selected/chrome", p.selected, p.chrome, 1.6);
+            need("selected/field", p.selected, p.field, 1.35);
+            need("field/surface", p.field, p.surface, 1.2);
+            need("field/chrome", p.field, p.chrome, 1.1);
+            need("track/field", p.track, p.field, 1.4);
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
     }
 }

@@ -8,7 +8,7 @@ use gpui::{
     Entity, ExternalPaths, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Role,
     ScrollStrategy, ScrollEvent, SharedString, Stateful, Subscription, TitlebarOptions,
     UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowControlArea, WindowOptions,
-    canvas, div, img, point, prelude::*, px, rgb, rgba, size, uniform_list,
+    canvas, div, img, point, prelude::*, px, rgb, size, uniform_list,
 };
 use gpui_component::{
     Root,
@@ -20,7 +20,9 @@ use gpui_component::{
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::*;
-use theme::{ACCENT, Palette, lucide};
+
+mod settings;
+use theme::{Palette, lucide};
 
 const ROW: f32 = 34.0;
 const SIDEBAR: f32 = 216.0;
@@ -29,15 +31,45 @@ const SIDEBAR: f32 = 216.0;
 #[derive(Clone)]
 struct DragFiles(Vec<PathBuf>);
 
+/// Segundos que tardan en deslizarse los favoritos al reordenarlos.
+const REORDER: f32 = 0.2;
+
+
+/// Un panel de la vista dividida que se arrastra (por su cabecera) para cambiarlo de lado.
+#[derive(Clone)]
+struct DragPane(usize);
+
+/// El divisor entre los dos paneles, que se arrastra para repartir el ancho.
+#[derive(Clone)]
+struct DragSplit;
+
+/// Ancho del divisor entre paneles.
+const DIVIDER: f32 = 7.0;
+
+/// Las columnas de la lista que caben en un panel, con su ancho.
+struct Columns {
+    name: f32,
+    date: Option<f32>,
+    kind: Option<f32>,
+    size: bool,
+}
+
 /// Borde de columna que se arrastra.
 #[derive(Clone)]
-struct Resize(usize);
+/// (columna, panel de origen): con la vista dividida hay dos cabeceras y solo debe responder la del arrastre.
+struct Resize(usize, usize);
 
 /// La etiqueta que sigue al puntero mientras se arrastra.
 struct Ghost {
     what: String,
     at: Point<Pixels>,
+    /// Sin "Mover"/"Copiar" delante (al reordenar favoritos).
+    plain: bool,
 }
+
+/// Un favorito del panel lateral que se arrastra para reordenarlo.
+#[derive(Clone)]
+struct DragFavorite(PathBuf);
 
 impl Render for Ghost {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -54,7 +86,10 @@ impl Render for Ghost {
                 .text_color(rgb(p.text))
                 .text_size(px(13.0))
                 .font_family("Inter")
-                .child(format!("{verb} {}", self.what)),
+                .child(match self.plain {
+                    true => self.what.clone(),
+                    false => format!("{verb} {}", self.what),
+                }),
         )
     }
 }
@@ -66,6 +101,16 @@ struct Explorer {
     search: Entity<InputState>,
     name: Entity<InputState>,
     scroll: UniformListScrollHandle,
+    /// El desplazamiento del panel que no está activo (se intercambia con `scroll`).
+    scroll_other: UniformListScrollHandle,
+    /// Los paneles de la vista dividida van intercambiados (el de la ranura 1 a la izquierda).
+    flipped: bool,
+    /// El favorito de la barra lateral cuyo menú contextual está abierto: se pinta como en hover mientras tanto.
+    sidebar_menu: Option<PathBuf>,
+    /// Parte del ancho que se lleva el panel de la izquierda (de 0,2 a 0,8).
+    split_ratio: f32,
+    /// Cuándo empezó a cerrarse un panel: el otro se expande mientras tanto.
+    closing: Option<Instant>,
     /// Índices de las entradas visibles en este fotograma.
     rows: Vec<usize>,
     /// Elemento sobre el que se abrió el menú contextual; ninguno es el fondo.
@@ -78,6 +123,14 @@ struct Explorer {
     dark: bool,
     animation: f32,
     ticking: bool,
+    /// La tarjeta del trabajo en curso está plegada.
+    job_collapsed: bool,
+    /// Último clic sobre una fila, para reconocer el doble clic.
+    last_click: Option<(PathBuf, Instant)>,
+    /// Estado de la pantalla de Configuración.
+    settings: settings::State,
+    /// Archivos de un arrastre interno en curso, para sacarlos a otros programas.
+    dragging: Option<Vec<PathBuf>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -98,7 +151,7 @@ fn saved_bounds(saved: &str) -> Option<WindowBounds> {
 }
 
 pub fn run() {
-    gpui_platform::application().run(|cx: &mut Gpui| {
+    gpui_platform::application().with_assets(gpui_kit_assets::Assets).run(|cx: &mut Gpui| {
         gpui_component::init(cx);
         theme::load_fonts(cx);
         let saved = fs::read_to_string(state_file()).unwrap_or_default();
@@ -135,8 +188,10 @@ pub fn run() {
 }
 
 /// Botón cuadrado con un icono, con nombre accesible y descripción al pasar el ratón.
-fn icon_button(id: &'static str, icon: Lucide, tip: &'static str, enabled: bool, p: &Palette) -> Stateful<Div> {
+fn icon_button(id: impl Into<gpui::ElementId>, icon: Lucide, tip: impl Into<SharedString>, enabled: bool, p: &Palette) -> Stateful<Div> {
     let hover = rgb(p.hover);
+    let tip: SharedString = tip.into();
+    let shown = tip.clone();
     lucide(icon, 16.0)
         .id(id)
         .role(Role::Button)
@@ -148,7 +203,7 @@ fn icon_button(id: &'static str, icon: Lucide, tip: &'static str, enabled: bool,
         .w(px(32.0))
         .h(px(30.0))
         .rounded(px(8.0))
-        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(shown.clone()).build(window, cx))
         .map(|b| match enabled {
             true => b.hover(move |s| s.bg(hover)),
             false => b.opacity(0.35),
@@ -173,14 +228,193 @@ fn pill(id: &'static str, label: &'static str, fill: u32, color: u32) -> Statefu
         .child(label)
 }
 
-fn menu_item(
+/// Una orden del menú de Windows: icono de 15 px y 8 de separación (medido: así su texto alinea con el de
+/// las filas con submenú, cuyo texto se desplaza con espacios porque no admiten icono). Sin icono deja el hueco.
+fn shell_item(view: &WeakEntity<Explorer>, label: &str, enabled: bool, id: u32, icon: Option<shellmenu::Icon>) -> PopupMenuItem {
+    let view = view.clone();
+    let label: SharedString = label.to_owned().into();
+    PopupMenuItem::element(move |_, _| {
+        let picture = match &icon {
+            Some(icon) => img(icon.0.clone()).size(px(15.0)).flex_none().into_any_element(),
+            None => div().size(px(15.0)).flex_none().into_any_element(),
+        };
+        div().flex().items_center().w_full().gap(px(8.0)).py(px(3.0)).child(picture).child(label.clone())
+    })
+    .disabled(!enabled)
+    .on_click(move |_, _, cx| {
+        let _ = view.update(cx, |this, cx| this.act(Action::ShellInvoke(id), cx));
+    })
+}
+
+/// Las filas de desplegable las dibuja la librería con un alto fijo (26 px), menor que el de las nuestras
+/// (32). Respeta el tamaño de un icono que se le dé, así que se le pone uno invisible de 32 de alto y
+/// 12 de ancho (el de la columna de iconos que la librería reserva en todas las filas del menú).
+fn tall_icon() -> gpui_component::Icon {
+    gpui_component::Icon::empty().w(px(12.0)).h(px(32.0))
+}
+
+/// Pinta las órdenes de Windows en nuestro menú, con sus submenús.
+fn shell_items(mut menu: PopupMenu, items: &[shellmenu::Entry], view: &WeakEntity<Explorer>, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    for entry in items {
+        menu = match entry {
+            shellmenu::Entry::Separator => menu.separator(),
+            shellmenu::Entry::Command { id, label, enabled, icon } => menu.item(shell_item(view, label, *enabled, *id, icon.clone())),
+            shellmenu::Entry::Submenu { label, items, .. } => {
+                let (items, view) = (items.clone(), view.clone());
+                menu.submenu_with_icon(Some(tall_icon()), indented(label), window, cx, move |m, w, c| shell_items(m, &items, &view, w, c))
+            }
+        };
+    }
+    menu
+}
+
+/// El texto de un submenú no admite icono: dos espacios eme (2 x 13,5 px) equivalen a los 27 px del
+/// icono y su separación, y así alinea con las demás filas.
+fn indented(label: &str) -> String {
+    format!("\u{2003}\u{2003}\u{2009}{label}")
+}
+
+/// Icono de Lucide por su nombre ("terminal", "git-branch"...); uno genérico si no existe.
+fn animation_for(config: &config::Config) -> f32 {
+    let on = match config.general.animations {
+        config::Animations::On => true,
+        config::Animations::Off => false,
+        config::Animations::Auto => theme::animations_enabled(),
+    };
+    if on { 0.18 } else { 0.0 }
+}
+
+/// 1234567 -> "1.234.567".
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn icon_by_name(name: &str) -> Lucide {
+    Lucide::try_from(name.trim()).unwrap_or(Lucide::Terminal)
+}
+
+/// Icono y texto de una acción de serie, para el menú y la barra.
+fn builtin_meta(id: &str) -> Option<(Lucide, &'static str)> {
+    use Lucide as L;
+    Some(match id {
+        "open" => (L::FolderOpen, "Abrir"),
+        "open_in_tab" => (L::SquarePlus, "Abrir en pestaña nueva"),
+        "open_with" => (L::AppWindow, "Abrir con…"),
+        "pin" | "pin_here" => (L::Pin, "Fijar en favoritos"),
+        "unpin" => (L::PinOff, "Quitar de favoritos"),
+        "cut" => (L::Scissors, "Cortar"),
+        "copy" => (L::Copy, "Copiar"),
+        "paste" => (L::ClipboardPaste, "Pegar"),
+        "compress" => (L::Archive, "Comprimir en ZIP"),
+        "extract" => (L::PackageOpen, "Extraer aquí"),
+        "copy_path" => (L::Link, "Copiar ruta"),
+        "rename" => (L::PenLine, "Cambiar nombre"),
+        "delete" => (L::Trash2, "Eliminar"),
+        "properties" | "folder_properties" => (L::Info, "Propiedades"),
+        "new_folder" => (L::FolderPlus, "Nueva carpeta"),
+        "undo" => (L::Undo2, "Deshacer"),
+        "select_all" => (L::CopyCheck, "Seleccionar todo"),
+        "reload" => (L::RotateCw, "Actualizar"),
+        "back" => (L::ChevronLeft, "Atrás"),
+        "forward" => (L::ChevronRight, "Adelante"),
+        "up" => (L::ChevronUp, "Subir"),
+        "edit_address" => (L::TextCursorInput, "Escribir la ruta"),
+        "new_tab" => (L::Plus, "Pestaña nueva"),
+        "close_tab" => (L::X, "Cerrar pestaña"),
+        "toggle_hidden" => (L::EyeOff, "Ver u ocultar archivos ocultos"),
+        "toggle_view" => (L::LayoutGrid, "Cambiar de vista"),
+        "settings" => (L::Settings, "Configuración"),
+        "preview" => (L::Eye, "Vista previa"),
+        "deep_search" => (L::Search, "Buscar en subcarpetas"),
+        "search_everywhere" => (L::HardDrive, "Buscar en todo el equipo"),
+        "split_view" => (L::Columns2, "Vista dividida"),
+        _ => return None,
+    })
+}
+
+/// Una fila del menú contextual ya resuelta, lista para pintar con la ventana en la mano.
+enum MenuPart {
+    Separator,
+    /// Icono, texto, atajo, acción y, si es destructiva, su color.
+    Entry(Lucide, SharedString, SharedString, Action, Option<u32>),
+    /// Un desplegable propio.
+    Group(SharedString, Vec<MenuPart>),
+    Windows(Vec<shellmenu::Entry>),
+    /// Entradas de Windows puestas directamente en el menú (el "Nuevo ▸" del hueco).
+    Shell(Vec<shellmenu::Entry>),
+}
+
+/// Monta las filas en el menú, con sus desplegables.
+fn assemble(mut menu: PopupMenu, parts: Vec<MenuPart>, view: &WeakEntity<Explorer>, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    for part in parts {
+        menu = match part {
+            MenuPart::Separator => menu.separator(),
+            MenuPart::Entry(icon, label, shortcut, action, color) => menu.item(menu_item_colored(view, icon, label, shortcut, action, color)),
+            MenuPart::Group(label, inner) => {
+                let view = view.clone();
+                let label = indented(&label);
+                menu.submenu_with_icon(Some(tall_icon()), label, window, cx, move |m, w, c| assemble(m, inner.clone_parts(), &view, w, c))
+            }
+            MenuPart::Shell(items) => shell_items(menu, &items, view, window, cx),
+            // Las de Windows van aparte, en un submenú: así el menú propio sigue corto.
+            MenuPart::Windows(items) => {
+                let view = view.clone();
+                menu.submenu_with_icon(Some(tall_icon()), indented("Más opciones"), window, cx, move |m, w, c| {
+                    let height = w.viewport_size().height * 0.85;
+                    shell_items(m.max_h(height), &items, &view, w, c)
+                })
+            }
+        };
+    }
+    menu
+}
+
+trait CloneParts {
+    fn clone_parts(&self) -> Vec<MenuPart>;
+}
+
+impl CloneParts for Vec<MenuPart> {
+    fn clone_parts(&self) -> Vec<MenuPart> {
+        self.iter().map(MenuPart::duplicate).collect()
+    }
+}
+
+impl MenuPart {
+    fn duplicate(&self) -> MenuPart {
+        match self {
+            MenuPart::Separator => MenuPart::Separator,
+            MenuPart::Entry(i, l, s, a, c) => MenuPart::Entry(*i, l.clone(), s.clone(), a.clone(), *c),
+            MenuPart::Group(l, inner) => MenuPart::Group(l.clone(), inner.clone_parts()),
+            MenuPart::Windows(items) => MenuPart::Windows(items.clone()),
+            MenuPart::Shell(items) => MenuPart::Shell(items.clone()),
+        }
+    }
+}
+
+fn menu_item(view: &WeakEntity<Explorer>, icon: Lucide, label: impl Into<SharedString>, shortcut: impl Into<SharedString>, action: Action) -> PopupMenuItem {
+    menu_item_colored(view, icon, label, shortcut, action, None)
+}
+
+/// Como `menu_item`; con un color, el icono y el texto salen de ese color (acciones destructivas).
+fn menu_item_colored(
     view: &WeakEntity<Explorer>,
     icon: Lucide,
-    label: &'static str,
-    shortcut: &'static str,
+    label: impl Into<SharedString>,
+    shortcut: impl Into<SharedString>,
     action: Action,
+    color: Option<u32>,
 ) -> PopupMenuItem {
     let view = view.clone();
+    let label: SharedString = label.into();
+    let shortcut: SharedString = shortcut.into();
     PopupMenuItem::element(move |_, _| {
         div()
             .flex()
@@ -188,9 +422,10 @@ fn menu_item(
             .w_full()
             .gap(px(12.0))
             .py(px(3.0))
+            .when_some(color, |d, c| d.text_color(rgb(c)))
             .child(lucide(icon, 15.0))
-            .child(label)
-            .child(div().ml_auto().pl(px(24.0)).text_size(px(11.5)).opacity(0.6).child(shortcut))
+            .child(label.clone())
+            .child(div().ml_auto().pl(px(24.0)).text_size(px(11.5)).opacity(0.6).child(shortcut.clone()))
     })
     .on_click(move |_, _, cx| {
         let _ = view.update(cx, |this, cx| this.act(action.clone(), cx));
@@ -200,15 +435,21 @@ fn menu_item(
 impl Explorer {
     fn new(saved: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (wake, mut woken) = unbounded();
+        system::listen(Wake(wake.clone()));
         let mut app = App::new(Wake(wake));
         app.restore(saved);
+        app.open_arg();
         app.load();
         // Lo que terminan otros hilos llega aquí.
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while woken.next().await.is_some() {
                 while woken.try_recv().is_ok() {}
-                let alive = this.update(cx, |this, cx| {
+                let alive = this.update_in(cx, |this, window, cx| {
                     this.app.poll();
+                    // Se recargó config.toml: tema y animaciones se aplican al momento.
+                    if std::mem::take(&mut this.app.config_applied) {
+                        this.apply_config(window, cx);
+                    }
                     cx.notify();
                 });
                 if alive.is_err() {
@@ -243,7 +484,10 @@ impl Explorer {
                 match event {
                     InputEvent::Change => {
                         this.app.search = input.read(cx).value().to_string();
-                        if this.app.deep.is_some() {
+                        if this.app.search_everywhere {
+                            // Se busca en el índice a cada tecla: es instantáneo.
+                            this.app.global_search();
+                        } else if this.app.deep.is_some() {
                             // Volver a la carpeta sin borrar lo que se está escribiendo.
                             this.app.load();
                         }
@@ -279,6 +523,7 @@ impl Explorer {
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let config_now = app.config.clone();
         let mut this = Self {
             app,
             focus,
@@ -286,23 +531,155 @@ impl Explorer {
             search,
             name,
             scroll: UniformListScrollHandle::new(),
+            scroll_other: UniformListScrollHandle::new(),
+            flipped: false,
+            sidebar_menu: None,
+            split_ratio: 0.5,
+            closing: None,
             rows: Vec::new(),
             context: None,
             columns: [380.0, 150.0, 130.0],
             seeking: None,
             dialog_focused: false,
             dark: true,
-            animation: if theme::animations_enabled() { 0.18 } else { 0.0 },
+            animation: animation_for(&config_now),
             ticking: false,
+            job_collapsed: false,
+            last_click: None,
+            settings: settings::State::default(),
+            dragging: None,
             _subscriptions: subscriptions,
         };
         this.follow_appearance(window, cx);
         this
     }
 
+    /// Aplica lo de la configuración que no se lee al pintar: tema y animaciones.
+    fn apply_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.animation = animation_for(&self.app.config);
+        self.follow_appearance(window, cx);
+    }
+
+    /// Pasa a ser "el actual" el otro panel de la vista dividida (y se recalculan sus filas).
+    fn swap_panes(&mut self) {
+        self.app.swap_pane();
+        std::mem::swap(&mut self.scroll, &mut self.scroll_other);
+        self.rows = self.app.visible();
+    }
+
+    /// El usuario pulsó en el panel `slot`: pasa a ser el activo. La caja de búsqueda y la barra de
+    /// dirección son de un solo panel, así que se ponen al día para el nuevo.
+    fn activate_pane(&mut self, slot: usize, cx: &mut Context<Self>) {
+        if self.app.other.is_none() || slot == self.app.active || self.closing.is_some() {
+            return;
+        }
+        // Una búsqueda del panel que se deja se cierra (la caja se vacía): se vuelve a su carpeta.
+        if self.app.deep.is_some() {
+            self.app.load();
+        }
+        self.swap_panes();
+        self.app.search.clear();
+        self.app.clear_search = true;
+        self.app.address_stale = true;
+        self.app.search_everywhere = false;
+        self.context = None;
+        cx.notify();
+    }
+
+    /// Cierra el panel `slot` de la vista dividida: el otro queda como vista normal. Con animaciones, el
+    /// cerrado se encoge mientras el otro se expande, y al terminar se retira (`finish_close`).
+    fn close_pane(&mut self, slot: usize, cx: &mut Context<Self>) {
+        if self.app.other.is_none() || self.closing.is_some() {
+            return;
+        }
+        // Si es el activo, el que se queda pasa a serlo ya: lo que se retira es siempre "el otro".
+        if slot == self.app.active {
+            self.activate_pane(slot ^ 1, cx);
+        }
+        if self.animation > 0.0 {
+            self.closing = Some(Instant::now());
+        } else {
+            self.finish_close();
+        }
+        cx.notify();
+    }
+
+    /// Retira el panel que no está activo y deja una sola vista.
+    fn finish_close(&mut self) {
+        self.app.other = None;
+        self.app.active = 0;
+        self.flipped = false;
+        self.closing = None;
+        self.scroll_other = UniformListScrollHandle::new();
+    }
+
+    /// Ejecuta `f` con el estado del panel `slot` como actual, y lo deja como estaba. Las filas se
+    /// dibujan más tarde, cuando ya puede haber otro panel activo: cada lista pide el suyo.
+    fn with_slot<R>(&mut self, slot: usize, f: impl FnOnce(&mut Self) -> R) -> R {
+        if self.app.other.is_none() || slot == self.app.active {
+            return f(self);
+        }
+        self.swap_panes();
+        let result = f(self);
+        self.swap_panes();
+        result
+    }
+
+    /// Un panel de la vista dividida: su carpeta arriba (resaltada si es el activo), con su ✕ para cerrarlo y
+    /// arrastrable por ahí para cambiarlo de lado, y su lista debajo.
+    fn pane_frame(&self, slot: usize, width: f32, title: String, list: Div, active: bool, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let wash = theme::drop_wash(p);
+        let ghost = title.clone();
+        div()
+            .id(format!("panel{slot}"))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(width))
+            .min_h_0()
+            .overflow_hidden()
+            // Antes de que llegue el clic a una fila o a un botón, ese panel pasa a ser el activo.
+            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.activate_pane(slot, cx)))
+            // Al arrastrar archivos por encima se ve dónde se van a soltar.
+            .drag_over::<DragFiles>(move |s, _, _, _| s.bg(wash))
+            // Soltar aquí otro panel lo intercambia de lado con este.
+            .drag_over::<DragPane>(move |s, _, _, _| s.bg(wash))
+            .on_drop(cx.listener(move |this, dragged: &DragPane, _, cx| {
+                if dragged.0 != slot {
+                    this.flipped = !this.flipped;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .id(format!("cabecera{slot}"))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.0))
+                    .h(px(30.0))
+                    .pl(px(12.0))
+                    .pr(px(4.0))
+                    .border_b_2()
+                    .border_color(rgb(if active { p.accent_text } else { p.line }))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(if active { p.text } else { p.dim }))
+                    .on_drag(DragPane(slot), move |_, at, _, cx| cx.new(|_| Ghost { what: ghost.clone(), at, plain: true }))
+                    .child(lucide(Lucide::Folder, 13.0).text_color(rgb(if active { p.accent_text } else { p.dim })))
+                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .child(icon_button(format!("cerrar-panel{slot}"), Lucide::X, "Cerrar este panel", true, p).size(px(22.0)).on_click(cx.listener(move |this, _, _, cx| this.close_pane(slot, cx)))),
+            )
+            .child(list)
+    }
+
     fn follow_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui::WindowAppearance::{Dark, VibrantDark};
-        self.dark = matches!(window.appearance(), Dark | VibrantDark);
+        self.dark = match self.app.config.general.theme {
+            config::Theme::Dark => true,
+            config::Theme::Light => false,
+            config::Theme::Auto => matches!(window.appearance(), Dark | VibrantDark),
+        };
         theme::apply(self.dark, window, cx);
         cx.notify();
     }
@@ -340,6 +717,12 @@ impl Explorer {
 
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
         self.app.apply(action);
+        // Sin vista dividida no hay lados que intercambiar (también si se cerró con el botón o el atajo).
+        if self.app.other.is_none() && (self.flipped || self.closing.is_some()) {
+            self.flipped = false;
+            self.closing = None;
+            self.scroll_other = UniformListScrollHandle::new();
+        }
         cx.notify();
     }
 
@@ -349,6 +732,10 @@ impl Explorer {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Cualquier tecla (Esc, por ejemplo) cierra el menú abierto: la fila deja de estar resaltada.
+        if self.sidebar_menu.take().is_some() {
+            cx.notify();
+        }
         // Escribiendo en un campo, las teclas son del campo.
         if !self.focus.is_focused(window) {
             return;
@@ -356,6 +743,15 @@ impl Explorer {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let (ctrl, shift, alt) = (mods.control, mods.shift, mods.alt);
+        // En la pantalla de Configuración, la próxima tecla fija el atajo que se estaba grabando.
+        if let Some(target) = self.settings.recording.take() {
+            cx.stop_propagation();
+            if key != "escape" {
+                self.set_shortcut(window, cx, &target, Some(settings::shortcut_text(ctrl, shift, alt, key)));
+            }
+            cx.notify();
+            return;
+        }
         let app = &mut self.app;
         if let Some(dialog) = &app.dialog {
             // En "Ya existe" hay que elegir a propósito.
@@ -386,31 +782,17 @@ impl Explorer {
             "right" if !alt && (app.grid || previewing) => step(1),
             // Con la vista previa abierta solo se pasa de un archivo a otro.
             _ if previewing => None,
-            "left" if alt => Some(Action::Back),
-            "right" if alt => Some(Action::Forward),
-            "up" if alt => Some(Action::Up),
-            "n" if ctrl && shift => Some(Action::NewFolder),
-            "l" if ctrl => Some(Action::EditAddress),
-            "t" if ctrl => Some(Action::NewTab),
-            "w" if ctrl => Some(Action::CloseTab(app.current)),
-            "a" if ctrl => Some(Action::SelectAll),
-            "c" if ctrl => Some(Action::Copy),
-            "x" if ctrl => Some(Action::Cut),
-            "v" if ctrl => Some(Action::Paste),
-            "z" if ctrl => Some(Action::Undo),
-            "enter" if alt => Some(Action::Properties),
-            "enter" => Some(Action::Open),
-            "backspace" => Some(Action::Back),
-            "f2" => Some(Action::Rename),
-            "f5" => Some(Action::Reload),
-            "delete" => Some(Action::Delete),
-            _ if !ctrl && !alt => event
-                .keystroke
-                .key_char
-                .clone()
-                .filter(|c| typing || !c.trim().is_empty())
-                .map(Action::Type),
-            _ => None,
+            // Todo lo demás depende de la configuración: atajos de serie (cambiables) y de los comandos propios.
+            _ => {
+                // Mientras se escribe un nombre para saltar a él, una letra suelta no dispara nada.
+                let bound = if typing && !ctrl && !alt { None } else { app.config.binding_for(key, ctrl, shift, alt) };
+                match bound {
+                    Some(config::Binding::Builtin(id)) => app.builtin_action(&id, None),
+                    Some(config::Binding::Command(id)) => Some(Action::RunCommand(id)),
+                    None if !ctrl && !alt => event.keystroke.key_char.clone().filter(|c| typing || !c.trim().is_empty()).map(Action::Type),
+                    None => None,
+                }
+            }
         };
         if let Some(action) = action {
             cx.stop_propagation();
@@ -463,9 +845,10 @@ impl Explorer {
     /// Hace de `target` un destino donde soltar archivos.
     fn droppable(&self, target: Stateful<Div>, dir: PathBuf, cx: &mut Context<Self>) -> Stateful<Div> {
         let (inner, outer, over) = (dir.clone(), dir.clone(), dir);
+        let wash = theme::drop_wash(&theme::palette(self.dark));
         target
-            .drag_over::<DragFiles>(|s, _, _, _| s.bg(rgba(0x0a84ff55)))
-            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(rgba(0x0a84ff55)))
+            .drag_over::<DragFiles>(move |s, _, _, _| s.bg(wash))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(wash))
             .on_drop(cx.listener(move |this, files: &DragFiles, window, cx| {
                 let copy = window.modifiers().control;
                 this.drop_files(files.0.clone(), inner.clone(), copy, cx);
@@ -487,15 +870,21 @@ impl Explorer {
             [one] => title(one),
             many => format!("{} elementos", many.len()),
         };
+        let carried = files.clone();
         let view = cx.entity().downgrade();
         let (click, menu, tab) = (path.clone(), path.clone(), path.clone());
         let cell = cell
             .role(Role::ListItem)
             .aria_label(e.name.clone())
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                if event.click_count() == 2 {
+                // GPUI cuenta los clics de toda la ventana: un clic en otra pantalla (p. ej. un disco de
+                // "Este equipo") sumaría. Es doble clic solo si el anterior fue en esta misma fila.
+                let double = this.last_click.as_ref().is_some_and(|(p, at)| p == &click && at.elapsed() < Duration::from_millis(this.app.config.general.double_click_ms));
+                if double {
+                    this.last_click = None;
                     this.act(Action::Activate(click.clone()), cx);
                 } else {
+                    this.last_click = Some((click.clone(), Instant::now()));
                     this.act(Action::Click(row, event.modifiers()), cx);
                 }
             }))
@@ -509,11 +898,14 @@ impl Explorer {
             .on_drag(DragFiles(files), move |_, at, _, cx| {
                 // Arrastrar algo sin seleccionar lo selecciona.
                 let _ = view.update(cx, |this, cx| {
+                    this.dragging = Some(carried.clone());
+                    // Sin repintar no se llegaría a ver cuándo el cursor sale de la ventana.
+                    cx.notify();
                     if !this.app.selected.contains(&path) {
                         this.act(Action::Click(row, Default::default()), cx);
                     }
                 });
-                cx.new(|_| Ghost { what: what.clone(), at })
+                cx.new(|_| Ghost { what: what.clone(), at, plain: false })
             });
         if !is_dir {
             return cell;
@@ -525,35 +917,52 @@ impl Explorer {
         self.droppable(cell, e.path.clone(), cx)
     }
 
-    fn build_menu(&self, menu: PopupMenu, view: &WeakEntity<Self>) -> PopupMenu {
-        use Lucide as L;
-        let item = |icon, label, shortcut, action| menu_item(view, icon, label, shortcut, action);
-        let menu = menu.min_w(px(230.0));
-        let Some(path) = &self.context else {
-            return menu
-                .item(item(L::FolderPlus, "Nueva carpeta", "Ctrl+Shift+N", Action::NewFolder))
-                .item(item(L::ClipboardPaste, "Pegar", "Ctrl+V", Action::Paste))
-                .item(item(L::Undo2, "Deshacer", "Ctrl+Z", Action::Undo))
-                .item(item(L::CopyCheck, "Seleccionar todo", "Ctrl+A", Action::SelectAll))
-                .item(item(L::RotateCw, "Actualizar", "F5", Action::Reload))
-                .item(item(L::Info, "Propiedades", "", Action::FolderProperties));
-        };
-        let folder = self.app.entries.iter().any(|e| &e.path == path && e.is_dir);
-        menu.item(item(L::FolderOpen, "Abrir", "Intro", Action::Open))
-            .item(match folder {
-                true => item(L::SquarePlus, "Abrir en pestaña nueva", "", Action::OpenInTab(path.clone())),
-                false => item(L::AppWindow, "Abrir con…", "", Action::OpenWith),
-            })
-            .separator()
-            .item(item(L::Scissors, "Cortar", "Ctrl+X", Action::Cut))
-            .item(item(L::Copy, "Copiar", "Ctrl+C", Action::Copy))
-            .item(item(L::Link, "Copiar ruta", "", Action::CopyPath))
-            .item(item(L::ClipboardPaste, "Pegar", "Ctrl+V", Action::Paste))
-            .separator()
-            .item(item(L::PenLine, "Cambiar nombre", "F2", Action::Rename))
-            .item(item(L::Trash2, "Eliminar", "Supr", Action::Delete))
-            .separator()
-            .item(item(L::Info, "Propiedades", "Alt+Intro", Action::Properties))
+    /// Las filas del menú contextual según la configuración y lo que hay bajo el cursor.
+    fn menu_parts(&self) -> Vec<MenuPart> {
+        let path = self.context.as_deref();
+        let subject = path.map(|p| self.app.subject_for(p));
+        self.parts_of(&self.app.config.menu_for(subject.as_ref()), path)
+    }
+
+    fn parts_of(&self, slots: &[config::Slot], path: Option<&Path>) -> Vec<MenuPart> {
+        let config = &self.app.config;
+        let danger = theme::palette(self.dark).danger;
+        let colored = |id: &str| config.is_destructive(id).then_some(danger);
+        let mut parts = Vec::new();
+        for slot in slots {
+            match slot {
+                config::Slot::Separator => parts.push(MenuPart::Separator),
+                config::Slot::Windows => {
+                    if !self.app.shell_items.is_empty() {
+                        parts.push(MenuPart::Windows(self.app.shell_items.clone()));
+                    }
+                }
+                config::Slot::New => {
+                    if !self.app.shell_new_items.is_empty() {
+                        parts.push(MenuPart::Shell(self.app.shell_new_items.clone()));
+                    }
+                }
+                config::Slot::Builtin(id) => {
+                    if let (Some((icon, label)), Some(action)) = (builtin_meta(id), self.app.builtin_action(id, path)) {
+                        parts.push(MenuPart::Entry(icon, label.into(), config.shortcut_label(id).into(), action, colored(id)));
+                    }
+                }
+                config::Slot::Command(id) => {
+                    if let Some(command) = config.command(id) {
+                        let shortcut = config.command_shortcuts_of(id).first().map(config::Shortcut::label).unwrap_or_default();
+                        let action = Action::RunCommand(id.clone());
+                        parts.push(MenuPart::Entry(icon_by_name(&command.icon), command.name.clone().into(), shortcut.into(), action, colored(&format!("cmd:{id}"))));
+                    }
+                }
+                config::Slot::Group { name, items, .. } => {
+                    let inner = self.parts_of(items, path);
+                    if !inner.is_empty() {
+                        parts.push(MenuPart::Group(name.clone().into(), inner));
+                    }
+                }
+            }
+        }
+        parts
     }
 
     fn title_bar(&mut self, width: f32, window: &Window, p: &Palette, cx: &mut Context<Self>) -> Div {
@@ -622,7 +1031,7 @@ impl Explorer {
 
         let caption = |id: &'static str, icon: Lucide, name: &'static str, area: WindowControlArea| {
             let close = area == WindowControlArea::Close;
-            let fill = rgb(if close { 0xc42b1c } else { p.hover });
+            let fill = rgb(if close { p.danger_fill } else { p.hover });
             lucide(icon, 14.0)
                 .id(id)
                 .role(Role::Button)
@@ -634,7 +1043,7 @@ impl Explorer {
                 .h(px(40.0))
                 .window_control_area(area)
                 .hover(move |s| match close {
-                    true => s.bg(fill).text_color(rgb(0xffffff)),
+                    true => s.bg(fill).text_color(rgb(p.on_accent)),
                     false => s.bg(fill),
                 })
         };
@@ -647,7 +1056,7 @@ impl Explorer {
             .pl(px(10.0))
             .bg(rgb(p.chrome))
             .child(tabs)
-            .child(plus)
+            .child(plus.ml(px(6.0)))
             // El hueco libre arrastra la ventana y, con doble clic, la maximiza.
             .child(div().flex_1().h_full().min_w(px(40.0)).window_control_area(WindowControlArea::Drag))
             .child(
@@ -667,8 +1076,9 @@ impl Explorer {
             .flex_1()
             .min_w_0()
             .items_center()
+            .gap(px(2.0))
             .h(px(32.0))
-            .px(px(6.0))
+            .px(px(10.0))
             .rounded(px(8.0))
             .bg(rgb(p.field))
             .overflow_hidden();
@@ -676,11 +1086,12 @@ impl Explorer {
             return field.child(Input::new(&self.address).appearance(false));
         }
         let dir = self.app.dir();
-        let mut parts: Vec<&Path> = dir.ancestors().collect();
+        let mut parts: Vec<&Path> = if is_virtual(&dir) { vec![&dir] } else { dir.ancestors().collect() };
         parts.reverse();
         // Si no cabe, se muestran solo los últimos tramos.
-        let skip = parts.len().saturating_sub(((width / 130.0) as usize).max(1));
-        let arrow = || div().text_color(rgb(p.dim)).child("›");
+        let skip = parts.len().saturating_sub(((width / 150.0) as usize).max(1));
+        // La flecha con aire a los lados: pegada a la miga, el resalte al pasar el ratón la tocaba.
+        let arrow = || div().flex().flex_none().items_center().px(px(4.0)).child(lucide(Lucide::ChevronRight, 14.0).text_color(rgb(p.dim)));
         let mut field = field;
         for (i, part) in parts.iter().enumerate().skip(skip.saturating_sub(1)) {
             let label = if i < skip { "…".to_owned() } else { title(part) };
@@ -692,8 +1103,8 @@ impl Explorer {
                 .id(("tramo", i))
                 .role(Role::Button)
                 .aria_label(label.clone())
-                .px(px(6.0))
-                .h(px(24.0))
+                .px(px(10.0))
+                .h(px(26.0))
                 .flex()
                 .items_center()
                 .rounded(px(6.0))
@@ -714,15 +1125,40 @@ impl Explorer {
     }
 
     fn top_bar(&mut self, width: f32, selected: usize, p: &Palette, cx: &mut Context<Self>) -> Div {
+        const SPIN: f32 = 0.6;
+        let spin = self.app.spin.filter(|t| self.animation > 0.0 && t.elapsed().as_secs_f32() < SPIN);
         let tab = &self.app.tabs[self.app.current];
+        let early = self.app.config.clone();
+        let hint = |label: &str, id: &str| match early.shortcut_label(id) {
+            s if s.is_empty() => label.to_owned(),
+            s => format!("{label} ({s})"),
+        };
         let navigation = [
-            ("atras", tab.pos > 0, Lucide::ChevronLeft, "Atrás (Alt+Izquierda)", Action::Back),
-            ("adelante", tab.pos + 1 < tab.history.len(), Lucide::ChevronRight, "Adelante (Alt+Derecha)", Action::Forward),
-            ("subir", tab.path().parent().is_some(), Lucide::ChevronUp, "Subir (Alt+Arriba)", Action::Up),
-            ("actualizar", true, Lucide::RotateCw, "Actualizar (F5)", Action::Reload),
+            (SharedString::from("atras"), tab.pos > 0, Lucide::ChevronLeft, SharedString::from(hint("Atrás", "back")), Action::Back),
+            (SharedString::from("adelante"), tab.pos + 1 < tab.history.len(), Lucide::ChevronRight, SharedString::from(hint("Adelante", "forward")), Action::Forward),
+            (SharedString::from("subir"), !is_virtual(tab.path()), Lucide::ChevronUp, SharedString::from(hint("Subir", "up")), Action::Up),
+            (SharedString::from("actualizar"), true, Lucide::RotateCw, SharedString::from(hint("Actualizar", "reload")), Action::Reload),
         ];
-        let button = |(id, enabled, icon, tip, action): (&'static str, bool, Lucide, &'static str, Action), cx: &mut Context<Self>| {
-            let b = icon_button(id, icon, tip, enabled, p);
+        let button = |(id, enabled, icon, tip, action): (SharedString, bool, Lucide, SharedString, Action), cx: &mut Context<Self>| {
+            let spins = id.as_ref() == "actualizar";
+            let mut b = icon_button(id, icon, tip, enabled, p);
+            if spins {
+                // El glifo de la fuente no se puede rotar: se oculta y se usa siempre el SVG de Lucide
+                // (también en reposo, para que al terminar el giro no cambie de dibujo).
+                const ROTATE_CW: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>"#;
+                let x = spin.map_or(1.0, |t| (t.elapsed().as_secs_f32() / SPIN).min(1.0));
+                // Con x = 1 son 360° justos: la misma posición que en reposo.
+                let angle = (1.0 - (1.0 - x).powi(3)) * std::f32::consts::TAU;
+                b = b.relative().text_color(gpui::transparent_black()).child(
+                    div().absolute().size_full().flex().items_center().justify_center().child(
+                        gpui::svg()
+                            .data(ROTATE_CW)
+                            .size(px(16.0))
+                            .text_color(rgb(p.text))
+                            .with_transformation(gpui::Transformation::rotate(gpui::radians(angle))),
+                    ),
+                );
+            }
             match enabled {
                 true => b.on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx))),
                 false => b,
@@ -732,26 +1168,75 @@ impl Explorer {
         for spec in navigation {
             first = first.child(button(spec, cx));
         }
+        // Mientras se busca, la lupa es un círculo que gira.
+        let search_icon = if self.app.deep.as_ref().is_some_and(|s| !s.finished()) {
+            const LOADER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>"#;
+            let turn = self.app.search_since.map_or(0.0, |t| (t.elapsed().as_secs_f32() % 0.9) / 0.9);
+            div()
+                .size(px(15.0))
+                .flex_none()
+                .child(gpui::svg().data(LOADER).size(px(15.0)).text_color(rgb(p.accent_text)).with_transformation(gpui::Transformation::rotate(gpui::radians(turn * std::f32::consts::TAU))))
+                .into_any_element()
+        } else {
+            lucide(Lucide::Search, 15.0).text_color(rgb(p.dim)).into_any_element()
+        };
+        let everywhere = self.app.search_everywhere;
+        let scope_tip = match (&self.app.index, everywhere) {
+            (None, _) => "Buscar solo en esta carpeta (el índice del equipo está desactivado en Configuración)".to_owned(),
+            (Some(_), false) => "Buscar solo en esta carpeta. Pulsa para buscar en todo el equipo".to_owned(),
+            (Some(index), true) => match index.status() {
+                (true, n) => format!("Buscando en todo el equipo ({} elementos indexados). Pulsa para buscar solo aquí", thousands(n)),
+                (false, n) => format!("Indexando el equipo… {} elementos", thousands(n)),
+            },
+        };
+        let scope = div()
+            .id("ambito-busqueda")
+            .role(Role::Button)
+            .aria_label(scope_tip.clone())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(24.0))
+            .px(px(8.0))
+            .mr(px(4.0))
+            .rounded(px(6.0))
+            .text_size(px(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .map(|d| match everywhere {
+                true => d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)),
+                false => d.bg(rgb(p.surface)).text_color(rgb(p.dim)).hover(|s| s.bg(rgb(p.hover))),
+            })
+            .child(lucide(if everywhere { Lucide::HardDrive } else { Lucide::Folder }, 12.0))
+            .child(if everywhere { "Equipo" } else { "Aquí" })
+            .tooltip(move |window, cx| Tooltip::new(scope_tip.clone()).build(window, cx))
+            .on_click(cx.listener(|this, _, _, cx| this.act(Action::ToggleSearchScope, cx)));
         let search = div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(2.0))
-            .w(px(250.0))
+            .w(px(310.0))
             .h(px(32.0))
             .pl(px(10.0))
             .rounded(px(8.0))
             .bg(rgb(p.field))
-            .child(lucide(Lucide::Search, 15.0).text_color(rgb(p.dim)))
-            .child(Input::new(&self.search).appearance(false));
+            .child(search_icon)
+            .child(div().flex_1().min_w_0().child(Input::new(&self.search).appearance(false)))
+            .child(scope);
         let first = first
             .child(div().w(px(4.0)))
-            .child(self.address_bar(width - 440.0, p, cx))
+            .child(self.address_bar(width - 500.0, p, cx))
             .child(div().w(px(2.0)))
             .child(search);
 
         let any = selected > 0;
         let idle = self.app.job.is_none();
+        let config = self.app.config.clone();
+        let with_shortcut = |label: &str, id: &str| match config.shortcut_label(id) {
+            s if s.is_empty() => label.to_owned(),
+            s => format!("{label} ({s})"),
+        };
         let new = div()
             .id("nueva-carpeta")
             .role(Role::Button)
@@ -766,26 +1251,52 @@ impl Explorer {
             .hover(|s| s.bg(rgb(p.selected)))
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(13.0))
-            .child(lucide(Lucide::FolderPlus, 15.0).text_color(rgb(ACCENT)))
+            .child(lucide(Lucide::FolderPlus, 15.0).text_color(rgb(p.accent_text)))
             .child("Nueva carpeta")
-            .tooltip(|window, cx| Tooltip::new("Ctrl+Shift+N").build(window, cx))
+            .tooltip({
+                let hint = config.shortcut_label("new_folder");
+                move |window, cx| Tooltip::new(hint.clone()).build(window, cx)
+            })
             .on_click(cx.listener(|this, _, _, cx| this.act(Action::NewFolder, cx)));
-        // Las acciones sobre archivos, agrupadas en una sola cápsula.
+        // Las acciones sobre archivos, agrupadas en una sola cápsula. Su contenido sale de la configuración.
         let mut capsule = div().flex().rounded(px(8.0)).bg(rgb(p.field));
-        for spec in [
-            ("cortar", any, Lucide::Scissors, "Cortar (Ctrl+X)", Action::Cut),
-            ("copiar", any, Lucide::Copy, "Copiar (Ctrl+C)", Action::Copy),
-            ("pegar", idle && extras::clipboard_has_files(), Lucide::ClipboardPaste, "Pegar (Ctrl+V)", Action::Paste),
-            ("renombrar", any, Lucide::PenLine, "Cambiar nombre (F2)", Action::Rename),
-            ("eliminar", any, Lucide::Trash2, "Eliminar (Supr)", Action::Delete),
-        ] {
-            capsule = capsule.child(button(spec, cx));
+        let mut buttons = 0;
+        let first_selected = self.app.targets().into_iter().next();
+        let subject = first_selected.as_ref().map(|p| self.app.subject_for(p));
+        for id in &config.toolbar.buttons {
+            if let Some(command_id) = id.strip_prefix("cmd:") {
+                let Some(command) = config.command(command_id) else { continue };
+                let enabled = config.offers(command, subject.as_ref());
+                let command_id = command_id.to_owned();
+                let shortcut = config.command_shortcuts_of(&command.id).first().map(config::Shortcut::label).unwrap_or_default();
+                let tip = if shortcut.is_empty() { command.name.clone() } else { format!("{} ({shortcut})", command.name) };
+                let mut b = icon_button(format!("cmd-{command_id}"), icon_by_name(&command.icon), tip, enabled, p)
+                    .when(config.is_destructive(&format!("cmd:{command_id}")), |b| b.text_color(rgb(p.danger)));
+                if enabled {
+                    b = b.on_click(cx.listener(move |this, _, _, cx| this.act(Action::RunCommand(command_id.clone()), cx)));
+                }
+                capsule = capsule.child(b);
+                buttons += 1;
+                continue;
+            }
+            let Some((icon, label)) = builtin_meta(id) else { continue };
+            let Some(action) = self.app.builtin_action(id, first_selected.as_deref()) else { continue };
+            let enabled = match id.as_str() {
+                "paste" => idle && extras::clipboard_has_files(),
+                "cut" | "copy" | "rename" | "delete" | "compress" | "extract" | "open" | "properties" | "copy_path" => any,
+                _ => true,
+            };
+            let id_owned = id.clone();
+            let tip = with_shortcut(label, id);
+            let danger = config.is_destructive(id);
+            capsule = capsule.child(button((SharedString::from(format!("tb-{id_owned}")), enabled, icon, tip.into(), action), cx).when(danger, |b| b.text_color(rgb(p.danger))));
+            buttons += 1;
         }
         let (eye, tip) = match self.app.show_hidden {
             true => (Lucide::Eye, "Ocultar archivos ocultos"),
             false => (Lucide::EyeOff, "Ver archivos ocultos"),
         };
-        let hidden = button(("ocultos", true, eye, tip, Action::ToggleHidden), cx);
+        let hidden = button((SharedString::from("ocultos"), true, eye, tip.into(), Action::ToggleHidden), cx);
         // Control segmentado de vista, como en iOS.
         let mut views = div().flex().gap(px(2.0)).p(px(2.0)).rounded(px(8.0)).bg(rgb(p.field));
         for (id, grid, icon, tip) in [
@@ -820,12 +1331,37 @@ impl Explorer {
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(new)
-                    .child(capsule)
+                    .when(config.toolbar.new_folder, |d| d.child(new))
+                    .when(buttons > 0, |d| d.child(capsule))
                     .child(div().flex_1())
-                    .child(hidden)
-                    .child(views),
+                    .when(config.toolbar.hidden_toggle, |d| d.child(hidden))
+                    .when(config.toolbar.view_switch, |d| d.child(views))
+                    .child({
+                        let on = self.app.other.is_some();
+                        icon_button("dividir", Lucide::Columns2, hint(if on { "Cerrar la vista dividida" } else { "Vista dividida" }, "split_view"), true, p)
+                            .when(on, |b| b.bg(rgb(p.selected)))
+                            .on_click(cx.listener(|this, _, _, cx| this.act(Action::ToggleSplit, cx)))
+                    })
+                    .child(
+                        icon_button("ajustes", Lucide::Settings, hint("Configuración", "settings"), true, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.act(Action::OpenSettings, cx))),
+                    ),
             )
+    }
+
+    /// Clic derecho en "Favoritos": volver a mostrar los de serie que se quitaron.
+    fn favorites_header(&self, header: Div, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let missing: Vec<PathBuf> = default_favorites().into_iter().filter(|d| !self.app.favorites.contains(d)).collect();
+        header.id("favoritos").context_menu(move |menu, _, _| {
+            let mut menu = menu.min_w(px(230.0));
+            for path in &missing {
+                let (_, name) = favorite(path);
+                menu = menu.item(menu_item(&view, Lucide::Eye, format!("Mostrar {name}"), "", Action::Pin(path.clone())));
+            }
+            menu.item(menu_item(&view, Lucide::RotateCcw, "Restaurar predeterminados", "", Action::ResetFavorites))
+        })
+        .into_any_element()
     }
 
     fn sidebar(&mut self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -852,8 +1388,15 @@ impl Explorer {
             .py(px(4.0))
             .bg(rgb(p.chrome))
             .overflow_y_scroll()
-            .child(section("Favoritos"));
+            // Una carpeta soltada en un hueco del panel se fija (sobre una fila, se mueve ahí dentro).
+            .on_drop(cx.listener(|this, files: &DragFiles, _, cx| {
+                for dir in files.0.iter().filter(|f| f.is_dir()) {
+                    this.act(Action::Pin(dir.clone()), cx);
+                }
+            }))
+            .child(self.favorites_header(section("Favoritos"), cx));
         let mut drives = false;
+        let accent = p.accent_text;
         for (i, (icon, label, path)) in self.app.places.clone().into_iter().enumerate() {
             if !drives && matches!(icon, Icon::Drive) {
                 drives = true;
@@ -861,7 +1404,25 @@ impl Explorer {
             }
             let current = dir == path;
             let target = path.clone();
+            let pinned = (1..=self.app.favorites.len()).contains(&i);
+            let view = cx.entity().downgrade();
+            let menu_path = path.clone();
+            let menu_open = self.sidebar_menu.as_ref() == Some(&path);
+            let open_path = path.clone();
+            let path_drag = path.clone();
+            let label_text = label.clone();
+            // Tras reordenar, la fila parte de donde estaba y se desliza a su sitio.
+            let slide = match (&self.app.reordered, pinned) {
+                (Some((t, old)), true) => {
+                    let was = old.iter().position(|f| f == &path).unwrap_or(i - 1);
+                    let left = 1.0 - (t.elapsed().as_secs_f32() / REORDER).min(1.0);
+                    (was as f32 - (i - 1) as f32) * 31.0 * left * left * left
+                }
+                _ => 0.0,
+            };
             let row = div()
+                .relative()
+                .top(px(slide))
                 .id(("lugar", i))
                 .role(Role::Button)
                 .aria_label(label.clone())
@@ -872,19 +1433,74 @@ impl Explorer {
                 .h(px(30.0))
                 .px(px(10.0))
                 .rounded(px(8.0))
-                .map(|r| match current {
-                    true => r.bg(rgb(p.selected)),
-                    false => r.hover(|s| s.bg(rgb(p.hover))),
+                .map(|r| match (current, menu_open) {
+                    (true, _) => r.bg(rgb(p.selected)),
+                    // Con su menú contextual abierto, la fila sigue resaltada aunque el ratón ya esté en el menú.
+                    (false, true) => r.bg(rgb(p.hover)),
+                    (false, false) => r.hover(|s| s.bg(rgb(p.hover))),
                 })
-                .child(theme::icon(icon, 17.0))
+                .child(theme::icon(icon, 17.0, p.accent_text))
                 .child(div().truncate().child(label))
                 .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Go(target.clone()), cx)));
-            list = list.child(self.droppable(row, path, cx));
+            let row = self.droppable(row, path, cx);
+            list = list.child(match pinned {
+                true => {
+                    let (name, from, onto, favs) = (label_text.clone(), path_drag.clone(), path_drag.clone(), self.app.favorites.clone());
+                    row.on_drag(DragFavorite(from), move |_, at, _, cx| {
+                        cx.new(|_| Ghost { what: name.clone(), at, plain: true })
+                    })
+                    // La línea marca dónde caerá: arriba si sube, abajo si baja.
+                    .drag_over::<DragFavorite>({
+                        let onto = onto.clone();
+                        move |s, d, _, _| {
+                            let down = favs.iter().position(|f| f == &d.0) < favs.iter().position(|f| f == &onto);
+                            let s = if down { s.border_b_2() } else { s.border_t_2() };
+                            s.border_color(rgb(accent))
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, d: &DragFavorite, _, cx| {
+                        this.act(Action::MoveFavorite(d.0.clone(), onto.clone()), cx);
+                    }))
+                    // Se anota antes de que la librería abra el menú (su manejador va después de este).
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, _, cx| {
+                            this.sidebar_menu = Some(open_path.clone());
+                            cx.notify();
+                        }),
+                    )
+                    .context_menu(move |menu, _, _| {
+                        menu.min_w(px(210.0)).item(menu_item(&view, Lucide::PinOff, "Quitar de favoritos", "", Action::Unpin(menu_path.clone())))
+                    })
+                    .into_any_element()
+                }
+                false => row.into_any_element(),
+            });
         }
         list
     }
 
+    /// Qué columnas caben en el panel activo. Si falta ancho se quita primero "Tipo", luego "Fecha", luego se
+    /// estrecha el nombre y, con muy poco, se quita también "Tamaño".
+    fn columns_for(&self) -> Columns {
+        const SIZE_MIN: f32 = 90.0;
+        let w = self.app.view_width;
+        let [name, date, kind] = self.columns;
+        if w >= name + date + kind + SIZE_MIN {
+            Columns { name, date: Some(date), kind: Some(kind), size: true }
+        } else if w >= name + date + SIZE_MIN {
+            Columns { name, date: Some(date), kind: None, size: true }
+        } else if w >= name + SIZE_MIN {
+            Columns { name, date: None, kind: None, size: true }
+        } else if w >= 140.0 + SIZE_MIN {
+            Columns { name: w - SIZE_MIN, date: None, kind: None, size: true }
+        } else {
+            Columns { name: w.max(60.0), date: None, kind: None, size: false }
+        }
+    }
+
     fn header(&mut self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let (cols, slot) = (self.columns_for(), self.app.active);
         let deep = self.app.deep.is_some();
         let mut header = div()
             .flex()
@@ -894,8 +1510,12 @@ impl Explorer {
             .text_size(px(11.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(p.dim))
-            .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Resize>, _, cx| {
-                let i = e.drag(cx).0;
+            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Resize>, _, cx| {
+                let (i, origin) = (e.drag(cx).0, e.drag(cx).1);
+                // Con la vista dividida cada cabecera recibe el arrastre de la otra: solo vale la de origen.
+                if origin != slot {
+                    return;
+                }
                 let before: f32 = this.columns[..i].iter().sum();
                 let width = f32::from(e.event.position.x - e.bounds.left()) - before - 2.0;
                 this.columns[i] = width.clamp(80.0, 900.0);
@@ -910,6 +1530,10 @@ impl Explorer {
         .into_iter()
         .enumerate()
         {
+            // Las columnas que no caben en este panel no se dibujan.
+            if (i == 1 && cols.date.is_none()) || (i == 2 && cols.kind.is_none()) || (i == 3 && !cols.size) {
+                continue;
+            }
             let (current, ascending) = self.app.sort;
             let cell = div()
                 .id(("columna", i))
@@ -937,9 +1561,14 @@ impl Explorer {
                 .h_full()
                 .cursor_col_resize()
                 .hover(|s| s.bg(rgb(p.line)))
-                .on_drag(Resize(i), |_, _, _, cx| cx.new(|_| Empty));
+                .on_drag(Resize(i, slot), |_, _, _, cx| cx.new(|_| Empty));
+            let width = match i {
+                0 => cols.name,
+                1 => cols.date.unwrap_or_default(),
+                _ => cols.kind.unwrap_or_default(),
+            };
             header = header.child(
-                div().flex().flex_none().w(px(self.columns[i])).child(cell).child(handle),
+                div().flex().flex_none().w(px(width)).child(cell).child(handle),
             );
         }
         header
@@ -950,6 +1579,7 @@ impl Explorer {
         let targets = self.app.targets();
         let (dx, closed, leaving) = self.exit_motion();
         let deep = self.app.deep.is_some();
+        let cols = self.columns_for();
         range
             .filter_map(|row| {
                 let e = &self.app.entries[*self.rows.get(row)?];
@@ -968,13 +1598,14 @@ impl Explorer {
                     if e.is_dir { String::new() } else { format_size(e.size) },
                 ];
                 let icon = e.icon();
+                let hidden = e.hidden;
                 let mut line = div()
                     .flex()
                     .items_center()
                     .size_full()
                     .rounded(px(8.0))
                     .map(|l| match chosen {
-                        true => l.bg(rgb(ACCENT)).text_color(rgb(0xffffff)),
+                        true => l.bg(rgb(p.accent)).text_color(rgb(p.on_accent)),
                         false => l.hover(|s| s.bg(rgb(p.hover))),
                     })
                     .child(
@@ -983,20 +1614,26 @@ impl Explorer {
                             .flex_none()
                             .items_center()
                             .gap(px(8.0))
-                            .w(px(self.columns[0]))
+                            .w(px(cols.name))
                             .px(px(8.0))
-                            .child(theme::icon(icon, 18.0))
+                            // Los ocultos se ven desvanecidos.
+                            .when(hidden, |d| d.opacity(0.5))
+                            .child(theme::icon(icon, 18.0, theme::palette(self.dark).accent_text))
                             .child(div().min_w_0().truncate().child(name)),
                     );
-                for (i, text) in extra.into_iter().enumerate() {
+                // Some(Some(ancho)): columna fija; Some(None): ocupa lo que sobra; None: no cabe y no se dibuja.
+                let slots = [cols.date.map(Some), cols.kind.map(Some), cols.size.then_some(None)];
+                for (text, slot) in extra.into_iter().zip(slots) {
+                    let Some(width) = slot else { continue };
                     let cell = div()
                         .px(px(8.0))
                         .text_size(px(12.5))
                         .when(!chosen, |c| c.text_color(rgb(p.dim)))
+                        .when(hidden, |c| c.opacity(0.5))
                         .truncate()
                         .child(text);
-                    line = line.child(match self.columns.get(i + 1) {
-                        Some(&width) => cell.flex_none().w(px(width)),
+                    line = line.child(match width {
+                        Some(width) => cell.flex_none().w(px(width)),
                         None => cell.flex_1().min_w_0(),
                     });
                 }
@@ -1027,6 +1664,7 @@ impl Explorer {
             for row in line * cols..((line + 1) * cols).min(self.rows.len()) {
                 let e = &self.app.entries[self.rows[row]];
                 let (path, name, is_dir, kind) = (e.path.clone(), e.name.clone(), e.is_dir, e.icon());
+                let hidden = e.hidden;
                 let selected = self.app.selected.contains(&path);
                 let thumb = (!is_dir && extras::is_image(&path)).then(|| self.app.thumbs.get(&path)).flatten();
                 let picture = match thumb {
@@ -1036,7 +1674,7 @@ impl Explorer {
                         let fit = (icon * 1.125 / w.max(h)).min(1.0);
                         img(image).w(px(w * fit)).h(px(h * fit)).into_any_element()
                     }
-                    None => theme::icon(kind, icon),
+                    None => theme::icon(kind, icon, theme::palette(self.dark).accent_text),
                 };
                 let tip: SharedString = path.display().to_string().into();
                 let cell = div()
@@ -1062,6 +1700,7 @@ impl Explorer {
                             .justify_center()
                             .mt(px(8.0))
                             .h(px(icon))
+                            .when(hidden, |d| d.opacity(0.5))
                             .child(picture),
                     )
                     // El nombre, centrado y en dos líneas como mucho.
@@ -1075,6 +1714,7 @@ impl Explorer {
                             .line_height(px(16.0))
                             .line_clamp(2)
                             .text_ellipsis()
+                            .when(hidden, |d| d.opacity(0.5))
                             .child(name),
                     );
                 cells = cells.child(self.item(cell, row, &targets, cx));
@@ -1112,7 +1752,66 @@ impl Explorer {
         cx.notify();
     }
 
+    /// "Este equipo": una tarjeta por disco con su espacio libre.
+    fn this_pc(&mut self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let volumes = self.app.volumes.lock().map(|v| v.clone()).unwrap_or_default();
+        let mut cards = div().flex().flex_wrap().gap(px(12.0)).pt(px(8.0));
+        for (i, v) in volumes.into_iter().enumerate() {
+            let ratio = if v.total > 0 { v.total.saturating_sub(v.free) as f32 / v.total as f32 } else { 0.0 };
+            let text = if v.total > 0 {
+                format!("{} libres de {}", format_size(v.free), format_size(v.total))
+            } else {
+                "No disponible".to_owned()
+            };
+            let root = v.root.clone();
+            let (removable, eject, view) = (v.removable, v.root.clone(), cx.entity().downgrade());
+            let card =                 div()
+                    .id(("unidad", i))
+                    .role(Role::Button)
+                    .aria_label(v.name.clone())
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .w(px(280.0))
+                    .p(px(14.0))
+                    .rounded(px(10.0))
+                    .bg(rgb(p.field))
+                    .hover(|s| s.bg(rgb(p.selected)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(theme::icon(Icon::Drive, 28.0, p.accent_text))
+                            .child(div().truncate().font_weight(FontWeight::MEDIUM).child(v.name)),
+                    )
+                    .child(div().h(px(8.0)).w_full().rounded(px(4.0)).bg(rgb(p.track)).child(
+                        // Rojo cuando queda menos del 10 %.
+                        div().h_full().w(gpui::relative(ratio)).rounded(px(4.0)).bg(rgb(if ratio > 0.9 { p.danger } else { p.accent })),
+                    ))
+                    .child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(text))
+                    .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Go(root.clone()), cx)));
+            cards = cards.child(match removable {
+                true => card
+                    .context_menu(move |menu, _, _| {
+                        menu.min_w(px(190.0)).item(menu_item(&view, Lucide::Eject, "Expulsar", "", Action::Eject(eject.clone())))
+                    })
+                    .into_any_element(),
+                false => card.into_any_element(),
+            });
+        }
+        div().flex().flex_col().flex_1().min_h_0().px(px(12.0)).pt(px(8.0)).child(cards)
+    }
+
     fn file_list(&mut self, width: f32, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
+        // Con una búsqueda en marcha se ven sus resultados, también desde "Este equipo" o la Configuración.
+        let searching_now = self.app.deep.is_some();
+        if is_settings(&self.app.dir()) && !searching_now {
+            return self.settings_view(window, p, cx);
+        }
+        if is_this_pc(&self.app.dir()) && !searching_now {
+            return self.this_pc(p, cx);
+        }
         // La lista sube al cambiar de carpeta. Sin animaciones, t es 1 desde el principio.
         let t = (self.app.changed.elapsed().as_secs_f32() / (self.animation * 1.4).max(0.001)).min(1.0);
         if t < 1.0 {
@@ -1120,19 +1819,22 @@ impl Explorer {
         }
         let eased = 1.0 - (1.0 - t).powi(3);
 
+        // Qué columnas caben depende del ancho de este panel.
+        self.app.view_width = width;
         let count = self.rows.len();
+        let slot = self.app.active;
         let list = if self.app.grid {
             self.app.grid_cols = ((width / (self.app.icon_size + 56.0)) as usize).max(1);
             let cols = self.app.grid_cols;
             if let Some(row) = self.app.scroll_to.take() {
                 self.scroll.scroll_to_item(row / cols, ScrollStrategy::Nearest);
             }
-            uniform_list("cuadricula", count.div_ceil(cols), cx.processor(|this, range, _, cx| this.grid_rows(range, cx)))
+            uniform_list(format!("cuadricula{slot}"), count.div_ceil(cols), cx.processor(move |this, range, _, cx| this.with_slot(slot, |this| this.grid_rows(range, cx))))
         } else {
             if let Some(row) = self.app.scroll_to.take() {
                 self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
             }
-            uniform_list("detalles", count, cx.processor(|this, range, _, cx| this.detail_rows(range, cx)))
+            uniform_list(format!("detalles{slot}"), count, cx.processor(move |this, range, _, cx| this.with_slot(slot, |this| this.detail_rows(range, cx))))
         };
 
         let view = cx.entity().downgrade();
@@ -1154,15 +1856,19 @@ impl Explorer {
         .size_full();
 
         let area = div()
-            .id("lista")
+            .id(format!("lista{slot}"))
             .relative()
             .flex_1()
             .min_h_0()
             .child(zoom)
             .child(list.track_scroll(&self.scroll).size_full())
             .child(div().absolute().inset_0().child(Scrollbar::vertical(&self.scroll)))
-            .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                 this.context = None;
+                // El "Nuevo" de Windows se pide antes de abrirse el menú del hueco.
+                if event.button == MouseButton::Right {
+                    this.app.refresh_new_menu();
+                }
                 window.focus(&this.focus, cx);
             }))
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
@@ -1189,16 +1895,31 @@ impl Explorer {
             }));
         // Soltar en el hueco de la lista deja los archivos en esta carpeta.
         let here = self.app.dir();
+        let (wash, frame) = (theme::drop_wash(p), p.accent_text);
         let area = match self.app.deep {
             Some(_) => area,
-            None => area.on_drop(cx.listener(move |this, files: &DragFiles, window, cx| {
-                let copy = window.modifiers().control;
-                this.drop_files(files.0.clone(), here.clone(), copy, cx);
-            })),
+            None => {
+                let outside = here.clone();
+                area.on_drop(cx.listener(move |this, files: &DragFiles, window, cx| {
+                    let copy = window.modifiers().control;
+                    this.drop_files(files.0.clone(), here.clone(), copy, cx);
+                }))
+                // Archivos de otros programas: el área ocupa el hueco y tapa al manejador de la ventana.
+                .on_drop(cx.listener(move |this, files: &ExternalPaths, _, cx| {
+                    this.drop_files(files.0.to_vec(), outside.clone(), true, cx);
+                }))
+                // Mientras se arrastra algo de fuera por encima, la lista se tiñe y se enmarca.
+                .drag_over::<ExternalPaths>(move |s, _, _, _| {
+                    s.bg(wash).border_2().border_color(rgb(frame)).rounded(px(10.0))
+                })
+            }
         };
         let area = area
-            .context_menu(move |menu, _, cx| match view.upgrade() {
-                Some(this) => this.read(cx).build_menu(menu, &view),
+            .context_menu(move |menu, window, cx| match view.upgrade() {
+                Some(this) => {
+                    let parts = this.read(cx).menu_parts();
+                    assemble(menu.min_w(px(230.0)), parts, &view, window, cx)
+                }
                 None => menu,
             })
             .occlude(true);
@@ -1210,15 +1931,32 @@ impl Explorer {
             .min_h_0()
             .px(px(12.0))
             .pt(px(8.0 + 16.0 * (1.0 - eased)))
-            .when_some(self.app.error.clone(), |d, error| d.child(div().text_color(rgb(0xff453a)).child(error)))
+            .when_some(self.app.error.clone(), |d, error| d.child(div().text_color(rgb(p.danger)).child(error)))
             .when(!self.app.grid, |d| d.child(self.header(p, cx)))
+            .when(self.rows.is_empty() && self.app.deep.is_some(), |d| {
+                let running = self.app.deep.as_ref().is_some_and(|s| !s.finished());
+                let message = if running { "Buscando…".to_owned() } else { format!("Sin resultados para «{}»", self.app.search.trim()) };
+                d.child(div().px(px(8.0)).py(px(14.0)).text_size(px(13.0)).text_color(rgb(p.dim)).child(message))
+            })
             .child(area)
     }
 
-    fn status_bar(&mut self, selected: usize, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn status_bar(&mut self, selected: usize, p: &Palette, _cx: &mut Context<Self>) -> Div {
         let total = self.rows.len();
         let text = if self.app.loading.is_some() && total == 0 {
             "Cargando…".to_owned()
+        } else if self.app.deep.as_ref().is_some_and(|s| !s.finished()) {
+            format!("Buscando… {} encontrados", thousands(total))
+        } else if let (true, Some(index)) = (self.app.search_everywhere, &self.app.index) {
+            match index.status() {
+                (false, n) => format!("Indexando el equipo… {} elementos (ya se puede buscar cuando termine)", thousands(n)),
+                (true, n) if self.app.search.trim().is_empty() => format!("Escribe para buscar en todo el equipo ({} elementos indexados)", thousands(n)),
+                (true, n) => format!("{} resultados (de {} elementos indexados)", thousands(total), thousands(n)),
+            }
+        } else if is_settings(&self.app.dir()) {
+            "Configuración".to_owned()
+        } else if is_this_pc(&self.app.dir()) {
+            format!("{} unidades", self.app.volumes.lock().map_or(0, |v| v.len()))
         } else if selected > 0 {
             format!("{selected} de {total} seleccionados")
         } else {
@@ -1234,38 +1972,87 @@ impl Explorer {
             .text_size(px(11.5))
             .text_color(rgb(p.dim))
             .child(text);
-        let Some((_, progress)) = &self.app.job else {
-            return bar;
-        };
+        bar
+    }
+
+    /// Tarjeta abajo a la derecha con el trabajo en curso; se puede plegar y cancelar.
+    fn job_card(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let (_, progress) = self.app.job.as_ref()?;
         let progress = progress.clone();
-        let bytes = progress.bytes.load(Relaxed);
-        let all = progress.total_bytes.load(Relaxed);
-        let fraction = bytes as f32 / all.max(1) as f32;
-        bar.child(
+        let (bytes, all) = (progress.bytes.load(Relaxed), progress.total_bytes.load(Relaxed));
+        let fraction = if all > 0 { (bytes as f32 / all as f32).min(1.0) } else { 0.0 };
+        let (files, total_files) = (progress.files.load(Relaxed), progress.total_files.load(Relaxed));
+        let label = match progress.label() {
+            l if l.is_empty() => "Trabajando".to_owned(),
+            l => l,
+        };
+        let title = if all > 0 { format!("{label} {}%", (fraction * 100.0) as u32) } else { format!("{label}…") };
+        let button = |id: &'static str, icon: Lucide, name: &'static str| {
             div()
-                .w(px(160.0))
-                .h(px(6.0))
-                .rounded(px(3.0))
-                .bg(rgb(p.field))
-                .child(div().w(px(160.0 * fraction.min(1.0))).h_full().rounded(px(3.0)).bg(rgb(ACCENT))),
-        )
-        .child(format!(
-            "Copiando {} de {} archivos · {} de {}",
-            progress.files.load(Relaxed),
-            progress.total_files.load(Relaxed),
-            format_size(bytes),
-            format_size(all),
-        ))
-        .child(
-            div()
-                .id("cancelar-copia")
+                .id(id)
                 .role(Role::Button)
-                .px(px(8.0))
+                .aria_label(name)
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(22.0))
                 .rounded(px(6.0))
-                .bg(rgb(p.field))
-                .text_color(rgb(p.text))
-                .child("Cancelar")
-                .on_click(cx.listener(move |_, _, _, _| progress.cancel.store(true, Relaxed))),
+                .hover(|s| s.bg(rgb(p.hover)))
+                .child(lucide(icon, 13.0))
+        };
+        let collapsed = self.job_collapsed;
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(title))
+            .child(
+                button("trabajo-plegar", if collapsed { Lucide::ChevronUp } else { Lucide::ChevronDown }, "Mostrar u ocultar detalles")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.job_collapsed = !this.job_collapsed;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                button("trabajo-cancelar", Lucide::X, "Cancelar")
+                    .on_click(cx.listener(move |_, _, _, _| progress.cancel.store(true, Relaxed))),
+            );
+        let track = div()
+            .h(px(6.0))
+            .w_full()
+            .rounded(px(3.0))
+            .bg(rgb(p.track))
+            .child(div().h_full().w(gpui::relative(fraction)).rounded(px(3.0)).bg(rgb(p.accent)));
+        let details = div().text_size(px(11.5)).text_color(rgb(p.dim)).child(match all {
+            0 => "Calculando…".to_owned(),
+            _ => format!(
+                "{} de {} archivos, {} de {}",
+                files,
+                total_files,
+                format_size(bytes),
+                format_size(all)
+            ),
+        });
+        Some(
+            div()
+                .id("trabajo")
+                .absolute()
+                .right(px(16.0))
+                .bottom(px(40.0))
+                .w(px(300.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .p(px(12.0))
+                .rounded(px(12.0))
+                .bg(rgb(p.chrome))
+                .border_1()
+                .border_color(rgb(p.line))
+                .text_size(px(12.5))
+                .occlude()
+                .child(header)
+                .child(track)
+                .when(!collapsed, |c| c.child(details)),
         )
     }
 
@@ -1317,8 +2104,14 @@ impl Explorer {
             Some(since)
         };
         let dialog = self.app.dialog.clone().or_else(|| self.app.fading.as_ref().map(|f| f.0.clone()))?;
-        let opened = *self.app.dialog_opened.get_or_insert_with(Instant::now);
-        let opening = self.progress(opened);
+        // Al cerrarse ya estaba abierto del todo; no se toca `dialog_opened` para que el siguiente anime.
+        let opening = match closed_at {
+            Some(_) => 1.0,
+            None => {
+                let opened = *self.app.dialog_opened.get_or_insert_with(Instant::now);
+                self.progress(opened)
+            }
+        };
         let closing = closed_at.map(|at| self.progress(at));
         if closing.is_some() || opening < 1.0 {
             window.request_animation_frame();
@@ -1428,7 +2221,7 @@ impl Explorer {
             )));
         }
         if !matches!(dialog, Dialog::Conflict(..)) {
-            buttons = buttons.child(pill("aceptar", "Aceptar", ACCENT, 0xffffff).on_click(cx.listener(
+            buttons = buttons.child(pill("aceptar", "Aceptar", p.accent, p.on_accent).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.app.resolve(true, None);
                     cx.notify();
@@ -1512,6 +2305,9 @@ impl Explorer {
         let body = div().flex().flex_col().items_center().justify_center().w(px(aw)).h(px(content));
         let message = |text: &'static str| div().text_color(rgb(p.dim)).child(text).into_any_element();
         let mut ended = false;
+        // Lo que sale de la ventana de páginas se suelta después, cuando `quick` ya no está prestado.
+        let mut evicted: Vec<Arc<RenderImage>> = Vec::new();
+        let mut page_label: Option<String> = None;
         let inner: AnyElement = match &mut quick.shown {
             Shown::Loading => message("Cargando…"),
             Shown::Nothing(why) => message(why),
@@ -1533,14 +2329,227 @@ impl Explorer {
                     list.into_any_element()
                 }
             },
-            Shown::Text(text) => div()
-                .id(SharedString::from(path.display().to_string()))
-                .size_full()
-                .overflow_y_scroll()
-                .font_family("Consolas")
-                .text_size(px(12.5))
-                .child(SharedString::from(text.clone()))
-                .into_any_element(),
+            Shown::Document(view) => {
+                const GAP: f32 = 10.0;
+                let n = view.pages.len();
+                // Medidas en pantalla de cada página (con una sola, se ajusta a la vista entera).
+                let shown: Vec<(f32, f32)> = view
+                    .doc
+                    .sizes
+                    .iter()
+                    .map(|&(w, h)| {
+                        let k = if n == 1 { (aw / w).min(content / h) } else { aw / w };
+                        let k = k.min(1.0);
+                        (w * k, h * k)
+                    })
+                    .collect();
+                let (mut tops, mut y) = (Vec::with_capacity(n), 0.0f32);
+                for &(_, h) in &shown {
+                    tops.push(y);
+                    y += h + GAP;
+                }
+                let heights: Vec<f32> = shown.iter().map(|s| s.1).collect();
+                let scrolled = -f32::from(view.scroll.offset().y);
+                let (first, last) = extras::visible_pages(&tops, &heights, scrolled, content);
+                // Se mantienen las que se ven, las 2 siguientes y las 2 anteriores; el resto suelta su imagen.
+                let (lo, hi, order) = extras::load_plan(first, last, n);
+                view.keep = (lo, hi);
+                for (i, slot) in view.pages.iter_mut().enumerate() {
+                    if (i < lo || i > hi) && let Some(image) = slot.take() {
+                        evicted.push(image);
+                    }
+                }
+                let needed: Vec<usize> = order.into_iter().filter(|&i| view.pages[i].is_none()).collect();
+                if needed != view.requested {
+                    view.doc.want(needed.clone());
+                    view.requested = needed;
+                }
+                page_label = Some(format!("Página {} de {n}", first + 1));
+                // Solo se montan las páginas de la ventana; el resto es un hueco con su altura exacta.
+                let mut list = div()
+                    .id(SharedString::from(path.display().to_string()))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&view.scroll)
+                    .child(div().flex_none().h(px(tops[lo])));
+                for i in lo..=hi {
+                    let (w, h) = shown[i];
+                    list = list.child(match &view.pages[i] {
+                        Some(image) => img(image.clone()).w(px(w)).h(px(h)).flex_none().mb(px(GAP)).into_any_element(),
+                        // Hasta que llega, un marco del tamaño exacto: nada se mueve al cargarse.
+                        None => div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .w(px(w))
+                            .h(px(h))
+                            .mb(px(GAP))
+                            .rounded(px(4.0))
+                            .bg(rgb(p.field))
+                            .text_color(rgb(p.dim))
+                            .child(format!("Página {}", i + 1))
+                            .into_any_element(),
+                    });
+                }
+                let below = (y - tops[hi] - heights[hi] - GAP).max(0.0);
+                list.child(div().flex_none().h(px(below))).into_any_element()
+            }
+            Shown::Sheet(view) => {
+                let names = view.names.clone().unwrap_or_default();
+                if view.names.is_none() {
+                    message("Cargando…")
+                } else if names.is_empty() {
+                    message("No se pudo leer la hoja de cálculo")
+                } else {
+                    let current = view.current.min(names.len() - 1);
+                    if !view.sheets.contains_key(&current) && view.requested != Some(current) {
+                        view.book.want(current);
+                        view.requested = Some(current);
+                    }
+                    let mut tabs = div().flex().flex_none().gap(px(6.0)).pb(px(8.0)).overflow_hidden();
+                    for (i, name) in names.iter().enumerate() {
+                        let on = i == current;
+                        tabs = tabs.child(
+                            div()
+                                .id(("hoja", i))
+                                .px(px(10.0))
+                                .h(px(26.0))
+                                .flex()
+                                .items_center()
+                                .rounded(px(6.0))
+                                .text_size(px(12.5))
+                                .cursor_pointer()
+                                .when(on, |d| d.bg(rgb(p.selected)))
+                                .when(!on, |d| d.text_color(rgb(p.dim)).hover(|s| s.bg(rgb(p.hover))))
+                                .child(name.clone())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(Shown::Sheet(v)) = this.app.quick.as_mut().map(|q| &mut q.shown) {
+                                        v.current = i;
+                                        v.scroll = gpui::UniformListScrollHandle::new();
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    let grid: AnyElement = match view.sheets.get(&current).cloned() {
+                        None => div().text_color(rgb(p.dim)).child("Cargando…").into_any_element(),
+                        Some(sheet) => {
+                            let total: f32 = 48.0 + sheet.widths.iter().sum::<f32>();
+                            let (line, dim, field) = (p.line, p.dim, p.field);
+                            let scroll = view.scroll.clone();
+                            let rows = sheet.rows.len();
+                            let list = uniform_list(
+                                SharedString::from(format!("hoja{current}")),
+                                rows,
+                                move |range: std::ops::Range<usize>, _, _| {
+                                    range
+                                        .filter(|&r| r < sheet.rows.len())
+                                        .map(|r| {
+                                            let mut row = div()
+                                                .flex()
+                                                .h(px(24.0))
+                                                .w(px(total))
+                                                .border_b_1()
+                                                .border_color(rgb(line))
+                                                .child(
+                                                    div()
+                                                        .flex_none()
+                                                        .w(px(48.0))
+                                                        .px(px(6.0))
+                                                        .bg(rgb(field))
+                                                        .text_color(rgb(dim))
+                                                        .text_size(px(11.5))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_end()
+                                                        .child((r + 1).to_string()),
+                                                );
+                                            for (c, w) in sheet.widths.iter().enumerate() {
+                                                row = row.child(
+                                                    div()
+                                                        .flex_none()
+                                                        .w(px(*w))
+                                                        .px(px(8.0))
+                                                        .flex()
+                                                        .items_center()
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .child(SharedString::from(sheet.rows[r].get(c).cloned().unwrap_or_default())),
+                                                );
+                                            }
+                                            row
+                                        })
+                                        .collect()
+                                },
+                            )
+                            .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+                            .with_width_from_item((rows > 0).then_some(0))
+                            .track_scroll(&scroll)
+                            .size_full();
+                            div()
+                                .relative()
+                                .size_full()
+                                .text_size(px(12.5))
+                                .child(list)
+                                .child(div().absolute().inset_0().child(Scrollbar::vertical(&scroll)))
+                                .into_any_element()
+                        }
+                    };
+                    div().flex().flex_col().size_full().child(tabs).child(div().flex_1().min_h_0().child(grid)).into_any_element()
+                }
+            }
+            Shown::Text(view) => {
+                let count = view.lines.len();
+                // Al acercarse al final de lo cargado se pide el siguiente tramo.
+                if !view.done && !view.requested && view.text.len() < TEXT_CAP
+                    && ((-f32::from(view.scroll.0.borrow().base_handle.offset().y) / 18.0) as usize) + 300 >= count
+                    && let Some(loader) = &view.loader
+                {
+                    loader.more();
+                    view.requested = true;
+                }
+                if view.text.len() >= TEXT_CAP {
+                    view.done = true;
+                }
+                let longest = view.longest;
+                let scroll = view.scroll.clone();
+                let more = !view.done;
+                let list = uniform_list(
+                    SharedString::from(path.display().to_string()),
+                    count,
+                    cx.processor(|this, range: std::ops::Range<usize>, _, _| {
+                        let Some(Shown::Text(view)) = this.app.quick.as_ref().map(|q| &q.shown) else {
+                            return Vec::new();
+                        };
+                        range
+                            .filter(|&i| i < view.lines.len())
+                            .map(|i| {
+                                div()
+                                    .h(px(18.0))
+                                    .px(px(4.0))
+                                    .whitespace_nowrap()
+                                    .child(SharedString::from(view.line(i).replace('\t', "    ")))
+                            })
+                            .collect()
+                    }),
+                )
+                .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+                .with_width_from_item((count > 0).then_some(longest))
+                .track_scroll(&scroll)
+                .size_full();
+                let _ = more;
+                div()
+                    .size_full()
+                    .font_family("Consolas")
+                    .text_size(px(12.5))
+                    .child(list)
+                    .child(div().absolute().inset_0().child(Scrollbar::vertical(&scroll)))
+                    .into_any_element()
+            }
             Shown::Media(file, player) => {
                 // El panel va centrado, así que la posición del vídeo se calcula.
                 // shortcut: se supone el panel centrado con sus medidas fijas; medirlo si cambia.
@@ -1564,8 +2573,12 @@ impl Explorer {
                 }
             }
         };
+        self.app.garbage.extend(evicted);
         if ended {
             self.app.close_quick();
+        }
+        if let Some(label) = page_label {
+            head = head.child(div().flex_none().text_size(px(12.5)).text_color(rgb(p.dim)).child(label));
         }
         let panel = div().child(head).child(body.child(inner));
         let (veil, panel) = self.popup("velo-vista", aw + 38.0, opening, closing, p, panel);
@@ -1656,8 +2669,8 @@ fn media(
         .flex_none()
         .w(px(track))
         .h(px(24.0))
-        .child(line(track, p.selected))
-        .child(line(track * part, ACCENT))
+        .child(line(track, p.track))
+        .child(line(track * part, p.accent))
         .child(
             div()
                 .absolute()
@@ -1665,7 +2678,7 @@ fn media(
                 .left(px(track * part - 7.0))
                 .size(px(14.0))
                 .rounded(px(7.0))
-                .bg(rgb(0xffffff)),
+                .bg(rgb(p.text)),
         )
         .on_mouse_down(
             MouseButton::Left,
@@ -1706,12 +2719,88 @@ fn media(
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.app.front) {
+            if let Ok(RawWindowHandle::Win32(handle)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+                system::raise(handle.hwnd.get());
+            }
+        }
+        if let Some(id) = self.app.shell_invoke.take() {
+            // Cada orden pertenece al menú de su rango: el de un archivo o el "Nuevo" del hueco.
+            let owner = if id >= shellmenu::NEW_FIRST {
+                self.app.shell_new_for = None;
+                self.app.shell_new.take()
+            } else {
+                self.app.shell.take()
+            };
+            if let Some(menu) = owner {
+                let hwnd = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+                    Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+                    _ => 0,
+                };
+                // Lo creado por el "Nuevo ▸" de Windows llega con el nombre por defecto: se abre el cambio de
+                // nombre sobre ello, con el texto seleccionado, para escribir otro o dar Intro.
+                let creates = id >= shellmenu::NEW_FIRST;
+                let dir = self.app.dir();
+                // En una tarea (fuera del repintado): la orden puede abrir diálogos y tardar.
+                cx.spawn(async move |this, cx| {
+                    let list = |dir: &Path| -> HashSet<PathBuf> { fs::read_dir(dir).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default() };
+                    let before = if creates { list(&dir) } else { HashSet::new() };
+                    menu.invoke(id, hwnd);
+                    if !creates {
+                        return;
+                    }
+                    // Windows termina de crear el archivo justo al volver; se espera un momento a verlo.
+                    for _ in 0..20 {
+                        let added: Vec<PathBuf> = list(&dir).difference(&before).cloned().collect();
+                        if let [new] = added.as_slice() {
+                            let new = new.clone();
+                            let _ = this.update(cx, |this, cx| {
+                                this.app.rename_new(new);
+                                cx.notify();
+                            });
+                            return;
+                        }
+                        cx.background_executor().timer(Duration::from_millis(50)).await;
+                    }
+                })
+                .detach();
+            }
+        }
+        if self.dragging.is_some() {
+            if !cx.has_active_drag() {
+                self.dragging = None;
+            } else {
+                window.request_animation_frame();
+                let hwnd = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+                    Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+                    _ => 0,
+                };
+                // Al salir de la ventana el arrastre pasa a ser el de Windows y suelta en otros programas.
+                if hwnd != 0 && extras::cursor_outside(hwnd) {
+                    if let Some(files) = self.dragging.take() {
+                        cx.stop_active_drag(window);
+                        // En una tarea (fuera del repintado) porque el arrastre de Windows es modal.
+                        cx.spawn(async move |_, _| extras::drag_out(&files)).detach();
+                    }
+                }
+            }
+        }
         if let Some((_, since)) = &self.app.leaving {
             if self.animation == 0.0 || since.elapsed().as_secs_f32() >= SLIDE + COLLAPSE {
                 self.app.finish_delete();
             } else {
                 window.request_animation_frame();
             }
+        }
+        if let Some((t, _)) = &self.app.reordered {
+            if self.animation == 0.0 || t.elapsed().as_secs_f32() >= REORDER {
+                self.app.reordered = None;
+            } else {
+                window.request_animation_frame();
+            }
+        }
+        if self.animation > 0.0 && self.app.spin.is_some_and(|t| t.elapsed().as_secs_f32() < 0.6) {
+            window.request_animation_frame();
         }
         if let Some(text) = self.app.copy_text.take() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -1721,6 +2810,19 @@ impl Render for Explorer {
         }
 
         // Los campos de texto.
+        if let Some(since) = self.closing {
+            if since.elapsed().as_secs_f32() >= self.animation * 1.4 {
+                self.finish_close();
+            } else {
+                window.request_animation_frame();
+            }
+        }
+        if self.app.deep.as_ref().is_some_and(|s| !s.finished()) {
+            window.request_animation_frame();
+        }
+        if std::mem::take(&mut self.app.focus_search) {
+            self.search.update(cx, |s, cx| s.focus(window, cx));
+        }
         if std::mem::take(&mut self.app.clear_search) {
             self.search.update(cx, |s, cx| s.set_value("", window, cx));
         }
@@ -1771,8 +2873,64 @@ impl Render for Explorer {
         let title_bar = self.title_bar(width, window, &p, cx);
         let top_bar = self.top_bar(width, selected, &p, cx);
         let sidebar = self.sidebar(&p, cx);
-        let list = self.file_list(width - SIDEBAR - 24.0, window, &p, cx);
+        let split = self.app.other.is_some();
+        // Reparto del ancho. Al cerrarse un panel, el suyo se encoge hasta 0 y el divisor desaparece.
+        let avail = width - SIDEBAR;
+        let mine = self.app.active;
+        let mine_left = (mine == 0) != self.flipped;
+        let shrink = self.closing.map_or(0.0, |t| {
+            let x = (t.elapsed().as_secs_f32() / (self.animation * 1.4).max(0.001)).min(1.0);
+            1.0 - (1.0 - x).powi(3)
+        });
+        let divider_w = if split { DIVIDER * (1.0 - shrink) } else { 0.0 };
+        let panes_w = (avail - divider_w).max(200.0);
+        let (left_w, right_w) = (panes_w * self.split_ratio, panes_w * (1.0 - self.split_ratio));
+        let their_w = (if mine_left { right_w } else { left_w }) * (1.0 - shrink);
+        let mine_w = if split { panes_w - their_w } else { avail };
+        let list = self.file_list((mine_w - 24.0).max(0.0), window, &p, cx);
+        let content = if split {
+            // El panel que no está activo se construye con su estado como actual y se deja todo como estaba.
+            let my_title = self.app.dir().display().to_string();
+            self.swap_panes();
+            let their_list = self.file_list((their_w - 24.0).max(0.0), window, &p, cx);
+            let their_title = self.app.dir().display().to_string();
+            self.swap_panes();
+            let (mine_frame, their_frame) = (self.pane_frame(mine, mine_w, my_title, list, true, &p, cx), self.pane_frame(mine ^ 1, their_w, their_title, their_list, false, &p, cx));
+            let (left, right) = if mine_left { (mine_frame, their_frame) } else { (their_frame, mine_frame) };
+            let divider = div()
+                .id("divisor")
+                .flex()
+                .flex_none()
+                .justify_center()
+                .w(px(divider_w))
+                .h_full()
+                .overflow_hidden()
+                .cursor_col_resize()
+                .hover(|s| s.bg(rgb(p.hover)))
+                .child(div().w(px(1.0)).h_full().bg(rgb(p.line)))
+                .on_drag(DragSplit, |_, _, _, cx| cx.new(|_| Empty));
+            div()
+                .id("paneles")
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                // Arrastrar el divisor reparte el ancho: el de la izquierda se lleva la parte que queda a su izquierda.
+                .on_drag_move(cx.listener(|this, e: &DragMoveEvent<DragSplit>, _, cx| {
+                    let total = (f32::from(e.bounds.size.width) - DIVIDER).max(1.0);
+                    let x = f32::from(e.event.position.x - e.bounds.left()) - DIVIDER / 2.0;
+                    this.split_ratio = (x / total).clamp(0.2, 0.8);
+                    cx.notify();
+                }))
+                .child(left)
+                .child(divider)
+                .child(right)
+                .into_any_element()
+        } else {
+            list.into_any_element()
+        };
         let status = self.status_bar(selected, &p, cx);
+        let card = self.job_card(&p, cx);
         let quick = self.quick_view(window, &p, cx);
         let dialog = self.dialog_view(window, &p, cx);
         for image in self.app.garbage.drain(..) {
@@ -1793,6 +2951,11 @@ impl Render for Explorer {
             .text_color(rgb(p.text))
             // Sin marco de Windows la ventana se confunde con el fondo.
             .when(!window.is_maximized(), |d| d.border_1().border_color(rgb(p.line)))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if this.sidebar_menu.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(Self::key))
             // Escape en un campo de texto.
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
@@ -1815,8 +2978,9 @@ impl Render for Explorer {
             .child(title_bar)
             .child(top_bar)
             .child(div().flex().flex_1().min_h_0().child(sidebar).child(
-                div().flex().flex_col().flex_1().min_w_0().child(list).child(status),
+                div().flex().flex_col().flex_1().min_w_0().child(content).child(status),
             ))
+            .children(card)
             .children(quick)
             .children(dialog)
     }

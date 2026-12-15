@@ -1,8 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod config;
 mod extras;
+mod index;
 mod ops;
 mod player;
+mod shellmenu;
+mod system;
 mod theme;
 mod ui;
 mod zips;
@@ -153,10 +157,98 @@ enum Policy {
     KeepBoth,
 }
 
+/// Un PDF a la vista: sus páginas se dibujan según se necesitan, y las que quedan lejos se sueltan.
+struct DocView {
+    doc: extras::Document,
+    /// La imagen de cada página, si está cargada.
+    pages: Vec<Option<Arc<RenderImage>>>,
+    scroll: gpui::ScrollHandle,
+    /// Páginas ya pedidas al hilo que las dibuja (en orden de urgencia).
+    requested: Vec<usize>,
+    /// Las páginas que se mantienen cargadas (primera, última): lo que llega fuera de ahí se tira.
+    keep: (usize, usize),
+}
+
+/// Un texto a la vista: sus líneas, y el lector que trae más cuando te acercas al final de lo cargado.
+struct TextView {
+    text: String,
+    /// Inicio y largo de cada línea dentro de `text`.
+    lines: Vec<(u32, u32)>,
+    /// Cuál es la más larga (para el ancho del desplazamiento horizontal).
+    longest: usize,
+    loader: Option<extras::TextLoader>,
+    /// Ya se pidió el siguiente tramo y aún no llegó.
+    requested: bool,
+    /// No hay más que leer (fin del archivo o tope de memoria).
+    done: bool,
+    scroll: gpui::UniformListScrollHandle,
+}
+
+/// Lo máximo que se carga de un archivo de texto; más allá, la vista es parcial.
+const TEXT_CAP: usize = 48 << 20;
+
+impl TextView {
+    fn new(first: String, loader: Option<extras::TextLoader>) -> TextView {
+        let mut view = TextView {
+            text: String::new(),
+            lines: Vec::new(),
+            longest: 0,
+            done: loader.is_none(),
+            loader,
+            requested: false,
+            scroll: gpui::UniformListScrollHandle::new(),
+        };
+        view.append(&first);
+        view
+    }
+
+    /// Añade un tramo: se guardan los inicios de sus líneas (sin el salto de línea).
+    fn append(&mut self, chunk: &str) {
+        let base = self.text.len();
+        self.text.push_str(chunk);
+        let mut start = 0;
+        let push = |view: &mut TextView, from: usize, to: usize| {
+            let line = &chunk[from..to];
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if line.len() > view.lines.get(view.longest).map_or(0, |l| l.1 as usize) {
+                view.longest = view.lines.len();
+            }
+            view.lines.push(((base + from) as u32, line.len() as u32));
+        };
+        for (i, byte) in chunk.bytes().enumerate() {
+            if byte == b'\n' {
+                push(self, start, i);
+                start = i + 1;
+            }
+        }
+        if start < chunk.len() {
+            push(self, start, chunk.len());
+        }
+    }
+
+    fn line(&self, i: usize) -> &str {
+        let (start, len) = self.lines[i];
+        &self.text[start as usize..start as usize + len as usize]
+    }
+}
+
+/// Un libro de cálculo a la vista: la hoja elegida y las que ya se leyeron.
+struct SheetView {
+    book: extras::Workbook,
+    names: Option<Vec<String>>,
+    current: usize,
+    sheets: std::collections::HashMap<usize, Arc<extras::Sheet>>,
+    /// La hoja pedida y aún no recibida.
+    requested: Option<usize>,
+    scroll: gpui::UniformListScrollHandle,
+}
+
 enum Shown {
     Loading,
+    Sheet(SheetView),
     Pages(Vec<Arc<RenderImage>>),
-    Text(String),
+    Document(DocView),
+    Text(TextView),
     /// Imagen animada.
     Frames(Arc<RenderImage>),
     /// El reproductor se crea al dibujar, cuando ya se sabe dónde va.
@@ -171,6 +263,8 @@ struct Quick {
     path: PathBuf,
     result: mpsc::Receiver<extras::Preview>,
     shown: Shown,
+    /// La animación completa de un GIF o WebP, que llega después de su primer fotograma.
+    later: Option<mpsc::Receiver<Arc<RenderImage>>>,
 }
 
 /// Resultado de un trabajo en otro hilo.
@@ -220,9 +314,85 @@ enum Action {
     DeepSearch,
     Type(String),
     Preview,
+    Compress,
+    /// Ejecuta una orden del menú de Windows (la de ese número).
+    ShellInvoke(u32),
+    /// Lanza un comando propio (el `id` de config.toml) con lo seleccionado.
+    RunCommand(String),
+    OpenSettings,
+    /// Buscar en todo el equipo (con el índice) y poner el cursor en la caja de búsqueda.
+    SearchEverywhere,
+    /// Cambia entre buscar solo aquí o en todo el equipo.
+    ToggleSearchScope,
+    Eject(PathBuf),
+    ExtractHere,
+    Pin(PathBuf),
+    Unpin(PathBuf),
+    /// Mueve el primero a la posición del segundo.
+    MoveFavorite(PathBuf, PathBuf),
+    ResetFavorites,
+    /// Abre o cierra la vista dividida (dos paneles, cada uno con su carpeta, selección y pestañas).
+    ToggleSplit,
+}
+
+/// El estado propio de un panel de la vista dividida. El del panel activo vive en los campos de `App`;
+/// el del otro, aquí. Al pasar de uno a otro se intercambian (`App::swap_pane`).
+struct Pane {
+    tabs: Vec<Tab>,
+    current: usize,
+    entries: Vec<Entry>,
+    selected: HashSet<PathBuf>,
+    anchor: usize,
+    cursor: usize,
+    scroll_to: Option<usize>,
+    editing_address: bool,
+    changed: Instant,
+    sort: (Sort, bool),
+    deep: Option<extras::Search>,
+    watch: Option<extras::Watch>,
+    reloaded: Instant,
+    waiting: bool,
+    typed: (String, Instant),
+    loading: Option<mpsc::Receiver<std::io::Result<Vec<Entry>>>>,
+    fresh: bool,
+    error: Option<String>,
+    /// Ancho en el que se dibuja su lista (decide qué columnas caben).
+    view_width: f32,
+}
+
+impl Pane {
+    /// Un panel recién abierto en `dir` (se lista al activarse por primera vez).
+    fn at(dir: PathBuf, sort: (Sort, bool)) -> Pane {
+        Pane {
+            tabs: vec![Tab { history: vec![dir], pos: 0 }],
+            current: 0,
+            entries: Vec::new(),
+            selected: HashSet::new(),
+            anchor: 0,
+            cursor: 0,
+            scroll_to: Some(0),
+            editing_address: false,
+            changed: Instant::now(),
+            sort,
+            deep: None,
+            watch: None,
+            reloaded: Instant::now(),
+            waiting: false,
+            typed: (String::new(), Instant::now()),
+            loading: None,
+            fresh: true,
+            error: None,
+            view_width: 800.0,
+        }
+    }
 }
 
 struct App {
+    /// El otro panel de la vista dividida, si está abierta, y cuál es el que está en los campos de `App`.
+    other: Option<Pane>,
+    active: usize,
+    /// Ancho en el que se dibuja la lista del panel activo.
+    view_width: f32,
     tabs: Vec<Tab>,
     current: usize,
     entries: Vec<Entry>,
@@ -233,6 +403,10 @@ struct App {
     editing_address: bool,
     /// Cuándo cambió la carpeta a la vista, para animar su entrada.
     changed: Instant,
+    /// Cuándo se pulsó actualizar, para girar su icono.
+    spin: Option<Instant>,
+    /// Discos de "Este equipo", rellenados desde el hilo que lista.
+    volumes: Arc<std::sync::Mutex<Vec<Volume>>>,
     focus_address: bool,
     search: String,
     /// Los campos de texto se ponen al día al dibujar.
@@ -242,12 +416,43 @@ struct App {
     sort: (Sort, bool),
     show_hidden: bool,
     places: Vec<(Icon, String, PathBuf)>,
+    /// Carpetas fijadas en Favoritos, en su orden.
+    favorites: Vec<PathBuf>,
+    /// Último reordenamiento: cuándo y el orden anterior, para deslizar las filas.
+    reordered: Option<(Instant, Vec<PathBuf>)>,
+    /// Otra apertura pidió que esta ventana pase al frente.
+    front: bool,
+    /// Configuración del usuario (`config.toml`); se recarga sola al cambiar el archivo.
+    config: config::Config,
+    config_stamp: Option<SystemTime>,
+    config_watch: Option<extras::Watch>,
+    /// La configuración cambió y la interfaz debe aplicarla (tema, animaciones...).
+    config_applied: bool,
+    /// Las órdenes de Windows para lo que está seleccionado con el botón derecho, y el objeto de la
+    /// shell que las ejecuta (ha de seguir vivo hasta elegir una).
+    shell: Option<shellmenu::ShellMenu>,
+    shell_items: Vec<shellmenu::Entry>,
+    /// Selección para la que se calcularon `shell` y `shell_items`.
+    shell_for: Vec<PathBuf>,
+    /// Orden elegida: se ejecuta en el siguiente repintado, fuera de cualquier préstamo interno.
+    shell_invoke: Option<u32>,
+    /// El menú "Nuevo" de Windows para la carpeta que se ve, y sus entradas (para el menú del hueco).
+    shell_new: Option<shellmenu::ShellMenu>,
+    shell_new_items: Vec<shellmenu::Entry>,
+    shell_new_for: Option<PathBuf>,
     job: Option<(mpsc::Receiver<Done>, Arc<ops::Progress>)>,
     undo: Vec<Vec<(PathBuf, PathBuf)>>,
     grid: bool,
     grid_cols: usize,
     thumbs: extras::Thumbs,
     deep: Option<extras::Search>,
+    /// Índice de nombres de todo el equipo (si está activado en la configuración).
+    index: Option<index::Index>,
+    /// La caja de búsqueda busca en todo el equipo en vez de en esta carpeta.
+    search_everywhere: bool,
+    focus_search: bool,
+    /// Cuándo empezó la búsqueda en marcha (para girar el icono de la caja).
+    search_since: Option<Instant>,
     watch: Option<extras::Watch>,
     reloaded: Instant,
     /// Ya hay un aviso programado para refrescar más tarde.
@@ -278,23 +483,108 @@ struct App {
 const SLIDE: f32 = 0.22;
 const COLLAPSE: f32 = 0.18;
 
-fn places() -> Vec<(Icon, String, PathBuf)> {
+/// Ubicación virtual con todos los discos. No es una carpeta real.
+const THIS_PC: &str = "Este equipo";
+
+/// Marca de tiempo del archivo de configuración, para saber si cambió.
+fn config_stamp() -> Option<SystemTime> {
+    fs::metadata(config::file()).and_then(|m| m.modified()).ok()
+}
+
+fn is_this_pc(path: &Path) -> bool {
+    path == Path::new(THIS_PC)
+}
+
+/// La pantalla de Configuración: otra ubicación virtual, sin carpeta detrás.
+const SETTINGS: &str = "Configuración";
+
+fn is_settings(path: &Path) -> bool {
+    path == Path::new(SETTINGS)
+}
+
+/// Ubicaciones que no son carpetas de verdad.
+fn is_virtual(path: &Path) -> bool {
+    is_this_pc(path) || is_settings(path)
+}
+
+#[derive(Clone)]
+struct Volume {
+    root: PathBuf,
+    name: String,
+    total: u64,
+    free: u64,
+    /// Unidad extraíble (USB, tarjeta): se puede expulsar.
+    removable: bool,
+}
+
+/// Discos con su espacio. Puede tardar en unidades de red desconectadas: llamar desde otro hilo.
+fn volumes() -> Vec<Volume> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLogicalDrives() -> u32;
+        fn GetDriveTypeW(root: *const u16) -> u32;
+        fn GetVolumeInformationW(root: *const u16, name: *mut u16, len: u32, a: *mut u32, b: *mut u32, c: *mut u32, fs: *mut u16, fs_len: u32) -> i32;
+        fn GetDiskFreeSpaceExW(root: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    }
+    let mask = unsafe { GetLogicalDrives() };
     let mut list = Vec::new();
-    if let Some(home) = std::env::home_dir() {
-        list.push((Icon::Symbol(Lucide::House), "Inicio".to_owned(), home.clone()));
-        for (symbol, label, folder) in [
-            (Lucide::Monitor, "Escritorio", "Desktop"),
-            (Lucide::Download, "Descargas", "Downloads"),
-            (Lucide::FileText, "Documentos", "Documents"),
-            (Lucide::Image, "Imágenes", "Pictures"),
-            (Lucide::Music, "Música", "Music"),
-            (Lucide::Video, "Vídeos", "Videos"),
-        ] {
-            let path = home.join(folder);
-            if path.is_dir() {
-                list.push((Icon::Symbol(symbol), label.to_owned(), path));
-            }
-        }
+    for letter in ('A'..='Z').enumerate().filter(|(i, _)| mask >> i & 1 == 1).map(|(_, l)| l) {
+        let root = PathBuf::from(format!("{letter}:\\"));
+        let wide: Vec<u16> = format!("{letter}:\\").encode_utf16().chain([0]).collect();
+        let mut label = [0u16; 261];
+        let named = unsafe {
+            GetVolumeInformationW(wide.as_ptr(), label.as_mut_ptr(), 261, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0)
+        } != 0;
+        let label = String::from_utf16_lossy(&label[..label.iter().position(|&c| c == 0).unwrap_or(0)]);
+        let kind = unsafe { GetDriveTypeW(wide.as_ptr()) };
+        let label = match (named && !label.is_empty(), kind) {
+            (true, _) => label,
+            (_, 2) => "Unidad extraíble".to_owned(),
+            (_, 4) => "Unidad de red".to_owned(),
+            (_, 5) => "Unidad de CD".to_owned(),
+            _ => "Disco local".to_owned(),
+        };
+        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+        // Sin medio (lector vacío) falla y se queda en 0.
+        unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
+        list.push(Volume { root, name: format!("{label} ({letter}:)"), total, free: avail, removable: kind == 2 });
+    }
+    list
+}
+
+/// Carpetas del usuario que aparecen en Favoritos de serie: símbolo, nombre y subcarpeta de inicio.
+const KNOWN: [(Lucide, &str, &str); 7] = [
+    (Lucide::House, "Inicio", ""),
+    (Lucide::Monitor, "Escritorio", "Desktop"),
+    (Lucide::Download, "Descargas", "Downloads"),
+    (Lucide::FileText, "Documentos", "Documents"),
+    (Lucide::Image, "Imágenes", "Pictures"),
+    (Lucide::Music, "Música", "Music"),
+    (Lucide::Video, "Vídeos", "Videos"),
+];
+
+fn known_path(folder: &str) -> Option<PathBuf> {
+    let home = std::env::home_dir()?;
+    Some(if folder.is_empty() { home } else { home.join(folder) })
+}
+
+fn default_favorites() -> Vec<PathBuf> {
+    KNOWN.iter().filter_map(|k| known_path(k.2)).filter(|p| p.is_dir()).collect()
+}
+
+/// Icono y nombre de un favorito: los de serie tienen los suyos, el resto es una carpeta.
+fn favorite(path: &Path) -> (Icon, String) {
+    match KNOWN.iter().find(|k| known_path(k.2).as_deref() == Some(path)) {
+        Some(k) => (Icon::Symbol(k.0), k.1.to_owned()),
+        None => (Icon::Folder, title(path)),
+    }
+}
+
+fn places(favorites: &[PathBuf]) -> Vec<(Icon, String, PathBuf)> {
+    let mut list = vec![(Icon::Symbol(Lucide::Computer), THIS_PC.to_owned(), PathBuf::from(THIS_PC))];
+    for path in favorites {
+        let (icon, label) = favorite(path);
+        list.push((icon, label, path.clone()));
     }
     for letter in 'A'..='Z' {
         let drive = PathBuf::from(format!("{letter}:\\"));
@@ -318,7 +608,9 @@ fn clock(seconds: f64) -> String {
 impl App {
     fn new(wake: Wake) -> Self {
         let start = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        Self {
+        let (config, config_error) = config::Config::load(&config::file());
+        let wake_for_index = wake.clone();
+        let mut app = Self {
             tabs: vec![Tab { history: vec![start], pos: 0 }],
             current: 0,
             entries: Vec::new(),
@@ -328,24 +620,46 @@ impl App {
             scroll_to: None,
             editing_address: false,
             changed: Instant::now(),
+            spin: None,
+            volumes: Arc::default(),
             focus_address: false,
             search: String::new(),
             address_stale: true,
             clear_search: false,
             error: None,
             sort: (Sort::Name, true),
-            show_hidden: false,
-            places: places(),
+            show_hidden: config.general.show_hidden,
+            places: places(&default_favorites()),
+            favorites: default_favorites(),
+            reordered: None,
+            front: false,
+            config_stamp: config_stamp(),
+            config_watch: None,
+            config_applied: false,
+            shell: None,
+            shell_items: Vec::new(),
+            shell_for: Vec::new(),
+            shell_invoke: None,
+            shell_new: None,
+            shell_new_items: Vec::new(),
+            shell_new_for: None,
             job: None,
-            dialog: None,
+            dialog: config_error.map(Dialog::Message),
             fading: None,
             dialog_opened: None,
             leaving: None,
             undo: Vec::new(),
-            grid: false,
+            grid: config.general.default_view == config::View::Grid,
             grid_cols: 1,
             thumbs: extras::Thumbs::new(wake.clone()),
+            other: None,
+            active: 0,
+            view_width: 800.0,
             deep: None,
+            index: config.general.search_index.then(|| index::Index::start(wake_for_index)),
+            search_everywhere: false,
+            focus_search: false,
+            search_since: None,
             watch: None,
             reloaded: Instant::now(),
             waiting: false,
@@ -354,11 +668,158 @@ impl App {
             loading: None,
             fresh: true,
             quick: None,
-            icon_size: 64.0,
+            icon_size: config.general.icon_size,
             spring: None,
             garbage: Vec::new(),
             copy_text: None,
             quit: false,
+            config,
+        };
+        // Vigila la carpeta de la configuración para recargarla al editar el archivo.
+        if let Some(dir) = config::file().parent() {
+            let _ = fs::create_dir_all(dir);
+            app.config_watch = extras::watch(dir, app.wake.clone());
+        }
+        app
+    }
+
+    /// Recarga `config.toml` si cambió. Si está mal escrito se avisa y se conserva la anterior.
+    fn reload_config_if_changed(&mut self) {
+        if !self.config_watch.as_ref().is_some_and(|w| w.dirty.swap(false, Relaxed)) {
+            return;
+        }
+        let stamp = config_stamp();
+        if stamp == self.config_stamp {
+            return;
+        }
+        self.config_stamp = stamp;
+        let (config, error) = config::Config::load(&config::file());
+        match error {
+            Some(text) => self.dialog = Some(Dialog::Message(text)),
+            None => {
+                self.config = config;
+                self.config_applied = true;
+                self.sync_index();
+            }
+        }
+    }
+
+    /// Guarda la configuración (por ejemplo desde la pantalla de ajustes) y la deja aplicada.
+    fn set_config(&mut self, config: config::Config) {
+        self.config = config;
+        if let Err(e) = self.config.save(&config::file()) {
+            self.dialog = Some(Dialog::Message(format!("No se pudo guardar la configuración: {e}")));
+        }
+        // Guardar cambia la marca del archivo: se anota para no recargar lo que acabamos de escribir.
+        self.config_stamp = config_stamp();
+        self.config_applied = true;
+        self.sync_index();
+    }
+
+    /// Enciende o apaga el índice de búsqueda según la configuración.
+    fn sync_index(&mut self) {
+        match (self.config.general.search_index, self.index.is_some()) {
+            (true, false) => self.index = Some(index::Index::start(self.wake.clone())),
+            (false, true) => {
+                self.index = None;
+                if self.search_everywhere && self.deep.is_some() {
+                    self.load();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Busca `self.search` en el índice de todo el equipo y muestra los resultados en la lista. Sin texto
+    /// (o sin índice) se vuelve a la carpeta.
+    fn global_search(&mut self) {
+        let Some(index) = self.index.as_ref().filter(|_| !self.search.trim().is_empty()) else {
+            if self.deep.is_some() {
+                self.load();
+            }
+            return;
+        };
+        self.entries.clear();
+        self.selected.clear();
+        self.loading = None;
+        self.deep = Some(index.search(&self.search, self.show_hidden, self.wake.clone()));
+        self.search_since = Some(Instant::now());
+        self.scroll_to = Some(0);
+    }
+
+    /// La acción de serie con este nombre (el de config.toml). `path` es el elemento sobre el que se
+    /// pide, si lo hay; si no, el primero de la selección.
+    fn builtin_action(&self, id: &str, path: Option<&Path>) -> Option<Action> {
+        let first = || path.map(Path::to_path_buf).or_else(|| self.targets().into_iter().next());
+        Some(match id {
+            "open" => Action::Open,
+            "open_in_tab" => Action::OpenInTab(first()?),
+            "open_with" => Action::OpenWith,
+            "pin" => Action::Pin(first()?),
+            "unpin" => Action::Unpin(first()?),
+            "pin_here" => Action::Pin(self.dir()),
+            "cut" => Action::Cut,
+            "copy" => Action::Copy,
+            "paste" => Action::Paste,
+            "compress" => Action::Compress,
+            "extract" => Action::ExtractHere,
+            "copy_path" => Action::CopyPath,
+            "rename" => Action::Rename,
+            "delete" => Action::Delete,
+            "properties" => Action::Properties,
+            "folder_properties" => Action::FolderProperties,
+            "new_folder" => Action::NewFolder,
+            "undo" => Action::Undo,
+            "select_all" => Action::SelectAll,
+            "reload" => Action::Reload,
+            "back" => Action::Back,
+            "forward" => Action::Forward,
+            "up" => Action::Up,
+            "edit_address" => Action::EditAddress,
+            "new_tab" => Action::NewTab,
+            "close_tab" => Action::CloseTab(self.current),
+            "toggle_hidden" => Action::ToggleHidden,
+            "toggle_view" => Action::ToggleGrid,
+            "preview" => Action::Preview,
+            "deep_search" => Action::DeepSearch,
+            "settings" => Action::OpenSettings,
+            "search_everywhere" => Action::SearchEverywhere,
+            "split_view" => Action::ToggleSplit,
+            _ => return None,
+        })
+    }
+
+    /// Lo que hace falta saber de un elemento para decidir qué comandos y entradas de menú se le ofrecen.
+    fn subject_for(&self, path: &Path) -> config::Subject {
+        let entry = self.entries.iter().find(|e| e.path == path);
+        config::Subject {
+            is_dir: entry.map_or_else(|| path.is_dir(), |e| e.is_dir),
+            extension: path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default(),
+            is_archive: zips::is_archive(path),
+            pinned: self.favorites.iter().any(|f| f == path),
+        }
+    }
+
+    /// Lanza un comando propio con la selección (o la carpeta actual si no hay).
+    fn run_command(&mut self, id: &str) {
+        let Some(command) = self.config.command(id).cloned() else {
+            return;
+        };
+        let (selected, dir) = (self.targets(), self.dir());
+        let inside_archive = selected.iter().chain([&dir]).any(|p| zips::split(p).is_some());
+        if inside_archive || is_virtual(&dir) {
+            self.dialog = Some(Dialog::Message("Los comandos no se pueden lanzar dentro de un archivo comprimido ni en «Este equipo».".into()));
+            return;
+        }
+        let launch = config::expand(&command, &selected, &dir);
+        let mut process = std::process::Command::new(&launch.program);
+        process.args(&launch.args).current_dir(&launch.dir);
+        // Una consola abre la suya (si no, un programa de consola no tendría dónde verse); o ninguna.
+        const CREATE_NEW_CONSOLE: u32 = 0x10;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        process.creation_flags(if launch.show_window { CREATE_NEW_CONSOLE } else { CREATE_NO_WINDOW });
+        if let Err(e) = process.spawn() {
+            self.dialog = Some(Dialog::Message(format!("No se pudo ejecutar «{}»: {e}", command.name)));
         }
     }
 
@@ -380,12 +841,19 @@ impl App {
         for tab in &self.tabs {
             text += &format!("pestaña={}\n", tab.path().display());
         }
+        text += "favoritos=1
+";
+        for path in &self.favorites {
+            text += &format!("favorito={}
+", path.display());
+        }
         text
     }
 
     fn restore(&mut self, saved: &str) {
         let mut tabs = Vec::new();
         let mut current = 0;
+        let mut favorites: Option<Vec<PathBuf>> = None;
         for (key, value) in saved.lines().filter_map(|l| l.split_once('=')) {
             match key {
                 "orden" => {
@@ -397,6 +865,11 @@ impl App {
                 "cuadricula" => self.grid = value == "1",
                 "icono" => self.icon_size = value.parse().unwrap_or(64.0f32).clamp(48.0, 192.0),
                 "ocultos" => self.show_hidden = value == "1",
+                // Su presencia marca que la lista es la del usuario, aunque esté vacía.
+                "favoritos" => {
+                    favorites.get_or_insert_with(Vec::new);
+                }
+                "favorito" if Path::new(value).is_dir() => favorites.get_or_insert_with(Vec::new).push(value.into()),
                 "actual" => current = value.parse().unwrap_or(0),
                 // Las carpetas que ya no existen se omiten.
                 "pestaña" if Path::new(value).is_dir() => {
@@ -405,9 +878,90 @@ impl App {
                 _ => {}
             }
         }
+        if let Some(favorites) = favorites {
+            self.favorites = favorites;
+            self.places = places(&self.favorites);
+        }
         if !tabs.is_empty() {
             self.current = current.min(tabs.len() - 1);
             self.tabs = tabs;
+        }
+    }
+
+    /// Una carpeta pasada como argumento (`explorador.exe C:\x`) se abre en una pestaña nueva.
+    fn open_arg(&mut self) {
+        let arg = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with("--"));
+        let Some(path) = arg.map(PathBuf::from).filter(|p| p.is_dir()) else {
+            return;
+        };
+        self.tabs.push(Tab { history: vec![path], pos: 0 });
+        self.current = self.tabs.len() - 1;
+    }
+
+    /// Intercambia el panel activo con el otro: lo que era "el actual" pasa a guardarse y viceversa.
+    fn swap_pane(&mut self) {
+        let Some(mut other) = self.other.take() else {
+            return;
+        };
+        macro_rules! swap {
+            ($a:expr, $b:expr; $($field:ident),*) => { $( std::mem::swap(&mut $a.$field, &mut $b.$field); )* };
+        }
+        swap!(self, other; tabs, current, entries, selected, anchor, cursor, scroll_to, editing_address, changed, sort, deep, watch, reloaded, waiting, typed, loading, fresh, error, view_width);
+        self.other = Some(other);
+        self.active ^= 1;
+    }
+
+    /// Algo recién creado por Windows (el "Nuevo ▸"): se muestra, se selecciona y se pide su nombre.
+    fn rename_new(&mut self, path: PathBuf) {
+        if path.parent() != Some(self.dir().as_path()) {
+            return; // mientras tanto se cambió de carpeta
+        }
+        self.load();
+        self.selected.clear();
+        self.selected.insert(path.clone());
+        self.dialog = Some(Dialog::Rename(path.clone(), title(&path)));
+    }
+
+    /// Pide a Windows el menú "Nuevo" de la carpeta actual, si el menú del hueco lo lleva.
+    fn refresh_new_menu(&mut self) {
+        let dir = self.dir();
+        let wanted = self.config.menu.background.iter().any(|e| e == config::NEW) && !is_virtual(&dir) && zips::split(&dir).is_none();
+        if !wanted {
+            (self.shell_new, self.shell_new_for) = (None, None);
+            self.shell_new_items.clear();
+            return;
+        }
+        // Es el mismo para toda la carpeta: no hace falta pedirlo en cada clic derecho.
+        if self.shell_new.is_some() && self.shell_new_for.as_ref() == Some(&dir) {
+            return;
+        }
+        self.shell_new = shellmenu::ShellMenu::new_menu(&dir);
+        self.shell_new_items = self.shell_new.as_ref().map(shellmenu::ShellMenu::entries).unwrap_or_default();
+        self.shell_new_for = Some(dir);
+    }
+
+    /// Pide a Windows sus órdenes de menú para la selección. Dentro de un archivo comprimido no hay.
+    fn refresh_shell(&mut self) {
+        let targets = self.targets();
+        if targets == self.shell_for && self.shell.is_some() {
+            return;
+        }
+        self.shell_for = targets.clone();
+        let real = targets.first().is_some_and(|p| zips::split(p).is_none());
+        self.shell = if real { shellmenu::ShellMenu::new(&targets) } else { None };
+        self.shell_items = self.shell.as_ref().map(shellmenu::ShellMenu::entries).unwrap_or_default();
+    }
+
+    /// Carpetas que otras aperturas mandaron a esta ventana: cada una, en una pestaña nueva.
+    fn receive_opened(&mut self) {
+        for text in system::take_inbox() {
+            self.front = true;
+            let path = PathBuf::from(text.trim().trim_matches('"'));
+            if path.is_dir() {
+                self.tabs.push(Tab { history: vec![path], pos: 0 });
+                self.current = self.tabs.len() - 1;
+                self.reset_view();
+            }
         }
     }
 
@@ -417,6 +971,14 @@ impl App {
 
     fn load(&mut self) {
         let dir = self.dir();
+        if is_settings(&dir) {
+            // No hay carpeta que listar.
+            (self.deep, self.loading, self.error) = (None, None, None);
+            self.entries.clear();
+            self.selected.clear();
+            self.address_stale = true;
+            return;
+        }
         self.deep = None;
         self.reloaded = Instant::now();
         if self.watch.as_ref().is_none_or(|w| w.path != dir) {
@@ -427,10 +989,16 @@ impl App {
         let (tx, rx) = mpsc::channel();
         self.loading = Some(rx);
         let wake = self.wake.clone();
+        let disks = self.volumes.clone();
         std::thread::spawn(move || {
-            let listed = match zips::split(&dir) {
-                Some((zip, inner)) => zips::list(&zip, &inner),
-                None => read_entries(&dir),
+            let listed = if is_this_pc(&dir) {
+                *disks.lock().unwrap() = volumes();
+                Ok(Vec::new())
+            } else {
+                match zips::split(&dir) {
+                    Some((zip, inner)) => zips::list(&zip, &inner),
+                    None => read_entries(&dir),
+                }
             };
             // Si ya se ha cambiado de carpeta, no hay quien lo reciba.
             let _ = tx.send(listed);
@@ -494,7 +1062,7 @@ impl App {
 
     fn navigate(&mut self, path: PathBuf) {
         // shortcut: esta comprobación aún espera al disco; quitarla si molesta en redes lentas.
-        if !path.is_dir() && zips::split(&path).is_none() {
+        if !is_virtual(&path) && !path.is_dir() && zips::split(&path).is_none() {
             self.error = Some(format!("No existe la carpeta: {}", path.display()));
             return;
         }
@@ -575,6 +1143,7 @@ impl App {
     /// Copiar y mover van en un hilo para no congelar la ventana.
     fn run_transfer(&mut self, sources: Vec<PathBuf>, dir: PathBuf, cut: bool, policy: Policy) {
         self.spawn_job(move |progress| {
+            progress.say(if cut { "Moviendo" } else { "Copiando" });
             for src in &sources {
                 ops::measure(src, progress);
             }
@@ -628,6 +1197,7 @@ impl App {
             return;
         };
         self.spawn_job(move |progress| {
+            progress.say("Deshaciendo");
             let errors = step
                 .iter()
                 .rev()
@@ -677,18 +1247,19 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let target = path.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(extras::preview(&target));
+            let _ = tx.send(extras::preview(&target, &wake));
             wake.ping();
         });
         // Al pasar de un archivo a otro no se repite la animación.
         let opened = self.quick.as_ref().map_or_else(Instant::now, |q| q.opened);
         self.drop_quick();
-        self.quick = Some(Quick { path, result: rx, shown: Shown::Loading, opened, closing: None });
+        self.quick = Some(Quick { path, result: rx, shown: Shown::Loading, opened, closing: None, later: None });
     }
 
     fn drop_quick(&mut self) {
         match self.quick.take().map(|q| q.shown) {
             Some(Shown::Pages(pages)) => self.garbage.extend(pages),
+            Some(Shown::Document(view)) => self.garbage.extend(view.pages.into_iter().flatten()),
             Some(Shown::Frames(image)) => self.garbage.push(image),
             _ => {}
         }
@@ -760,13 +1331,87 @@ impl App {
                 }
             }
             Action::Up => {
-                if let Some(parent) = self.dir().parent() {
-                    self.navigate(parent.to_owned());
+                let dir = self.dir();
+                if !is_virtual(&dir) {
+                    // Desde la raíz de un disco se sube a "Este equipo".
+                    self.navigate(dir.parent().map_or_else(|| PathBuf::from(THIS_PC), Path::to_path_buf));
                 }
             }
             Action::Reload => {
-                self.places = places();
+                self.places = places(&self.favorites);
+                self.spin = Some(Instant::now());
                 self.load();
+            }
+            Action::Eject(root) => {
+                // La shell hace lo mismo que "Expulsar" en el Explorador: cierra el volumen con seguridad.
+                let script = format!("(New-Object -comObject Shell.Application).Namespace(17).ParseName('{}').InvokeVerb('Eject')", root.display());
+                let wake = self.wake.clone();
+                std::thread::spawn(move || {
+                    let _ = std::process::Command::new("powershell.exe").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]).creation_flags(0x0800_0000).status();
+                    wake.ping();
+                });
+            }
+            Action::ShellInvoke(id) => self.shell_invoke = Some(id),
+            Action::RunCommand(id) => self.run_command(&id),
+            Action::OpenSettings => self.navigate(PathBuf::from(SETTINGS)),
+            Action::Compress | Action::ExtractHere => {
+                let (items, dir) = (self.targets(), self.dir());
+                if items.is_empty() || self.job.is_some() || self.read_only(&dir) {
+                    return;
+                }
+                let extract = matches!(action, Action::ExtractHere);
+                self.spawn_job(move |progress| {
+                    let mut done = Done::default();
+                    let mut fail = |what: &Path, e: std::io::Error| {
+                        // Cancelar no es un error que avisar.
+                        if !progress.cancel.load(Relaxed) {
+                            done.errors.push(format!("{}: {e}", title(what)));
+                        }
+                    };
+                    if extract {
+                        progress.say("Extrayendo");
+                        for archive in items.iter().filter(|p| zips::is_archive(p)) {
+                            if let Err(e) = zips::extract_all(archive, progress) {
+                                fail(archive, e);
+                            }
+                        }
+                    } else {
+                        progress.say("Comprimiendo");
+                        let name = match items.as_slice() {
+                            [one] if one.is_dir() => title(one),
+                            [one] => one.file_stem().map_or_else(|| title(one), |s| s.to_string_lossy().into_owned()),
+                            _ => "Archivo".to_owned(),
+                        };
+                        let zip = ops::free_name(&dir, &format!("{name}.zip"), false);
+                        if let Err(e) = zips::compress(&items, &zip, progress) {
+                            fail(&zip, e);
+                        }
+                    }
+                    done
+                });
+            }
+            Action::Pin(path) => {
+                if !self.favorites.contains(&path) {
+                    self.favorites.push(path);
+                }
+                self.places = places(&self.favorites);
+            }
+            Action::Unpin(path) => {
+                self.favorites.retain(|f| f != &path);
+                self.places = places(&self.favorites);
+            }
+            Action::MoveFavorite(from, onto) => {
+                let at = |p: &PathBuf| self.favorites.iter().position(|f| f == p);
+                if let (Some(i), Some(j)) = (at(&from), at(&onto)) {
+                    self.reordered = Some((Instant::now(), self.favorites.clone()));
+                    let item = self.favorites.remove(i);
+                    self.favorites.insert(j, item);
+                    self.places = places(&self.favorites);
+                }
+            }
+            Action::ResetFavorites => {
+                self.favorites = default_favorites();
+                self.places = places(&self.favorites);
             }
             Action::NewTab => {
                 self.tabs.push(Tab { history: vec![self.dir()], pos: 0 });
@@ -784,10 +1429,12 @@ impl App {
                 }
                 self.reset_view();
             }
-            Action::SwitchTab(i) => {
+            // Ya estás en esa pestaña: no se reinicia la vista ni su animación.
+            Action::SwitchTab(i) if i != self.current => {
                 self.current = i;
                 self.reset_view();
             }
+            Action::SwitchTab(_) => {}
             Action::Open => {
                 let targets = self.targets();
                 if let [one] = targets.as_slice() {
@@ -854,6 +1501,32 @@ impl App {
                 self.grid = !self.grid;
                 self.scroll_to = Some(self.cursor);
             }
+            Action::ToggleSplit => {
+                if self.other.is_some() {
+                    self.other = None;
+                    self.active = 0;
+                } else {
+                    // El segundo panel arranca en la misma carpeta que el primero.
+                    self.other = Some(Pane::at(self.dir(), self.sort));
+                    self.swap_pane();
+                    self.load();
+                    self.swap_pane();
+                }
+            }
+            Action::SearchEverywhere => {
+                self.search_everywhere = true;
+                self.focus_search = true;
+                self.global_search();
+            }
+            Action::ToggleSearchScope => {
+                self.search_everywhere = !self.search_everywhere;
+                if self.search_everywhere {
+                    self.global_search();
+                } else if self.deep.is_some() {
+                    self.load();
+                }
+            }
+            Action::DeepSearch if self.search_everywhere => self.global_search(),
             Action::DeepSearch => {
                 if !self.search.is_empty() {
                     self.entries.clear();
@@ -862,6 +1535,7 @@ impl App {
                     let search =
                         extras::search(self.dir(), &self.search, self.show_hidden, self.wake.clone());
                     self.deep = Some(search);
+                    self.search_since = Some(Instant::now());
                 }
             }
             // Con un vídeo o audio abierto, Espacio pausa; se cierra con Escape.
@@ -932,6 +1606,7 @@ impl App {
                 if !selected {
                     self.select_to(row, Modifiers::default());
                 }
+                self.refresh_shell();
             }
             Action::Step(delta, mods) => {
                 let len = self.visible().len();
@@ -1014,6 +1689,8 @@ impl App {
 
     /// Recoge lo que terminaron otros hilos.
     fn poll(&mut self) {
+        self.reload_config_if_changed();
+        self.receive_opened();
         if let Some(done) = self.job.as_ref().and_then(|(rx, _)| rx.try_recv().ok()) {
             self.job = None;
             if !done.moved.is_empty() {
@@ -1038,7 +1715,106 @@ impl App {
                 self.dialog = Some(Dialog::Message(text));
             }
             self.load();
+            // Lo que se copió o movió puede haber llegado a la carpeta del otro panel.
+            if self.other.is_some() {
+                self.swap_pane();
+                self.load();
+                self.swap_pane();
+            }
         }
+        self.poll_pane();
+        if self.other.is_some() {
+            self.swap_pane();
+            self.poll_pane();
+            self.swap_pane();
+        }
+        // Las páginas de un PDF, según las va dibujando su hilo.
+        let mut dropped = Vec::new();
+        if let Some(quick) = &mut self.quick
+            && let Shown::Document(view) = &mut quick.shown
+        {
+            for (index, image) in view.doc.ready.try_iter() {
+                // Si ya se desplazó lejos, lo que llega tarde se tira (y no se queda en memoria).
+                if (view.keep.0..=view.keep.1).contains(&index) && index < view.pages.len() {
+                    dropped.extend(view.pages[index].replace(image));
+                } else {
+                    dropped.push(image);
+                }
+            }
+        }
+        // Hojas de cálculo, según se leen.
+        if let Some(quick) = &mut self.quick
+            && let Shown::Sheet(view) = &mut quick.shown
+        {
+            for msg in view.book.ready.try_iter().collect::<Vec<_>>() {
+                match msg {
+                    extras::SheetMsg::Names(names) => view.names = Some(names),
+                    extras::SheetMsg::Sheet(i, sheet) => {
+                        view.sheets.insert(i, sheet);
+                        if view.requested == Some(i) {
+                            view.requested = None;
+                        }
+                    }
+                }
+            }
+        }
+        // Más texto, según llega.
+        if let Some(quick) = &mut self.quick
+            && let Shown::Text(view) = &mut quick.shown
+        {
+            let chunks: Vec<extras::TextChunk> = view.loader.as_ref().map(|l| l.ready.try_iter().collect()).unwrap_or_default();
+            for chunk in chunks {
+                view.append(&chunk.text);
+                view.requested = false;
+                view.done |= chunk.done;
+            }
+        }
+        // La animación completa sustituye al primer fotograma.
+        if let Some(quick) = &mut self.quick
+            && let Some(Ok(full)) = quick.later.as_ref().map(|rx| rx.try_recv())
+        {
+            quick.later = None;
+            if let Shown::Frames(still) = std::mem::replace(&mut quick.shown, Shown::Frames(full)) {
+                dropped.push(still);
+            }
+        }
+        self.garbage.extend(dropped);
+        if let Some(quick) = &mut self.quick
+            && let Ok(result) = quick.result.try_recv()
+        {
+            quick.shown = match result {
+                extras::Preview::Pages(pages) => Shown::Pages(pages),
+                extras::Preview::Document(doc) => Shown::Document(DocView {
+                    pages: vec![None; doc.sizes.len()],
+                    doc,
+                    scroll: gpui::ScrollHandle::new(),
+                    // El hilo empieza por las tres primeras sin que se las pidan.
+                    requested: vec![0, 1, 2],
+                    keep: (0, 2),
+                }),
+                extras::Preview::Sheets(book) => Shown::Sheet(SheetView {
+                    book,
+                    names: None,
+                    current: 0,
+                    sheets: std::collections::HashMap::new(),
+                    requested: None,
+                    scroll: gpui::UniformListScrollHandle::new(),
+                }),
+                extras::Preview::Text(text) => Shown::Text(TextView::new(text, None)),
+                extras::Preview::TextFile { first, loader } => Shown::Text(TextView::new(first, Some(loader))),
+                extras::Preview::Animation { still, full } => {
+                    quick.later = Some(full);
+                    Shown::Frames(still)
+                }
+                extras::Preview::Media(file) => Shown::Media(file, None),
+                extras::Preview::Nothing(why) => Shown::Nothing(why),
+            };
+        }
+    }
+
+    /// Lo que llega a un panel desde otros hilos: su listado, los resultados de su búsqueda y los cambios
+    /// de su carpeta. Se hace para el panel activo y, en la vista dividida, también para el otro.
+    fn poll_pane(&mut self) {
         self.receive_listing();
         // Resultados de la búsqueda, según llegan.
         if let Some(search) = &self.deep {
@@ -1047,17 +1823,6 @@ impl App {
                 self.entries.extend(found);
                 self.sort_entries();
             }
-        }
-        if let Some(quick) = &mut self.quick
-            && let Ok(result) = quick.result.try_recv()
-        {
-            quick.shown = match result {
-                extras::Preview::Pages(pages) => Shown::Pages(pages),
-                extras::Preview::Text(text) => Shown::Text(text),
-                extras::Preview::Frames(image) => Shown::Frames(image),
-                extras::Preview::Media(file) => Shown::Media(file, None),
-                extras::Preview::Nothing(why) => Shown::Nothing(why),
-            };
         }
         self.refresh();
     }
@@ -1088,7 +1853,74 @@ impl App {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Instalar o quitar el "Abrir en Explorador" de las carpetas: solo a petición, en el registro del usuario.
+    let register = |commands, tolerant| {
+        let result = system::run_registry(commands, tolerant);
+        match &result {
+            Ok(()) => println!("Hecho."),
+            Err(e) => eprintln!("No se pudo: {e}"),
+        }
+        std::process::exit(i32::from(result.is_err()));
+    };
+    let exe = std::env::current_exe().unwrap_or_default().display().to_string();
+    match args.first().map(String::as_str) {
+        Some("--registrar") => register(system::register_commands(&exe, false), false),
+        Some("--predeterminado") => register(system::register_commands(&exe, true), false),
+        Some("--quitar-registro") => register(system::unregister_commands(), true),
+        _ => {}
+    }
+    // Una sola ventana: si ya hay una abierta, se le pasa la carpeta y esta se cierra.
+    // `--nueva-ventana` fuerza una aparte.
+    if !args.iter().any(|a| a == "--nueva-ventana") && !system::first_instance() {
+        let folder = args.iter().find(|a| !a.starts_with("--")).map_or("", String::as_str);
+        if system::forward(folder) {
+            return;
+        }
+    }
     ui::run();
     // Lo extraído de ZIP para abrir o copiar.
     let _ = fs::remove_dir_all(zips::temp_root());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn el_texto_se_parte_en_lineas_tramo_a_tramo() {
+        let mut view = TextView::new("uno\r\ndos\n\ntres".into(), None);
+        let all = |v: &TextView| (0..v.lines.len()).map(|i| v.line(i).to_owned()).collect::<Vec<_>>();
+        assert_eq!(all(&view), ["uno", "dos", "", "tres"]);
+        // El siguiente tramo sigue donde acabó el anterior, con otra línea más larga.
+        view.append("\ncuatro lineas largas\ncinco\n");
+        assert_eq!(all(&view), ["uno", "dos", "", "tres", "", "cuatro lineas largas", "cinco"].map(String::from));
+        assert_eq!(view.line(view.longest), "cuatro lineas largas");
+    }
+
+    #[test]
+    fn cada_panel_conserva_su_carpeta_al_cambiar_de_activo() {
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let mut app = App::new(Wake(tx));
+        // Sin el índice de búsqueda: no hace falta para esto y recorrería el disco.
+        app.index = None;
+        let first = app.dir();
+        app.apply(Action::ToggleSplit);
+        assert!(app.other.is_some());
+        // Al abrirse, el segundo panel empieza donde estaba el primero.
+        app.swap_pane();
+        assert_eq!((app.active, app.dir()), (1, first.clone()));
+        app.swap_pane();
+        // Navegar en el activo no mueve al otro.
+        let moved = std::env::temp_dir();
+        app.apply(Action::Go(moved.clone()));
+        assert_eq!(app.dir(), moved);
+        app.swap_pane();
+        assert_eq!((app.active, app.dir()), (1, first));
+        app.swap_pane();
+        assert_eq!((app.active, app.dir()), (0, moved));
+        // Cerrar la vista dividida deja un solo panel, el activo.
+        app.apply(Action::ToggleSplit);
+        assert!(app.other.is_none() && app.active == 0);
+    }
 }
