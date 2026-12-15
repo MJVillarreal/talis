@@ -517,6 +517,10 @@ impl Explorer {
                 while woken.try_recv().is_ok() {}
                 let alive = this.update_in(cx, |this, window, cx| {
                     this.app.poll();
+                    // Aquí y no al pintar: una ventana minimizada no se pinta.
+                    if std::mem::take(&mut this.app.front) {
+                        window.activate_window();
+                    }
                     // Se recargó config.toml: tema y animaciones se aplican al momento.
                     if std::mem::take(&mut this.app.config_applied) {
                         this.apply_config(window, cx);
@@ -2860,11 +2864,6 @@ fn media(
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.app.front) {
-            if let Ok(RawWindowHandle::Win32(handle)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
-                system::raise(handle.hwnd.get());
-            }
-        }
         if let Some(id) = self.app.shell_invoke.take() {
             // Cada orden pertenece al menú de su rango: el de un archivo o el "Nuevo" del hueco.
             let owner = if id >= shellmenu::NEW_FIRST {

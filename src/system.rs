@@ -29,9 +29,6 @@ unsafe extern "system" {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn AllowSetForegroundWindow(pid: u32) -> i32;
-    fn IsIconic(hwnd: isize) -> i32;
-    fn ShowWindow(hwnd: isize, command: i32) -> i32;
-    fn SetForegroundWindow(hwnd: isize) -> i32;
     fn SetWindowLongPtrW(hwnd: isize, index: i32, value: isize) -> isize;
     fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
 }
@@ -110,17 +107,6 @@ pub fn listen(wake: Wake) {
 
 pub fn take_inbox() -> Vec<String> {
     INBOX.lock().map(|mut i| std::mem::take(&mut *i)).unwrap_or_default()
-}
-
-/// Trae la ventana al frente, también si estaba minimizada.
-pub fn raise(hwnd: isize) {
-    const RESTORE: i32 = 9;
-    unsafe {
-        if IsIconic(hwnd) != 0 {
-            ShowWindow(hwnd, RESTORE);
-        }
-        SetForegroundWindow(hwnd);
-    }
 }
 
 /// Deja la ventana sin el marco que Windows pone a una creada sin estilo (lo hace GPUI con las
