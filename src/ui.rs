@@ -383,6 +383,36 @@ fn drive_menu(menu: PopupMenu, view: &WeakEntity<Explorer>, root: &Path, window:
     assemble(menu.min_w(px(230.0)).max_h(height), parts, view, window, cx)
 }
 
+/// Desde qué tramo de la ruta se muestra para que quepa en `room` píxeles. El último sale siempre.
+fn first_crumb(labels: &[String], room: f32) -> usize {
+    // Ancho por lo alto: texto, márgenes y la flecha que lo precede.
+    let wide = |label: &String| (label.chars().count() as f32 * 8.0 + 20.0).min(220.0) + 26.0;
+    // Reserva para el tramo "…".
+    let mut used = 50.0;
+    let mut first = labels.len().saturating_sub(1);
+    for (i, label) in labels.iter().enumerate().rev() {
+        used += wide(label);
+        if used > room {
+            break;
+        }
+        first = i;
+    }
+    first
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_ruta_muestra_solo_los_tramos_que_caben() {
+        let labels: Vec<String> = ["C:", "s", "430283232269", "scratchpad", "mostrar"].map(String::from).into();
+        assert_eq!(first_crumb(&labels, 2000.0), 0);
+        assert_eq!(first_crumb(&labels, 420.0), 2);
+        assert_eq!(first_crumb(&labels, 10.0), 4);
+    }
+}
+
 /// Los accesos directos se muestran sin el `.lnk`, como en Windows.
 fn shown_name(name: &str) -> String {
     match name.len().checked_sub(4).and_then(|at| name.split_at_checked(at)) {
@@ -1145,7 +1175,7 @@ impl Explorer {
         let mut parts: Vec<&Path> = if is_virtual(&dir) { vec![&dir] } else { dir.ancestors().collect() };
         parts.reverse();
         // Si no cabe, se muestran solo los últimos tramos.
-        let skip = parts.len().saturating_sub(((width / 110.0) as usize).max(1));
+        let skip = first_crumb(&parts.iter().map(|p| title(p)).collect::<Vec<_>>(), width);
         // La flecha con aire a los lados: pegada a la miga, el resalte al pasar el ratón la tocaba.
         let arrow = || div().flex().flex_none().items_center().px(px(4.0)).child(lucide(Lucide::ChevronRight, 14.0).text_color(rgb(p.dim)));
         let mut field = field;
@@ -1165,6 +1195,8 @@ impl Explorer {
                 .items_center()
                 .rounded(px(6.0))
                 .max_w(px(220.0))
+                // Solo la carpeta actual se encoge (con puntos suspensivos) si ni ella cabe.
+                .map(|c| if i + 1 == parts.len() { c.min_w_0() } else { c.flex_none() })
                 .hover(|s| s.bg(rgb(p.selected)))
                 .child(div().truncate().child(label))
                 .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Go(target.clone()), cx)));
@@ -1282,7 +1314,7 @@ impl Explorer {
             .child(scope);
         let first = first
             .child(div().w(px(4.0)))
-            .child(self.address_bar(width - 620.0, p, cx))
+            .child(self.address_bar(width - 660.0, p, cx))
             .child(div().w(px(2.0)))
             .child(search);
 

@@ -1,22 +1,28 @@
 //! El lanzador: un proceso en segundo plano (`--lanzador`) que con Win+Alt+Espacio abre una barra
 //! flotante para buscar programas y abrirlos.
 
-use std::{cell::RefCell, os::windows::process::CommandExt as _, path::PathBuf, process::Command, rc::Rc, sync::{Arc, Mutex}};
+use std::{cell::RefCell, os::windows::process::CommandExt as _, path::PathBuf, process::Command, rc::Rc, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 use futures::{StreamExt as _, channel::mpsc::{UnboundedSender, unbounded}};
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Entity, KeyDownEvent, QuitMode, Subscription, Window, WindowBounds,
-    WindowKind, WindowOptions, div, img, point, prelude::*, px, rgb, size,
+    AnyWindowHandle, App, Bounds, Context, Entity, KeyDownEvent, MouseButton, QuitMode, Subscription, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img, point, prelude::*, px, rgb, size,
 };
-use gpui_component::{Root, Sizable as _, input::{Escape, Input, InputEvent, InputState}};
+use gpui_component::{Root, Sizable as _, Theme, input::{Escape, Input, InputEvent, InputState}};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::{config, extras::{self, Wake}, system, theme::{self, Lucide, lucide}};
 
 const WIDTH: f32 = 620.0;
 const BAR: f32 = 58.0;
-const ROW: f32 = 44.0;
+const ROW: f32 = 46.0;
 const SHOWN: usize = 8;
+/// Aire entre la barra y los resultados.
+const GAP: f32 = 10.0;
+/// Margen transparente alrededor, para la sombra.
+const MARGIN: f32 = 24.0;
+/// Alto de la ventana: fijo y transparente, así los resultados crecen sin que dé saltos.
+const HEIGHT: f32 = MARGIN * 2.0 + BAR + GAP + SHOWN as f32 * ROW + 12.0;
 
 /// Un programa tal como lo lista el menú Inicio (también los de la Microsoft Store).
 #[derive(Clone)]
@@ -107,59 +113,121 @@ struct Launcher {
     results: Vec<Program>,
     selected: usize,
     dark: bool,
+    /// Duración de las animaciones (0 si están desactivadas).
+    animation: f32,
+    opened: Instant,
+    closing: Option<Instant>,
+    /// Alto del cuadro de resultados desde el que se anima, y cuándo cambió.
+    grow: (f32, Instant),
     _subscriptions: Vec<Subscription>,
 }
 
 impl Launcher {
     fn new(programs: Programs, thumbs: Rc<RefCell<extras::Thumbs>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let dark = match config::Config::load(&config::file()).0.general.theme {
+        let general = config::Config::load(&config::file()).0.general;
+        let animate = match general.animations {
+            config::Animations::On => true,
+            config::Animations::Off => false,
+            config::Animations::Auto => theme::animations_enabled(),
+        };
+        let dark = match general.theme {
             config::Theme::Dark => true,
             config::Theme::Light => false,
             config::Theme::Auto => matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark),
         };
         theme::apply(dark, window, cx);
+        // La ventana es transparente: solo se ven la barra y los resultados. Este proceso es solo del lanzador.
+        Theme::update(cx, |theme| theme.colors.background = gpui::transparent_black());
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar programas"));
         input.update(cx, |input, cx| input.focus(window, cx));
         let subscriptions = vec![
             cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let query = input.read(cx).value().to_string();
+                    let from = this.card_height();
                     this.results = matching(&this.programs.lock().unwrap(), &query);
                     this.selected = 0;
-                    this.fit(window);
+                    this.grow = (from, Instant::now());
                     cx.notify();
                 }
-                InputEvent::PressEnter { .. } => this.launch(this.selected, window),
+                InputEvent::PressEnter { .. } => this.launch(this.selected, window, cx),
                 _ => {}
             }),
             // Al hacer clic fuera se cierra, como el de Mac.
-            cx.observe_window_activation(window, |_, window, _| {
+            cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
-                    window.remove_window();
+                    this.close(window, cx);
                 }
             }),
         ];
-        Launcher { programs, thumbs, input, results: Vec::new(), selected: 0, dark, _subscriptions: subscriptions }
+        let now = Instant::now();
+        let animation = if animate { 0.18 } else { 0.0 };
+        Launcher { programs, thumbs, input, results: Vec::new(), selected: 0, dark, animation, opened: now, closing: None, grow: (0.0, now), _subscriptions: subscriptions }
     }
 
-    /// La ventana mide lo que ocupan los resultados.
-    fn fit(&self, window: &mut Window) {
-        let extra = if self.results.is_empty() { 0.0 } else { self.results.len() as f32 * ROW + 12.0 };
-        window.resize(size(px(WIDTH), px(BAR + extra)));
+    /// De 0 a 1 desde `since`, frenando al final.
+    fn progress(&self, since: Instant) -> f32 {
+        let t = (since.elapsed().as_secs_f32() / self.animation.max(0.001)).min(1.0);
+        1.0 - (1.0 - t).powi(3)
     }
 
-    fn launch(&mut self, index: usize, window: &mut Window) {
+    /// Alto del cuadro de resultados en este instante.
+    fn card_height(&self) -> f32 {
+        let target = if self.results.is_empty() { 0.0 } else { self.results.len() as f32 * ROW + 12.0 };
+        let (from, since) = self.grow;
+        from + (target - from) * self.progress(since)
+    }
+
+    /// Se desvanece y después se cierra la ventana.
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing.is_some() {
+            return;
+        }
+        self.closing = Some(Instant::now());
+        cx.notify();
+        let wait = Duration::from_secs_f32(self.animation);
+        cx.spawn_in(window, async move |_, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = cx.update(|window, _| window.remove_window());
+        })
+        .detach();
+    }
+
+    fn launch(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(program) = self.results.get(index) {
             let _ = Command::new("explorer.exe").arg(program.shell_path()).spawn();
-            window.remove_window();
+            self.close(window, cx);
         }
     }
 }
 
 impl Render for Launcher {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(self.dark);
-        let mut list = div().flex().flex_col().px(px(6.0)).py(px(6.0)).border_t_1().border_color(rgb(p.line));
+        // Entra bajando y apareciendo; sale al revés.
+        let shown = match self.closing {
+            Some(since) => 1.0 - self.progress(since),
+            None => self.progress(self.opened),
+        };
+        let moving = self.closing.is_some() || self.opened.elapsed().as_secs_f32() < self.animation || self.grow.1.elapsed().as_secs_f32() < self.animation;
+        if moving {
+            window.request_animation_frame();
+        }
+        // Las dos piezas: redondeadas, con su sombra, y un clic dentro no cierra.
+        let panel = || {
+            div()
+                .flex_none()
+                .w(px(WIDTH))
+                .rounded(px(16.0))
+                .overflow_hidden()
+                .bg(rgb(p.chrome))
+                .border_1()
+                .border_color(rgb(p.line))
+                .shadow_lg()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+        let mut list = div().flex().flex_col().p(px(6.0));
         for (i, program) in self.results.clone().into_iter().enumerate() {
             let icon = self.thumbs.borrow_mut().get(&program.shell_path());
             list = list.child(
@@ -171,51 +239,53 @@ impl Render for Launcher {
                     .gap(px(12.0))
                     .h(px(ROW))
                     .px(px(10.0))
-                    .rounded(px(8.0))
+                    .rounded(px(10.0))
                     .map(|r| match i == self.selected {
                         true => r.bg(rgb(p.accent)).text_color(rgb(p.on_accent)),
                         false => r.hover(|s| s.bg(rgb(p.hover))),
                     })
                     .child(div().size(px(28.0)).flex_none().when_some(icon, |d, icon| d.child(img(icon).size(px(28.0)))))
                     .child(div().truncate().child(program.name))
-                    .on_click(cx.listener(move |this, _, window, _| this.launch(i, window))),
+                    .on_click(cx.listener(move |this, _, window, cx| this.launch(i, window, cx))),
             );
         }
+        let height = self.card_height();
         div()
             .flex()
             .flex_col()
+            .items_center()
             .size_full()
-            .overflow_hidden()
-            .bg(rgb(p.chrome))
-            .border_1()
-            .border_color(rgb(p.line))
+            .pt(px(MARGIN - 12.0 * (1.0 - shown)))
+            .gap(px(GAP))
+            .opacity(shown)
             .text_color(rgb(p.text))
             .font_family("Inter")
+            // La ventana es más grande que lo que se ve: un clic en lo transparente también cierra.
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close(window, cx)))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let last = this.results.len().saturating_sub(1);
                 match event.keystroke.key.as_str() {
                     "down" => this.selected = (this.selected + 1).min(last),
                     "up" => this.selected = this.selected.saturating_sub(1),
-                    "escape" => window.remove_window(),
+                    "escape" => this.close(window, cx),
                     _ => return,
                 }
                 cx.stop_propagation();
                 cx.notify();
             }))
             // El campo de texto se queda con Escape antes de que llegue como tecla.
-            .capture_action(cx.listener(|_, _: &Escape, window, _| window.remove_window()))
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| this.close(window, cx)))
             .child(
-                div()
+                panel()
                     .flex()
-                    .flex_none()
                     .items_center()
                     .gap(px(8.0))
-                    .h(px(BAR - 2.0))
+                    .h(px(BAR))
                     .px(px(18.0))
                     .child(lucide(Lucide::Search, 20.0).text_color(rgb(p.dim)))
-                    .child(div().flex_1().child(Input::new(&self.input).appearance(false).with_size(px(20.0)))),
+                    .child(div().flex_1().child(Input::new(&self.input).appearance(false).large())),
             )
-            .when(!self.results.is_empty(), |d| d.child(list))
+            .when(height > 1.0, |d| d.child(panel().h(px(height)).child(list)))
     }
 }
 
@@ -267,9 +337,11 @@ fn toggle(open: &Open, programs: &Programs, thumbs: &Rc<RefCell<extras::Thumbs>>
         return;
     }
     let screen = cx.primary_display().map_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0))), |d| d.bounds());
-    let origin = point(screen.origin.x + (screen.size.width - px(WIDTH)) / 2.0, screen.origin.y + screen.size.height * 0.22);
+    let window_size = size(px(WIDTH + MARGIN * 2.0), px(HEIGHT));
+    let origin = point(screen.origin.x + (screen.size.width - window_size.width) / 2.0, screen.origin.y + screen.size.height * 0.22 - px(MARGIN));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size(px(WIDTH), px(BAR))))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, window_size))),
+        window_background: WindowBackgroundAppearance::Transparent,
         titlebar: None,
         kind: WindowKind::PopUp,
         is_movable: false,
