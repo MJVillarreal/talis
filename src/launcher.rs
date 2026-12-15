@@ -29,21 +29,14 @@ const TABS: f32 = 36.0;
 const TAB: f32 = 134.0;
 /// Alto de la ventana: fijo y transparente, así los resultados crecen sin que dé saltos.
 const HEIGHT: f32 = MARGIN * 2.0 + TABS + GAP + BAR + GAP + SHOWN as f32 * ROW + 12.0;
-/// Sin buscar archivos durante este rato, se suelta el índice (y su memoria).
-const FORGET: Duration = Duration::from_secs(10 * 60);
-
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Programs,
     Files,
 }
 
-/// El índice de archivos solo existe desde que alguien pide buscar archivos.
-#[derive(Default)]
-struct Files {
-    index: Option<Index>,
-    used: Option<Instant>,
-}
+/// El índice de archivos: no existe hasta que alguien pide buscar archivos, y después se queda.
+type Files = Rc<RefCell<Option<Index>>>;
 
 /// Una fila de resultados.
 #[derive(Clone)]
@@ -145,7 +138,7 @@ struct Launcher {
     mode: Mode,
     /// Cuándo se cambió de pestaña: el resaltado se desliza.
     switched: Instant,
-    files: Rc<RefCell<Files>>,
+    files: Files,
     search: Option<extras::Search>,
     wake: Wake,
     results: Vec<Hit>,
@@ -159,6 +152,8 @@ struct Launcher {
     grow: (f32, Instant),
     /// Hay algo escrito esperando a que el índice esté listo.
     query_waiting: bool,
+    /// La última búsqueda de archivos terminó sin nada.
+    none: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -200,7 +195,7 @@ impl Launcher {
         ];
         let now = Instant::now();
         let animation = if animate { 0.18 } else { 0.0 };
-        Launcher { programs, thumbs, input, mode: Mode::Programs, switched: now - Duration::from_secs(1), files, search: None, wake, results: Vec::new(), selected: 0, dark, animation, opened: now, closing: None, grow: (0.0, now), query_waiting: false, _subscriptions: subscriptions }
+        Launcher { programs, thumbs, input, mode: Mode::Programs, switched: now - Duration::from_secs(1), files, search: None, wake, results: Vec::new(), selected: 0, dark, animation, opened: now, closing: None, grow: (0.0, now), query_waiting: false, none: false, _subscriptions: subscriptions }
     }
 
     /// De 0 a 1 desde `since`, frenando al final.
@@ -211,7 +206,7 @@ impl Launcher {
 
     /// Alto del cuadro de resultados en este instante.
     fn card_height(&self) -> f32 {
-        let rows = self.results.len() + usize::from(self.indexing());
+        let rows = self.results.len() + usize::from(self.indexing() || self.none);
         let target = if rows == 0 { 0.0 } else { rows as f32 * ROW + 12.0 };
         let (from, since) = self.grow;
         from + (target - from) * self.progress(since)
@@ -219,15 +214,13 @@ impl Launcher {
 
     /// Se ha escrito algo en Archivos y el índice aún se está construyendo.
     fn indexing(&self) -> bool {
-        self.mode == Mode::Files && self.results.is_empty() && self.search.is_none() && self.files.borrow().index.as_ref().is_some_and(|i| !i.status().0) && self.query_waiting
+        self.mode == Mode::Files && self.results.is_empty() && self.search.is_none() && self.files.borrow().as_ref().is_some_and(|i| !i.status().0) && self.query_waiting
     }
 
     /// Los resultados de `query` en la pestaña actual.
     fn find(&mut self, query: &str) {
         let from = self.card_height();
         self.search = None;
-        self.selected = 0;
-        self.results.clear();
         self.query_waiting = false;
         match self.mode {
             Mode::Programs => {
@@ -235,16 +228,18 @@ impl Launcher {
                     .into_iter()
                     .map(|p| Hit { path: p.shell_path(), name: p.name, detail: None, icon: None })
                     .collect();
+                self.none = false;
+                self.selected = 0;
             }
-            Mode::Files if !query.trim().is_empty() => {
-                let mut files = self.files.borrow_mut();
-                files.used = Some(Instant::now());
-                match files.index.as_ref().filter(|i| i.status().0) {
-                    Some(index) => self.search = Some(index.search(query, false, self.wake.clone())),
-                    None => self.query_waiting = true,
+            Mode::Files => match self.files.borrow().as_ref().filter(|i| i.status().0 && !query.trim().is_empty()) {
+                // Lo que había se queda hasta tener la respuesta: vaciarlo haría saltar el cuadro en cada letra.
+                Some(index) => self.search = Some(index.search(query, false, SHOWN, self.wake.clone())),
+                None => {
+                    self.results.clear();
+                    self.none = false;
+                    self.query_waiting = !query.trim().is_empty();
                 }
-            }
-            Mode::Files => {}
+            },
         }
         self.grow = (from, Instant::now());
     }
@@ -252,18 +247,22 @@ impl Launcher {
     /// Recoge lo que la búsqueda de archivos ha ido encontrando.
     fn receive(&mut self, cx: &mut Context<Self>) {
         // El índice acabó de construirse con algo ya escrito: se busca ahora.
-        if self.query_waiting && self.files.borrow().index.as_ref().is_some_and(|i| i.status().0) {
+        if self.query_waiting && self.files.borrow().as_ref().is_some_and(|i| i.status().0) {
             let query = self.input.read(cx).value().to_string();
             self.find(&query);
         }
-        let Some(search) = &self.search else {
+        // Los resultados se cambian de una vez, al terminar.
+        if !self.search.as_ref().is_some_and(extras::Search::finished) {
+            return;
+        }
+        let Some(search) = self.search.take() else {
             return;
         };
-        let room = SHOWN - self.results.len();
-        let found: Vec<Hit> = search
+        let from = self.card_height();
+        self.results = search
             .found
             .try_iter()
-            .take(room)
+            .take(SHOWN)
             .map(|e| Hit {
                 detail: e.path.parent().map(|p| p.display().to_string()),
                 icon: Some(e.icon()),
@@ -271,25 +270,25 @@ impl Launcher {
                 path: e.path,
             })
             .collect();
-        if !found.is_empty() {
-            let from = self.card_height();
-            self.results.extend(found);
-            self.grow = (from, Instant::now());
-        }
+        self.none = self.results.is_empty();
+        self.selected = 0;
+        self.grow = (from, Instant::now());
     }
 
     fn switch(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode == mode {
             return;
         }
+        // Lo de la otra pestaña no se queda.
+        let from = self.card_height();
+        self.results.clear();
+        self.none = false;
+        self.grow = (from, Instant::now());
         self.mode = mode;
         self.switched = Instant::now();
         if mode == Mode::Files {
-            let mut files = self.files.borrow_mut();
-            files.used = Some(Instant::now());
-            if files.index.is_none() {
-                files.index = Some(Index::start(self.wake.clone()));
-            }
+            let wake = self.wake.clone();
+            self.files.borrow_mut().get_or_insert_with(|| Index::start(wake));
         }
         let placeholder = if mode == Mode::Files { "Buscar archivos" } else { "Buscar programas" };
         self.input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
@@ -395,6 +394,10 @@ impl Launcher {
     }
 
     fn launch(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // Con una búsqueda en curso, lo que se ve es de lo escrito antes: no se abre.
+        if self.search.is_some() {
+            return;
+        }
         let Some(hit) = self.results.get(index) else {
             return;
         };
@@ -437,10 +440,13 @@ impl Render for Launcher {
         };
         let mut list = div().flex().flex_col().p(px(6.0));
         if self.indexing() {
-            let seen = self.files.borrow().index.as_ref().map_or(0, |i| i.status().1);
+            let seen = self.files.borrow().as_ref().map_or(0, |i| i.status().1);
             list = list.child(
                 div().flex().flex_none().items_center().h(px(ROW)).px(px(10.0)).text_color(rgb(p.dim)).child(format!("Preparando la búsqueda de archivos… {seen} vistos")),
             );
+        }
+        if self.none {
+            list = list.child(div().flex().flex_none().items_center().h(px(ROW)).px(px(10.0)).text_color(rgb(p.dim)).child("Sin resultados"));
         }
         for (i, hit) in self.results.clone().into_iter().enumerate() {
             let chosen = i == self.selected;
@@ -561,7 +567,7 @@ fn listen(pressed: UnboundedSender<()>) {
 struct Shared {
     programs: Programs,
     thumbs: Rc<RefCell<extras::Thumbs>>,
-    files: Rc<RefCell<Files>>,
+    files: Files,
     wake: Wake,
 }
 
@@ -637,19 +643,7 @@ pub fn run() {
         })
         .detach();
         let open: Open = Open::default();
-        let shared = Shared { programs: programs.clone(), thumbs, files: Rc::default(), wake: Wake(wake.clone()) };
-        // El índice se suelta si hace rato que no se buscan archivos.
-        let files = shared.files.clone();
-        cx.spawn(async move |cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(60)).await;
-                let mut files = files.borrow_mut();
-                if files.used.is_some_and(|at| at.elapsed() > FORGET) {
-                    *files = Files::default();
-                }
-            }
-        })
-        .detach();
+        let shared = Shared { programs: programs.clone(), thumbs, files: Files::default(), wake: Wake(wake.clone()) };
         cx.spawn(async move |cx| {
             while presses.next().await.is_some() {
                 cx.update(|cx| {

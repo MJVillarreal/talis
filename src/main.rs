@@ -786,7 +786,7 @@ impl App {
         self.entries.clear();
         self.selected.clear();
         self.loading = None;
-        self.deep = Some(index.search(&self.search, self.show_hidden, self.wake.clone()));
+        self.deep = Some(index.search(&self.search, self.show_hidden, index::MAX_RESULTS, self.wake.clone()));
         self.search_since = Some(Instant::now());
         self.scroll_to = Some(0);
     }

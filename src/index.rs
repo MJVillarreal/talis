@@ -5,13 +5,14 @@
 //! recorrer ese segundo bloque en paralelo, sin tocar el disco. Lo que se muestra se vuelve a mirar en
 //! el disco, así que un archivo borrado desde el último recorrido no sale en los resultados.
 //!
-//! shortcut: no requiere permisos de administrador (no lee el MFT de NTFS), así que los cambios entre
-//! recorridos no se ven hasta el siguiente (cada 15 minutos); un archivo nuevo tarda ese tiempo en aparecer.
+//! Entre un recorrido y otro (cada 15 minutos) se escuchan los cambios de los discos, así lo recién
+//! creado o renombrado sale al momento. No hacen falta permisos de administrador.
 
 use std::{
+    collections::HashSet,
     fs,
     os::windows::fs::MetadataExt as _,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
@@ -19,6 +20,8 @@ use std::{
     },
     time::Duration,
 };
+
+use notify::Watcher as _;
 
 use crate::{Entry, extras};
 
@@ -119,16 +122,7 @@ impl Data {
     /// Los elementos cuyo nombre contiene todas las palabras (sin distinguir mayúsculas). Una palabra con
     /// `\` se busca en la ruta entera. Devuelve como mucho `limit`, los mejores primero.
     pub fn query(&self, text: &str, hidden: bool, limit: usize, stop: &AtomicBool) -> Vec<u32> {
-        let text = text.to_lowercase();
-        let (mut names, mut paths) = (Vec::new(), Vec::new());
-        for word in text.split_whitespace() {
-            let word = word.replace('/', "\\");
-            if word.contains('\\') {
-                paths.push(word);
-            } else {
-                names.push(word);
-            }
-        }
+        let (names, paths) = words(text);
         if names.is_empty() && paths.is_empty() {
             return Vec::new();
         }
@@ -187,8 +181,89 @@ impl Data {
     }
 }
 
+/// Lo escrito, en minúsculas: las palabras que se buscan en el nombre y las que (con `\`) en la ruta.
+fn words(text: &str) -> (Vec<String>, Vec<String>) {
+    text.to_lowercase().split_whitespace().map(|w| w.replace('/', "\\")).partition(|w| !w.contains('\\'))
+}
+
+/// Lo creado o renombrado desde el último recorrido.
+type Fresh = Arc<Mutex<HashSet<PathBuf>>>;
+
+/// Tope de lo recordado entre recorridos, y de lo que se mira de una carpeta que llega entera.
+const MAX_FRESH: usize = 100_000;
+
+/// Apunta en `fresh` lo que aparece bajo `roots` mientras el observador siga vivo.
+///
+/// shortcut: si el disco cambia más rápido de lo que se leen los avisos, Windows descarta algunos; esos
+/// salen en el siguiente recorrido.
+fn watch_new(roots: &[PathBuf], fresh: &Fresh) -> Option<notify::RecommendedWatcher> {
+    let fresh = fresh.clone();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        use notify::{EventKind, event::ModifyKind};
+        let Ok(event) = event else { return };
+        if !matches!(event.kind, EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))) {
+            return;
+        }
+        let Ok(mut fresh) = fresh.lock() else { return };
+        for path in event.paths {
+            if path.components().any(|c| c.as_os_str().eq_ignore_ascii_case("$Recycle.Bin")) {
+                continue;
+            }
+            // Una carpeta movida o renombrada no avisa de lo que lleva dentro.
+            let mut inside = if matches!(event.kind, EventKind::Modify(_)) { vec![path.clone()] } else { Vec::new() };
+            while let Some(dir) = inside.pop() {
+                for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                    if fresh.len() >= MAX_FRESH {
+                        return;
+                    }
+                    if entry.file_type().is_ok_and(|k| k.is_dir()) {
+                        inside.push(entry.path());
+                    }
+                    fresh.insert(entry.path());
+                }
+            }
+            if fresh.len() < MAX_FRESH {
+                fresh.insert(path);
+            }
+        }
+    })
+    .ok()?;
+    for root in roots {
+        // Un disco que no se pueda observar se queda con el recorrido periódico.
+        let _ = watcher.watch(root, notify::RecursiveMode::Recursive);
+    }
+    Some(watcher)
+}
+
+/// Está oculto él o alguna carpeta por encima (las raíces de disco no cuentan: Windows las marca así).
+fn hidden_path(path: &Path) -> bool {
+    path.ancestors().filter(|a| a.parent().is_some()).any(|a| fs::symlink_metadata(a).is_ok_and(|m| m.file_attributes() & 0x2 != 0))
+}
+
+/// Lo nuevo que coincide, con lo que empieza por la primera palabra delante.
+fn fresh_matches(fresh: &Fresh, text: &str, hidden: bool, limit: usize) -> Vec<Entry> {
+    let (names, paths) = words(text);
+    if names.is_empty() && paths.is_empty() {
+        return Vec::new();
+    }
+    let mut found: Vec<(bool, usize, PathBuf)> = fresh.lock().map_or_else(|_| Vec::new(), |fresh| {
+        fresh
+            .iter()
+            .filter_map(|path| {
+                let name = lowered(&path.file_name()?.to_string_lossy());
+                let full = if paths.is_empty() { String::new() } else { lowered(&path.to_string_lossy()) };
+                let fits = names.iter().all(|w| name.contains(w.as_str())) && paths.iter().all(|w| full.contains(w.as_str()));
+                fits.then(|| (!names.first().is_some_and(|w| name.starts_with(w.as_str())), name.len(), path.clone()))
+            })
+            .collect()
+    });
+    found.sort();
+    // En el disco se mira solo hasta tener suficientes: lo borrado y lo oculto no salen.
+    found.into_iter().filter(|(.., path)| hidden || !hidden_path(path)).filter_map(|(.., path)| entry_for(path)).take(limit).collect()
+}
+
 /// Recorre `roots` con varios hilos y devuelve el índice. `progress` cuenta lo visto hasta ahora.
-pub fn build(roots: &[PathBuf], progress: &AtomicU64, stop: &AtomicBool) -> Data {
+pub fn build(roots: &[PathBuf], progress: &AtomicU64, stop: &AtomicBool, background: bool) -> Data {
     struct Task {
         dir: PathBuf,
         id: u32,
@@ -207,7 +282,9 @@ pub fn build(roots: &[PathBuf], progress: &AtomicU64, stop: &AtomicBool) -> Data
         .map(|_| {
             let (tasks, done_tx) = (tasks.clone(), done_tx.clone());
             std::thread::spawn(move || {
-                low_priority();
+                if background {
+                    low_priority();
+                }
                 while let Ok(task) = tasks.lock().map_err(|_| ()).and_then(|rx| rx.recv().map_err(|_| ())) {
                     let mut children = Vec::new();
                     // Una carpeta sin permiso se salta.
@@ -299,6 +376,8 @@ struct Shared {
 /// El índice y el hilo que lo mantiene al día. Al soltarlo, el hilo se detiene.
 pub struct Index {
     shared: Arc<Shared>,
+    fresh: Fresh,
+    _watcher: Option<notify::RecommendedWatcher>,
 }
 
 impl Drop for Index {
@@ -308,15 +387,23 @@ impl Drop for Index {
 }
 
 /// Cuántos resultados como máximo (los mejores).
-const MAX_RESULTS: usize = 5000;
+pub const MAX_RESULTS: usize = 5000;
 
 impl Index {
     pub fn start(wake: extras::Wake) -> Index {
         let shared = Arc::new(Shared { data: RwLock::new(Arc::new(Data::default())), ready: AtomicBool::new(false), progress: AtomicU64::new(0), stop: AtomicBool::new(false) });
         let worker = shared.clone();
+        // Antes de empezar a recorrer: lo que se cree mientras tanto tampoco se pierde.
+        let fresh = Fresh::default();
+        let watcher = watch_new(&fixed_drives(), &fresh);
+        let new = fresh.clone();
         std::thread::spawn(move || {
             while !worker.stop.load(Relaxed) {
-                let data = build(&fixed_drives(), &worker.progress, &worker.stop);
+                // Lo apuntado hasta ahora ya lo verá este recorrido.
+                let seen: Vec<PathBuf> = new.lock().map_or_else(|_| Vec::new(), |n| n.iter().cloned().collect());
+                // El primero se está esperando: va sin frenos. Los demás, sin molestar.
+                let background = worker.ready.load(Relaxed);
+                let data = build(&fixed_drives(), &worker.progress, &worker.stop, background);
                 if worker.stop.load(Relaxed) {
                     return;
                 }
@@ -324,6 +411,11 @@ impl Index {
                     *slot = Arc::new(data);
                 }
                 worker.ready.store(true, Relaxed);
+                if let Ok(mut new) = new.lock() {
+                    for path in &seen {
+                        new.remove(path);
+                    }
+                }
                 wake.ping();
                 // Se espera mirando cada segundo si hay que parar.
                 for _ in 0..REFRESH.as_secs() {
@@ -334,7 +426,7 @@ impl Index {
                 }
             }
         });
-        Index { shared }
+        Index { shared, fresh, _watcher: watcher }
     }
 
     /// (¿listo?, elementos): los del índice si está listo, o los vistos hasta ahora si se está construyendo.
@@ -345,26 +437,40 @@ impl Index {
     }
 
     /// Busca en otro hilo y manda los resultados (ya comprobados en el disco) por el canal de la búsqueda.
-    pub fn search(&self, text: &str, hidden: bool, wake: extras::Wake) -> extras::Search {
+    pub fn search(&self, text: &str, hidden: bool, limit: usize, wake: extras::Wake) -> extras::Search {
         let (send, found) = mpsc::channel();
         let search = extras::Search::new(found);
         let (stop, done) = (search.stop_flag(), search.done_flag());
         let (data, text) = (self.shared.data.read().map(|d| d.clone()).unwrap_or_default(), text.to_owned());
+        let fresh = self.fresh.clone();
         std::thread::spawn(move || {
             let _finish = extras::Finish::new(done, wake.clone());
-            let ids = data.query(&text, hidden, MAX_RESULTS, &stop);
-            let mut sent = 0;
+            // Primero lo recién creado, que es lo que más se busca.
+            let mut new = HashSet::new();
+            for entry in fresh_matches(&fresh, &text, hidden, limit) {
+                new.insert(entry.path.clone());
+                if send.send(entry).is_err() {
+                    return;
+                }
+            }
+            wake.ping();
+            // De más, por los que ya no existan.
+            let ids = data.query(&text, hidden, limit.saturating_mul(5).min(MAX_RESULTS), &stop);
+            let mut sent = new.len();
             for id in ids {
                 if stop.load(Relaxed) {
                     return;
                 }
+                if sent >= limit {
+                    break;
+                }
                 // Se mira en el disco: lo borrado desde el último recorrido no sale.
-                if let Some(entry) = entry_for(data.path(id)) {
+                if let Some(entry) = Some(data.path(id)).filter(|p| !new.contains(p)).and_then(entry_for) {
                     if send.send(entry).is_err() {
                         return;
                     }
                     sent += 1;
-                    if sent % 200 == 0 {
+                    if sent <= 8 || sent % 200 == 0 {
                         wake.ping();
                     }
                 }
@@ -401,7 +507,7 @@ mod tests {
         }
         // Una carpeta oculta: lo que hay dentro tampoco se ve si no se piden los ocultos.
         std::process::Command::new("attrib").arg("+h").arg(root.join("oculta")).status().unwrap();
-        let data = build(std::slice::from_ref(&root), &AtomicU64::new(0), &AtomicBool::new(false));
+        let data = build(std::slice::from_ref(&root), &AtomicU64::new(0), &AtomicBool::new(false), false);
         (root, data)
     }
 
@@ -457,6 +563,32 @@ mod tests {
     }
 
     #[test]
+    fn lo_recien_creado_se_encuentra_sin_volver_a_recorrer() {
+        let root = std::env::temp_dir().join(format!("explorador-nuevo-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let fresh = Fresh::default();
+        let _watcher = watch_new(std::slice::from_ref(&root), &fresh).expect("observador");
+        fs::create_dir(root.join("carpetaCopada")).unwrap();
+        // La carpeta temporal cuelga de AppData, que está oculta: se piden los ocultos.
+        let find = |text: &str| fresh_matches(&fresh, text, true, 8).into_iter().map(|e| e.name).collect::<Vec<_>>();
+        let wait = |text: &str| {
+            for _ in 0..100 {
+                if !find(text).is_empty() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            find(text)
+        };
+        assert_eq!(wait("carpetacopada"), ["carpetaCopada"]);
+        fs::rename(root.join("carpetaCopada"), root.join("renombrada")).unwrap();
+        assert_eq!(wait("renombrada"), ["renombrada"]);
+        // Lo que ya no existe no sale.
+        assert!(find("copada").is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn el_resultado_se_comprueba_en_el_disco() {
         let (root, data) = tree();
         let file = data.query("leeme", false, 5, &AtomicBool::new(false)).into_iter().map(|id| data.path(id)).next().unwrap();
@@ -478,7 +610,7 @@ mod medicion {
     fn recorre_los_discos_y_busca() {
         let started = std::time::Instant::now();
         let progress = AtomicU64::new(0);
-        let data = build(&fixed_drives(), &progress, &AtomicBool::new(false));
+        let data = build(&fixed_drives(), &progress, &AtomicBool::new(false), false);
         println!("indexados {} elementos de {:?} en {:?}", data.len(), fixed_drives(), started.elapsed());
         println!("memoria de los nombres: {:.1} MB (original) + {:.1} MB (minúsculas) + {:.1} MB (tabla)", data.names.len() as f64 / 1e6, data.lower.len() as f64 / 1e6, (data.items.len() * std::mem::size_of::<Item>()) as f64 / 1e6);
         for text in ["windows", "informe", "dll", "a", "users appdata json", "program files\\micro"] {
