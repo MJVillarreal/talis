@@ -107,6 +107,8 @@ struct Explorer {
     flipped: bool,
     /// El favorito de la barra lateral cuyo menú contextual está abierto: se pinta como en hover mientras tanto.
     sidebar_menu: Option<PathBuf>,
+    /// Lo mismo para las tarjetas de "Este equipo" (aparte, para no resaltar también el panel lateral).
+    card_menu: Option<PathBuf>,
     /// Parte del ancho que se lleva el panel de la izquierda (de 0,2 a 0,8).
     split_ratio: f32,
     /// Cuándo empezó a cerrarse un panel: el otro se expande mientras tanto.
@@ -240,6 +242,7 @@ fn shell_item(view: &WeakEntity<Explorer>, label: &str, enabled: bool, id: u32, 
         };
         div().flex().items_center().w_full().gap(px(8.0)).py(px(3.0)).child(picture).child(label.clone())
     })
+    .icon(no_column())
     .disabled(!enabled)
     .on_click(move |_, _, cx| {
         let _ = view.update(cx, |this, cx| this.act(Action::ShellInvoke(id), cx));
@@ -248,9 +251,14 @@ fn shell_item(view: &WeakEntity<Explorer>, label: &str, enabled: bool, id: u32, 
 
 /// Las filas de desplegable las dibuja la librería con un alto fijo (26 px), menor que el de las nuestras
 /// (32). Respeta el tamaño de un icono que se le dé, así que se le pone uno invisible de 32 de alto y
-/// 12 de ancho (el de la columna de iconos que la librería reserva en todas las filas del menú).
+/// ancho cero. Las demás filas llevan `no_column` para que la columna de iconos que la librería reserva
+/// no ocupe nada y todo quede pegado a la izquierda.
 fn tall_icon() -> gpui_component::Icon {
-    gpui_component::Icon::empty().w(px(12.0)).h(px(32.0))
+    gpui_component::Icon::empty().w(px(0.0)).h(px(32.0))
+}
+
+fn no_column() -> gpui_component::Icon {
+    gpui_component::Icon::empty().w(px(0.0)).h(px(0.0))
 }
 
 /// Pinta las órdenes de Windows en nuestro menú, con sus submenús.
@@ -352,6 +360,29 @@ enum MenuPart {
     Shell(Vec<shellmenu::Entry>),
 }
 
+/// Clic derecho en una unidad: lo propio (abrir y fijar) y debajo lo que ofrece Windows para ella.
+fn drive_menu(menu: PopupMenu, view: &WeakEntity<Explorer>, root: &Path, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    let Some(this) = view.upgrade() else {
+        return menu;
+    };
+    let app = &this.read(cx).app;
+    let entry = |icon, label: &'static str, action| MenuPart::Entry(icon, label.into(), SharedString::default(), action, None);
+    let root = root.to_owned();
+    let mut parts = vec![
+        entry(Lucide::FolderOpen, "Abrir", Action::Go(root.clone())),
+        entry(Lucide::SquarePlus, "Abrir en pestaña nueva", Action::OpenInTab(root.clone())),
+        entry(Lucide::AppWindow, "Abrir en ventana nueva", Action::OpenInWindow(root.clone())),
+        match app.favorites.contains(&root) {
+            true => entry(Lucide::PinOff, "Quitar de favoritos", Action::Unpin(root)),
+            false => entry(Lucide::Pin, "Fijar en favoritos", Action::Pin(root)),
+        },
+        MenuPart::Separator,
+    ];
+    parts.push(MenuPart::Shell(app.shell_items.clone()));
+    let height = window.viewport_size().height * 0.85;
+    assemble(menu.min_w(px(230.0)).max_h(height), parts, view, window, cx)
+}
+
 /// Monta las filas en el menú, con sus desplegables.
 fn assemble(mut menu: PopupMenu, parts: Vec<MenuPart>, view: &WeakEntity<Explorer>, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     for part in parts {
@@ -427,6 +458,7 @@ fn menu_item_colored(
             .child(label.clone())
             .child(div().ml_auto().pl(px(24.0)).text_size(px(11.5)).opacity(0.6).child(shortcut.clone()))
     })
+    .icon(no_column())
     .on_click(move |_, _, cx| {
         let _ = view.update(cx, |this, cx| this.act(action.clone(), cx));
     })
@@ -534,6 +566,7 @@ impl Explorer {
             scroll_other: UniformListScrollHandle::new(),
             flipped: false,
             sidebar_menu: None,
+            card_menu: None,
             split_ratio: 0.5,
             closing: None,
             rows: Vec::new(),
@@ -733,7 +766,7 @@ impl Explorer {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Cualquier tecla (Esc, por ejemplo) cierra el menú abierto: la fila deja de estar resaltada.
-        if self.sidebar_menu.take().is_some() {
+        if self.sidebar_menu.take().is_some() | self.card_menu.take().is_some() {
             cx.notify();
         }
         // Escribiendo en un campo, las teclas son del campo.
@@ -1398,9 +1431,9 @@ impl Explorer {
         let mut drives = false;
         let accent = p.accent_text;
         for (i, (icon, label, path)) in self.app.places.clone().into_iter().enumerate() {
-            if !drives && matches!(icon, Icon::Drive) {
+            if !drives && i > self.app.favorites.len() && matches!(icon, Icon::Drive) {
                 drives = true;
-                list = list.child(section("Ubicaciones"));
+                list = list.child(section("Unidades"));
             }
             let current = dir == path;
             let target = path.clone();
@@ -1443,7 +1476,7 @@ impl Explorer {
                 .child(div().truncate().child(label))
                 .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Go(target.clone()), cx)));
             let row = self.droppable(row, path, cx);
-            list = list.child(match pinned {
+            let row = match pinned {
                 true => {
                     let (name, from, onto, favs) = (label_text.clone(), path_drag.clone(), path_drag.clone(), self.app.favorites.clone());
                     row.on_drag(DragFavorite(from), move |_, at, _, cx| {
@@ -1461,20 +1494,33 @@ impl Explorer {
                     .on_drop(cx.listener(move |this, d: &DragFavorite, _, cx| {
                         this.act(Action::MoveFavorite(d.0.clone(), onto.clone()), cx);
                     }))
-                    // Se anota antes de que la librería abra el menú (su manejador va después de este).
+                    .into_any_element()
+                }
+                false => row.into_any_element(),
+            };
+            let drive = !is_virtual(&open_path) && open_path.parent().is_none();
+            list = list.child(match drive || pinned {
+                // Se anota antes de que la librería abra el menú (su manejador va después de este).
+                true => div()
+                    .id(("menu-lugar", i))
+                    .flex_none()
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, _, _, cx| {
+                            if drive {
+                                this.app.refresh_drive_shell(&open_path);
+                            }
                             this.sidebar_menu = Some(open_path.clone());
                             cx.notify();
                         }),
                     )
-                    .context_menu(move |menu, _, _| {
-                        menu.min_w(px(210.0)).item(menu_item(&view, Lucide::PinOff, "Quitar de favoritos", "", Action::Unpin(menu_path.clone())))
+                    .child(row)
+                    .context_menu(move |menu, window, cx| match drive {
+                        true => drive_menu(menu, &view, &menu_path, window, cx),
+                        false => menu.min_w(px(210.0)).item(menu_item(&view, Lucide::PinOff, "Quitar de favoritos", "", Action::Unpin(menu_path.clone()))),
                     })
-                    .into_any_element()
-                }
-                false => row.into_any_element(),
+                    .into_any_element(),
+                false => row,
             });
         }
         list
@@ -1769,7 +1815,8 @@ impl Explorer {
                 "No disponible".to_owned()
             };
             let root = v.root.clone();
-            let (removable, eject, view) = (v.removable, v.root.clone(), cx.entity().downgrade());
+            let (view, menu_root, down_root) = (cx.entity().downgrade(), v.root.clone(), v.root.clone());
+            let menu_open = self.card_menu.as_ref() == Some(&v.root);
             let card =                 div()
                     .id(("unidad", i))
                     .role(Role::Button)
@@ -1780,7 +1827,7 @@ impl Explorer {
                     .w(px(280.0))
                     .p(px(14.0))
                     .rounded(px(10.0))
-                    .bg(rgb(p.field))
+                    .bg(rgb(if menu_open { p.selected } else { p.field }))
                     .hover(|s| s.bg(rgb(p.selected)))
                     .child(
                         div()
@@ -1796,14 +1843,20 @@ impl Explorer {
                     ))
                     .child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(text))
                     .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Go(root.clone()), cx)));
-            cards = cards.child(match removable {
-                true => card
-                    .context_menu(move |menu, _, _| {
-                        menu.min_w(px(190.0)).item(menu_item(&view, Lucide::Eject, "Expulsar", "", Action::Eject(eject.clone())))
-                    })
-                    .into_any_element(),
-                false => card.into_any_element(),
-            });
+            cards = cards.child(
+                div()
+                    .id(("menu-unidad", i))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, _, cx| {
+                            this.app.refresh_drive_shell(&down_root);
+                            this.card_menu = Some(down_root.clone());
+                            cx.notify();
+                        }),
+                    )
+                    .child(card)
+                    .context_menu(move |menu, window, cx| drive_menu(menu, &view, &menu_root, window, cx)),
+            );
         }
         div().flex().flex_col().flex_1().min_h_0().px(px(12.0)).pt(px(8.0)).child(cards)
     }
@@ -2957,7 +3010,7 @@ impl Render for Explorer {
             // Sin marco de Windows la ventana se confunde con el fondo.
             .when(!window.is_maximized(), |d| d.border_1().border_color(rgb(p.line)))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-                if this.sidebar_menu.take().is_some() {
+                if this.sidebar_menu.take().is_some() | this.card_menu.take().is_some() {
                     cx.notify();
                 }
             }))

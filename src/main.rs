@@ -324,7 +324,7 @@ enum Action {
     SearchEverywhere,
     /// Cambia entre buscar solo aquí o en todo el equipo.
     ToggleSearchScope,
-    Eject(PathBuf),
+    OpenInWindow(PathBuf),
     ExtractHere,
     Pin(PathBuf),
     Unpin(PathBuf),
@@ -513,8 +513,6 @@ struct Volume {
     name: String,
     total: u64,
     free: u64,
-    /// Unidad extraíble (USB, tarjeta): se puede expulsar.
-    removable: bool,
 }
 
 /// Discos con su espacio. Puede tardar en unidades de red desconectadas: llamar desde otro hilo.
@@ -547,7 +545,7 @@ fn volumes() -> Vec<Volume> {
         let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
         // Sin medio (lector vacío) falla y se queda en 0.
         unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
-        list.push(Volume { root, name: format!("{label} ({letter}:)"), total, free: avail, removable: kind == 2 });
+        list.push(Volume { root, name: format!("{label} ({letter}:)"), total, free: avail });
     }
     list
 }
@@ -952,6 +950,13 @@ impl App {
         self.shell_items = self.shell.as_ref().map(shellmenu::ShellMenu::entries).unwrap_or_default();
     }
 
+    /// Las órdenes de Windows para una unidad (BitLocker, Formatear, Expulsar, Propiedades...).
+    fn refresh_drive_shell(&mut self, root: &Path) {
+        self.shell_for = vec![root.to_owned()];
+        self.shell = shellmenu::ShellMenu::new(&self.shell_for);
+        self.shell_items = self.shell.as_ref().map(shellmenu::ShellMenu::entries).unwrap_or_default();
+    }
+
     /// Carpetas que otras aperturas mandaron a esta ventana: cada una, en una pestaña nueva.
     fn receive_opened(&mut self) {
         for text in system::take_inbox() {
@@ -1342,14 +1347,11 @@ impl App {
                 self.spin = Some(Instant::now());
                 self.load();
             }
-            Action::Eject(root) => {
-                // La shell hace lo mismo que "Expulsar" en el Explorador: cierra el volumen con seguridad.
-                let script = format!("(New-Object -comObject Shell.Application).Namespace(17).ParseName('{}').InvokeVerb('Eject')", root.display());
-                let wake = self.wake.clone();
-                std::thread::spawn(move || {
-                    let _ = std::process::Command::new("powershell.exe").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]).creation_flags(0x0800_0000).status();
-                    wake.ping();
-                });
+            Action::OpenInWindow(path) => {
+                let spawned = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--nueva-ventana").arg(path).spawn());
+                if let Err(e) = spawned {
+                    self.dialog = Some(Dialog::Message(format!("No se pudo abrir: {e}")));
+                }
             }
             Action::ShellInvoke(id) => self.shell_invoke = Some(id),
             Action::RunCommand(id) => self.run_command(&id),

@@ -160,7 +160,7 @@ items = ["open", "-", "cmd:terminal", "-", "copy", "delete", "windows"]
   Solo escribe bajo `HKCU\Software\Classes` (el usuario actual, sin permisos de administrador).
   No cambia `Win+E` ni el icono de la barra de tareas, que lanzan `explorer.exe`.
 - **Órdenes de Windows en el menú de archivos** (7-Zip, Git, Compartir, "Enviar a", Defender...): se leen de la shell y se pintan en el propio menú, con sus submenús, tras las órdenes propias. Se omiten las que el programa ya tiene (Abrir, Cortar, Copiar, Eliminar, Propiedades...). No llevan icono.
-- **Arrastrar hacia otros programas**, y **Expulsar** unidades extraíbles en "Este equipo".
+- **Arrastrar hacia otros programas**, y **Expulsar** unidades extraíbles (clic derecho en la unidad, con el resto de órdenes de Windows).
 
 ## Pruebas
 
@@ -217,6 +217,9 @@ paleta, en claro y oscuro, junto con su regla de contraste.
 - Texto: 4,5:1 sobre todas las superficies donde se usa.
 - Gráficos (barras de progreso y de disco): 3:1 contra su pista.
 - Estados: el ratón encima debe distinguirse de su base (≥1,25:1) y la selección más (≥1,6:1).
+
+Todo elemento con menú contextual propio sigue resaltado mientras el menú está abierto, aunque el
+ratón ya esté sobre el menú (filas del panel lateral, tarjetas de "Este equipo").
 
 Los menús y campos de `gpui-component` toman sus colores de `theme::apply`, que usa
 `Theme::update`; con `global_mut` los menús conservaban los colores por defecto.

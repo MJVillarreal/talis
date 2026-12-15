@@ -255,11 +255,17 @@ pub struct ShellMenu {
     directory: Vec<u8>,
     /// Número de la primera orden de este menú (las de `Entry::Command` van desde ahí).
     first: u32,
+    /// Menú de una unidad (`D:\`): se filtra distinto.
+    drive: bool,
 }
+
+/// En una unidad, "Copiar" y "Propiedades" los da Windows; el programa solo tiene las de abrir y fijar.
+const OWN_DRIVE_VERBS: [&str; 7] = ["open", "opennew", "opennewwindow", "opennewtab", "explore", "pintohome", "rename"];
 
 impl ShellMenu {
     pub fn new(paths: &[PathBuf]) -> Option<Self> {
-        let parent = paths.first()?.parent()?.to_owned();
+        // La raíz de una unidad no tiene carpeta padre: la shell la busca en "Este equipo".
+        let parent = paths.first()?.parent();
         let mut me = ShellMenu {
             menu: 0,
             context: std::ptr::null_mut(),
@@ -269,10 +275,11 @@ impl ShellMenu {
             pidls: Vec::new(),
             directory: Vec::new(),
             first: 1,
+            drive: parent.is_none(),
         };
         unsafe {
             let mut children: Vec<*const c_void> = Vec::new();
-            for path in paths.iter().filter(|p| p.parent() == Some(parent.as_path())) {
+            for path in paths.iter().filter(|p| p.parent() == parent) {
                 let pidl = ILCreateFromPathW(path.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>().as_ptr());
                 if pidl.is_null() {
                     continue;
@@ -299,7 +306,7 @@ impl ShellMenu {
                 return None;
             }
         }
-        me.finish(&parent)
+        me.finish(parent.unwrap_or(&paths[0]))
     }
 
     /// El menú "Nuevo" de Windows para esta carpeta (el del hueco de la lista). Sale como un
@@ -314,6 +321,7 @@ impl ShellMenu {
             pidls: Vec::new(),
             directory: Vec::new(),
             first: NEW_FIRST,
+            drive: false,
         };
         unsafe {
             let pidl = ILCreateFromPathW(dir.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>().as_ptr());
@@ -358,7 +366,7 @@ impl ShellMenu {
             let fill: unsafe extern "system" fn(*mut c_void, isize, u32, u32, u32, u32) -> i32 = std::mem::transmute(method(self.context, 3));
             const CMF_EXTENDEDVERBS: u32 = 0x100;
             let last = if self.first == 1 { NEW_FIRST - 1 } else { 0x7fff };
-            if fill(self.context, self.menu, 0, self.first, last, CMF_EXTENDEDVERBS) < 0 {
+            if fill(self.context, self.menu, 0, self.first, last, if self.drive { 0 } else { CMF_EXTENDEDVERBS }) < 0 {
                 return None;
             }
             self.directory = parent.as_os_str().to_string_lossy().into_owned().into_bytes();
@@ -447,7 +455,10 @@ impl ShellMenu {
                     let items = unsafe { self.read(info.submenu, depth + 1) };
                     out.push(Entry::Submenu { label, items, enabled });
                 }
-            } else if unsafe { self.verb(info.id) }.is_some_and(|v| OWN_VERBS.contains(&v.as_str())) {
+            } else if unsafe { self.verb(info.id) }.is_some_and(|v| {
+                let own: &[&str] = if self.drive { &OWN_DRIVE_VERBS } else { &OWN_VERBS };
+                own.contains(&v.as_str())
+            }) {
                 // ya la ofrece el programa
             } else {
                 out.push(Entry::Command { id: info.id, label, enabled, icon: unsafe { icon_of(info.bitmap) } });
@@ -525,6 +536,19 @@ mod tests {
             Entry::Separator,
         ]);
         assert_eq!(tidy_up, vec![cmd(1), Entry::Separator, cmd(2)]);
+    }
+
+    #[test]
+    fn windows_ofrece_el_menu_de_una_unidad() {
+        #[link(name = "ole32")]
+        unsafe extern "system" {
+            fn OleInitialize(reserved: *mut c_void) -> i32;
+        }
+        unsafe { OleInitialize(std::ptr::null_mut()) };
+        let entries = ShellMenu::new(&[PathBuf::from("C:\\")]).expect("el menú de C:").entries();
+        println!("{entries:#?}");
+        let labels = format!("{entries:?}");
+        assert!(labels.contains("\"Propiedades\"") || labels.contains("\"Properties\""), "{labels}");
     }
 
     #[test]
