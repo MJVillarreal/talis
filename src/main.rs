@@ -497,6 +497,8 @@ struct App {
     dialog_opened: Option<Instant>,
     /// Lo que se está yendo de la lista antes de ir a la papelera.
     leaving: Option<(Vec<PathBuf>, Instant)>,
+    /// Lo que sale se está restaurando (se va hacia la izquierda) en vez de eliminando.
+    restoring: bool,
     /// Texturas que ya no se usan.
     garbage: Vec<Arc<RenderImage>>,
     copy_text: Option<String>,
@@ -688,6 +690,7 @@ impl App {
             fading: None,
             dialog_opened: None,
             leaving: None,
+            restoring: false,
             undo: Vec::new(),
             grid: config.general.default_view == config::View::Grid,
             grid_cols: 1,
@@ -1685,12 +1688,10 @@ impl App {
                 }
             }
             Action::Restore => {
-                let items = self.trash_items(&self.targets());
-                if !items.is_empty() && self.job.is_none() {
-                    self.spawn_job(move |progress| {
-                        progress.say("Restaurando");
-                        Done { errors: recycle::restore(items), ..Done::default() }
-                    });
+                let targets = self.targets();
+                if !targets.is_empty() && self.job.is_none() {
+                    self.finish_delete(); // por si quedaba otro a medio salir
+                    (self.leaving, self.restoring) = (Some((targets, Instant::now())), true);
                 }
             }
             Action::EmptyTrash => {
@@ -1749,6 +1750,16 @@ impl App {
         let Some((paths, _)) = self.leaving.take() else {
             return;
         };
+        if std::mem::take(&mut self.restoring) {
+            let items = self.trash_items(&paths);
+            self.entries.retain(|e| !paths.contains(&e.path));
+            self.selected.retain(|p| !paths.contains(p));
+            self.spawn_job(move |progress| {
+                progress.say("Restaurando");
+                Done { errors: recycle::restore(items), ..Done::default() }
+            });
+            return;
+        }
         let result = trash::delete_all(&paths);
         // Fuera ya, sin esperar al listado, para que no reaparezcan un instante.
         if result.is_ok() {

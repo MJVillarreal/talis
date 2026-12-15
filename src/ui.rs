@@ -1827,7 +1827,9 @@ impl Explorer {
             .filter(|&row| paths.contains(&self.app.entries[self.rows[row]].path))
             .collect();
         // Sale acelerando y el hueco se cierra suave por ambos extremos.
-        (out * out * 2000.0, close * close * (3.0 - 2.0 * close), rows)
+        // Eliminar se va hacia la derecha; restaurar, al revés.
+        let side = if self.app.restoring { -2000.0 } else { 2000.0 };
+        (out * out * side, close * close * (3.0 - 2.0 * close), rows)
     }
 
     /// Ctrl + rueda: agranda o encoge los iconos, y pasa entre lista e iconos.
