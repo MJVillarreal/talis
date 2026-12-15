@@ -50,8 +50,9 @@ La versión anterior, sobre egui, es el primer commit del historial.
 
 ### Búsqueda en todo el equipo
 - El selector **Aquí / Equipo** de la caja de búsqueda (o `Ctrl+Mayús+F`) busca en todos los discos fijos
-  mientras escribes, con un índice de nombres en memoria que se construye en segundo plano (unos 40 s la
-  primera vez, unos 75 MB por millón y medio de archivos) y se refresca cada 15 minutos; lo creado o renombrado entre medias sale al momento.
+  mientras escribes, con un índice de nombres en memoria. Se arma recién en la primera búsqueda en todo el
+  equipo (unos 10 s, unos 75 MB por millón y medio de archivos), así que abrir el explorador no cuesta nada.
+  Se refresca cada 15 minutos; lo creado o renombrado entre medias sale al momento.
 - Varias palabras: todas deben aparecer en el nombre, sin distinguir mayúsculas. Una palabra con `\` se
   busca en la ruta (`program files\micro`).
 - Se puede desactivar en Configuración. No necesita permisos de administrador.

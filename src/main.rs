@@ -91,6 +91,18 @@ fn read_entries(dir: &Path) -> std::io::Result<Vec<Entry>> {
     Ok(fs::read_dir(dir)?.filter_map(Result::ok).map(Entry::from).collect())
 }
 
+/// `needle` (ya en minúsculas) está en `name`, sin distinguir mayúsculas. Se llama por cada elemento en
+/// cada fotograma: lo normal (ASCII, o nada escrito) no reserva memoria.
+fn name_matches(name: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if name.is_ascii() && needle.is_ascii() {
+        return name.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle.as_bytes()));
+    }
+    name.to_lowercase().contains(needle)
+}
+
 fn format_size(bytes: u64) -> String {
     let units = ["B", "KB", "MB", "GB", "TB"];
     let (mut n, mut i) = (bytes as f64, 0);
@@ -473,6 +485,8 @@ struct App {
     deep: Option<extras::Search>,
     /// Índice de nombres de todo el equipo (si está activado en la configuración).
     index: Option<index::Index>,
+    /// Se buscó mientras el índice se construía: hay que repetir la búsqueda cuando esté.
+    index_pending: bool,
     /// La caja de búsqueda busca en todo el equipo en vez de en esta carpeta.
     search_everywhere: bool,
     focus_search: bool,
@@ -651,7 +665,6 @@ impl App {
     fn new(wake: Wake) -> Self {
         let start = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let (config, config_error) = config::Config::load(&config::file());
-        let wake_for_index = wake.clone();
         let mut app = Self {
             tabs: vec![Tab { history: vec![start], pos: 0 }],
             current: 0,
@@ -700,7 +713,8 @@ impl App {
             active: 0,
             view_width: 800.0,
             deep: None,
-            index: config.general.search_index.then(|| index::Index::start(wake_for_index)),
+            index: None,
+            index_pending: false,
             search_everywhere: false,
             focus_search: false,
             search_since: None,
@@ -760,23 +774,22 @@ impl App {
         self.sync_index();
     }
 
-    /// Enciende o apaga el índice de búsqueda según la configuración.
+    /// Suelta el índice de búsqueda si se ha apagado en la configuración. Encenderlo no lo construye:
+    /// eso pasa en la primera búsqueda en todo el equipo.
     fn sync_index(&mut self) {
-        match (self.config.general.search_index, self.index.is_some()) {
-            (true, false) => self.index = Some(index::Index::start(self.wake.clone())),
-            (false, true) => {
-                self.index = None;
-                if self.search_everywhere && self.deep.is_some() {
-                    self.load();
-                }
-            }
-            _ => {}
+        if !self.config.general.search_index && self.index.take().is_some() && self.search_everywhere && self.deep.is_some() {
+            self.load();
         }
     }
 
     /// Busca `self.search` en el índice de todo el equipo y muestra los resultados en la lista. Sin texto
     /// (o sin índice) se vuelve a la carpeta.
     fn global_search(&mut self) {
+        if self.config.general.search_index {
+            let wake = self.wake.clone();
+            self.index.get_or_insert_with(|| index::Index::start(wake));
+        }
+        self.index_pending = self.index.as_ref().is_some_and(|i| !i.status().0);
         let Some(index) = self.index.as_ref().filter(|_| !self.search.trim().is_empty()) else {
             if self.deep.is_some() {
                 self.load();
@@ -1112,13 +1125,16 @@ impl App {
         (0..self.entries.len())
             .filter(|&i| {
                 let e = &self.entries[i];
-                (self.show_hidden || !e.hidden) && e.name.to_lowercase().contains(&needle)
+                (self.show_hidden || !e.hidden) && name_matches(&e.name, &needle)
             })
             .collect()
     }
 
     /// Lo seleccionado y visible: nunca se actúa sobre algo oculto por el filtro.
     fn targets(&self) -> Vec<PathBuf> {
+        if self.selected.is_empty() {
+            return Vec::new();
+        }
         self.visible()
             .into_iter()
             .map(|i| &self.entries[i].path)
@@ -1833,6 +1849,12 @@ impl App {
     fn poll(&mut self) {
         self.reload_config_if_changed();
         self.receive_opened();
+        if self.index_pending && self.index.as_ref().is_some_and(|i| i.status().0) {
+            self.index_pending = false;
+            if self.search_everywhere && !self.search.trim().is_empty() {
+                self.global_search();
+            }
+        }
         if let Some(done) = self.job.as_ref().and_then(|(rx, _)| rx.try_recv().ok()) {
             self.job = None;
             if !done.moved.is_empty() {
@@ -2037,6 +2059,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn el_filtro_no_distingue_mayusculas() {
+        assert!(name_matches("Informe Anual.docx", "anual") && name_matches("LEEME", "leeme"));
+        assert!(name_matches("Año Nuevo", "año") && name_matches("ÑANDÚ", "ñandú"));
+        assert!(name_matches("x", "") && !name_matches("ab", "abc") && !name_matches("informe", "anual"));
+    }
 
     #[test]
     fn las_fechas_se_dicen_como_se_hablan() {

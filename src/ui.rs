@@ -1,6 +1,7 @@
 //! La interfaz, dibujada con GPUI. La lógica está en `main.rs`.
 
-use std::{borrow::Cow, sync::atomic::Ordering::Relaxed};
+use std::{
+    rc::Rc,borrow::Cow, sync::atomic::Ordering::Relaxed};
 
 use futures::{StreamExt as _, channel::mpsc::unbounded};
 use gpui::{
@@ -29,7 +30,7 @@ const SIDEBAR: f32 = 216.0;
 
 /// Lo que se arrastra dentro del explorador.
 #[derive(Clone)]
-struct DragFiles(Vec<PathBuf>);
+struct DragFiles(Rc<[PathBuf]>);
 
 /// Recuadro de selección: se arrastra desde el hueco de la lista.
 #[derive(Clone)]
@@ -141,6 +142,8 @@ struct Explorer {
     closing: Option<Instant>,
     /// Índices de las entradas visibles en este fotograma.
     rows: Vec<usize>,
+    /// Lo seleccionado y visible en este fotograma, compartido: cada fila seleccionada lo lleva al arrastrarse.
+    targets: Rc<[PathBuf]>,
     /// Elemento sobre el que se abrió el menú contextual; ninguno es el fondo.
     context: Option<PathBuf>,
     /// Anchos de Nombre, Fecha y Tipo.
@@ -652,7 +655,7 @@ impl Explorer {
             card_menu: None,
             split_ratio: 0.5,
             closing: None,
-            rows: Vec::new(),
+            rows: Vec::new(), targets: Rc::default(),
             context: None,
             columns: [380.0, 150.0, 130.0],
             seeking: None,
@@ -676,11 +679,17 @@ impl Explorer {
         self.follow_appearance(window, cx);
     }
 
+    /// Las filas y la selección del panel actual, para este fotograma.
+    fn refresh_rows(&mut self) {
+        self.rows = self.app.visible();
+        self.targets = self.app.targets().into();
+    }
+
     /// Pasa a ser "el actual" el otro panel de la vista dividida (y se recalculan sus filas).
     fn swap_panes(&mut self) {
         self.app.swap_pane();
         std::mem::swap(&mut self.scroll, &mut self.scroll_other);
-        self.rows = self.app.visible();
+        self.refresh_rows();
     }
 
     /// El usuario pulsó en el panel `slot`: pasa a ser el activo. La caja de búsqueda y la barra de
@@ -967,7 +976,7 @@ impl Explorer {
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(wash))
             .on_drop(cx.listener(move |this, files: &DragFiles, window, cx| {
                 let copy = window.modifiers().control;
-                this.drop_files(files.0.clone(), inner.clone(), copy, cx);
+                this.drop_files(files.0.to_vec(), inner.clone(), copy, cx);
             }))
             .on_drop(cx.listener(move |this, files: &ExternalPaths, _, cx| {
                 this.drop_files(files.0.to_vec(), outer.clone(), true, cx);
@@ -978,14 +987,14 @@ impl Explorer {
     }
 
     /// Permite arrastrar el elemento de `row` (y lo seleccionado con él) agarrándolo por `el`.
-    fn draggable(&self, el: Stateful<Div>, row: usize, targets: &[PathBuf], cx: &mut Context<Self>) -> Stateful<Div> {
+    fn draggable(&self, el: Stateful<Div>, row: usize, targets: &Rc<[PathBuf]>, cx: &mut Context<Self>) -> Stateful<Div> {
         // De la papelera no se arrastra nada hacia fuera.
         if is_trash(&self.app.dir()) {
             return el;
         }
         let path = self.app.entries[self.rows[row]].path.clone();
-        let files = if self.app.selected.contains(&path) { targets.to_vec() } else { vec![path.clone()] };
-        let what = match files.as_slice() {
+        let files: Rc<[PathBuf]> = if self.app.selected.contains(&path) { targets.clone() } else { Rc::from([path.clone()]) };
+        let what = match &files[..] {
             [one] => title(one),
             many => format!("{} elementos", many.len()),
         };
@@ -994,7 +1003,7 @@ impl Explorer {
         el.on_drag(DragFiles(files), move |_, at, _, cx| {
             // Arrastrar algo sin seleccionar lo selecciona.
             let _ = view.update(cx, |this, cx| {
-                this.dragging = Some(carried.clone());
+                this.dragging = Some(carried.to_vec());
                 // Sin repintar no se llegaría a ver cuándo el cursor sale de la ventana.
                 cx.notify();
                 if !this.app.selected.contains(&path) {
@@ -1051,7 +1060,7 @@ impl Explorer {
     }
 
     /// Clics, menú y arrastre de una fila o una celda.
-    fn item(&self, cell: Stateful<Div>, row: usize, targets: &[PathBuf], cx: &mut Context<Self>) -> Stateful<Div> {
+    fn item(&self, cell: Stateful<Div>, row: usize, targets: &Rc<[PathBuf]>, cx: &mut Context<Self>) -> Stateful<Div> {
         let e = &self.app.entries[self.rows[row]];
         let (path, is_dir) = (e.path.clone(), e.is_dir);
         let binned = is_trash(&self.app.dir());
@@ -1372,8 +1381,10 @@ impl Explorer {
         };
         let everywhere = self.app.search_everywhere;
         let scope_tip = match (&self.app.index, everywhere) {
-            (None, _) => "Buscar solo en esta carpeta (el índice del equipo está desactivado en Configuración)".to_owned(),
-            (Some(_), false) => "Buscar solo en esta carpeta. Pulsa para buscar en todo el equipo".to_owned(),
+            (None, _) if !self.app.config.general.search_index => {
+                "Buscar solo en esta carpeta (el índice del equipo está desactivado en Configuración)".to_owned()
+            }
+            (None, _) | (Some(_), false) => "Buscar solo en esta carpeta. Pulsa para buscar en todo el equipo".to_owned(),
             (Some(index), true) => match index.status() {
                 (true, n) => format!("Buscando en todo el equipo ({} elementos indexados). Pulsa para buscar solo aquí", thousands(n)),
                 (false, n) => format!("Indexando el equipo… {} elementos", thousands(n)),
@@ -1496,7 +1507,7 @@ impl Explorer {
         let any = selected > 0;
         let idle = self.app.job.is_none();
         let config = self.app.config.clone();
-        let first_selected = self.app.targets().into_iter().next();
+        let first_selected = self.targets.first().cloned();
         let subject = first_selected.as_ref().map(|p| self.app.subject_for(p));
         for id in &config.toolbar.buttons {
             if let Some(command_id) = id.strip_prefix("cmd:") {
@@ -1789,7 +1800,7 @@ impl Explorer {
 
     fn detail_rows(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = theme::palette(self.dark);
-        let targets = self.app.targets();
+        let targets = self.targets.clone();
         let (dx, closed, leaving) = self.exit_motion();
         let deep = self.app.deep.is_some();
         let cols = self.columns_for();
@@ -1880,7 +1891,7 @@ impl Explorer {
 
     fn grid_rows(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = theme::palette(self.dark);
-        let targets = self.app.targets();
+        let targets = self.targets.clone();
         let (dx, _, leaving) = self.exit_motion();
         let icon = self.app.icon_size;
         let cols = self.app.grid_cols;
@@ -2169,7 +2180,7 @@ impl Explorer {
                 let outside = here.clone();
                 area.on_drop(cx.listener(move |this, files: &DragFiles, window, cx| {
                     let copy = window.modifiers().control;
-                    this.drop_files(files.0.clone(), here.clone(), copy, cx);
+                    this.drop_files(files.0.to_vec(), here.clone(), copy, cx);
                 }))
                 // Archivos de otros programas: el área ocupa el hueco y tapa al manejador de la ventana.
                 .on_drop(cx.listener(move |this, files: &ExternalPaths, _, cx| {
@@ -2202,7 +2213,9 @@ impl Explorer {
             .when(!self.app.grid, |d| d.child(self.header(p, cx)))
             .when(self.rows.is_empty() && self.app.deep.is_some(), |d| {
                 let running = self.app.deep.as_ref().is_some_and(|s| !s.finished());
-                let message = if running { "Buscando…".to_owned() } else { format!("Sin resultados para «{}»", self.app.search.trim()) };
+                let message = if self.app.search_everywhere && self.app.index_pending {
+                    "Indexando el equipo…".to_owned()
+                } else if running { "Buscando…".to_owned() } else { format!("Sin resultados para «{}»", self.app.search.trim()) };
                 d.child(div().px(px(8.0)).py(px(14.0)).text_size(px(13.0)).text_color(rgb(p.dim)).child(message))
             })
             .child(area)
@@ -2528,7 +2541,7 @@ impl Explorer {
             return None;
         }
         // Al moverse con las flechas, la vista sigue a la selección.
-        if let [one] = &self.app.targets()[..]
+        if let [one] = &self.targets.clone()[..]
             && closing.is_none()
             && self.app.quick.as_ref().is_some_and(|q| &q.path != one)
         {
@@ -3137,8 +3150,8 @@ impl Render for Explorer {
             .detach();
         }
 
-        self.rows = self.app.visible();
-        let selected = self.app.targets().len();
+        self.refresh_rows();
+        let selected = self.targets.len();
         let p = theme::palette(self.dark);
         let width = f32::from(window.viewport_size().width);
         let title_bar = self.title_bar(width, window, &p, cx);
