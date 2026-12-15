@@ -57,6 +57,8 @@ La versión anterior, sobre egui, es el primer commit del historial.
 ### Lanzador (`Win+Alt+Espacio`)
 - Una barra flotante para buscar y abrir programas, también los de la Microsoft Store. Flechas para
   elegir, `Intro` para abrir, `Esc` o clic fuera para cerrar.
+- Con `→` pasa a **Archivos** (todo el equipo) y con `←` vuelve. El índice de archivos se arma la primera vez
+  que se pide y se suelta tras 10 minutos sin usarlo.
 - Lo instala `--instalar`: queda en segundo plano y arranca con la sesión (`--lanzador`).
 
 ### Vista dividida (`Ctrl+Mayús+S`)

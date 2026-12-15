@@ -1,17 +1,20 @@
 //! El lanzador: un proceso en segundo plano (`--lanzador`) que con Win+Alt+Espacio abre una barra
-//! flotante para buscar programas y abrirlos.
+//! flotante para buscar programas y abrirlos. Con la flecha derecha pasa a buscar archivos.
 
 use std::{cell::RefCell, os::windows::process::CommandExt as _, path::PathBuf, process::Command, rc::Rc, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 use futures::{StreamExt as _, channel::mpsc::{UnboundedSender, unbounded}};
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Entity, KeyDownEvent, MouseButton, QuitMode, Subscription, Window,
+    AnyWindowHandle, App, Bounds, Context, Entity, MouseButton, QuitMode, Subscription, Window,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img, point, prelude::*, px, rgb, size,
 };
-use gpui_component::{Root, Sizable as _, Theme, input::{Escape, Input, InputEvent, InputState}};
+use gpui_component::{
+    Root, Sizable as _, Theme,
+    input::{Escape, Input, InputEvent, InputState, MoveDown, MoveLeft, MoveRight, MoveUp},
+};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::{config, extras::{self, Wake}, system, theme::{self, Lucide, lucide}};
+use crate::{config, extras::{self, Wake}, index::Index, system, theme::{self, Icon, Lucide, lucide}};
 
 const WIDTH: f32 = 620.0;
 const BAR: f32 = 58.0;
@@ -21,8 +24,37 @@ const SHOWN: usize = 8;
 const GAP: f32 = 10.0;
 /// Margen transparente alrededor, para la sombra.
 const MARGIN: f32 = 24.0;
+/// El selector de arriba y cada una de sus dos pestañas.
+const TABS: f32 = 36.0;
+const TAB: f32 = 134.0;
 /// Alto de la ventana: fijo y transparente, así los resultados crecen sin que dé saltos.
-const HEIGHT: f32 = MARGIN * 2.0 + BAR + GAP + SHOWN as f32 * ROW + 12.0;
+const HEIGHT: f32 = MARGIN * 2.0 + TABS + GAP + BAR + GAP + SHOWN as f32 * ROW + 12.0;
+/// Sin buscar archivos durante este rato, se suelta el índice (y su memoria).
+const FORGET: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Programs,
+    Files,
+}
+
+/// El índice de archivos solo existe desde que alguien pide buscar archivos.
+#[derive(Default)]
+struct Files {
+    index: Option<Index>,
+    used: Option<Instant>,
+}
+
+/// Una fila de resultados.
+#[derive(Clone)]
+struct Hit {
+    name: String,
+    /// La carpeta donde está, en los archivos.
+    detail: Option<String>,
+    path: PathBuf,
+    /// Dibujo si no hay miniatura (los programas siempre tienen la suya).
+    icon: Option<Icon>,
+}
 
 /// Un programa tal como lo lista el menú Inicio (también los de la Microsoft Store).
 #[derive(Clone)]
@@ -110,7 +142,13 @@ struct Launcher {
     programs: Programs,
     thumbs: Rc<RefCell<extras::Thumbs>>,
     input: Entity<InputState>,
-    results: Vec<Program>,
+    mode: Mode,
+    /// Cuándo se cambió de pestaña: el resaltado se desliza.
+    switched: Instant,
+    files: Rc<RefCell<Files>>,
+    search: Option<extras::Search>,
+    wake: Wake,
+    results: Vec<Hit>,
     selected: usize,
     dark: bool,
     /// Duración de las animaciones (0 si están desactivadas).
@@ -119,11 +157,14 @@ struct Launcher {
     closing: Option<Instant>,
     /// Alto del cuadro de resultados desde el que se anima, y cuándo cambió.
     grow: (f32, Instant),
+    /// Hay algo escrito esperando a que el índice esté listo.
+    query_waiting: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Launcher {
-    fn new(programs: Programs, thumbs: Rc<RefCell<extras::Thumbs>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(shared: Shared, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let Shared { programs, thumbs, files, wake } = shared;
         let general = config::Config::load(&config::file()).0.general;
         let animate = match general.animations {
             config::Animations::On => true,
@@ -144,10 +185,7 @@ impl Launcher {
             cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let query = input.read(cx).value().to_string();
-                    let from = this.card_height();
-                    this.results = matching(&this.programs.lock().unwrap(), &query);
-                    this.selected = 0;
-                    this.grow = (from, Instant::now());
+                    this.find(&query);
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => this.launch(this.selected, window, cx),
@@ -162,7 +200,7 @@ impl Launcher {
         ];
         let now = Instant::now();
         let animation = if animate { 0.18 } else { 0.0 };
-        Launcher { programs, thumbs, input, results: Vec::new(), selected: 0, dark, animation, opened: now, closing: None, grow: (0.0, now), _subscriptions: subscriptions }
+        Launcher { programs, thumbs, input, mode: Mode::Programs, switched: now - Duration::from_secs(1), files, search: None, wake, results: Vec::new(), selected: 0, dark, animation, opened: now, closing: None, grow: (0.0, now), query_waiting: false, _subscriptions: subscriptions }
     }
 
     /// De 0 a 1 desde `since`, frenando al final.
@@ -173,9 +211,172 @@ impl Launcher {
 
     /// Alto del cuadro de resultados en este instante.
     fn card_height(&self) -> f32 {
-        let target = if self.results.is_empty() { 0.0 } else { self.results.len() as f32 * ROW + 12.0 };
+        let rows = self.results.len() + usize::from(self.indexing());
+        let target = if rows == 0 { 0.0 } else { rows as f32 * ROW + 12.0 };
         let (from, since) = self.grow;
         from + (target - from) * self.progress(since)
+    }
+
+    /// Se ha escrito algo en Archivos y el índice aún se está construyendo.
+    fn indexing(&self) -> bool {
+        self.mode == Mode::Files && self.results.is_empty() && self.search.is_none() && self.files.borrow().index.as_ref().is_some_and(|i| !i.status().0) && self.query_waiting
+    }
+
+    /// Los resultados de `query` en la pestaña actual.
+    fn find(&mut self, query: &str) {
+        let from = self.card_height();
+        self.search = None;
+        self.selected = 0;
+        self.results.clear();
+        self.query_waiting = false;
+        match self.mode {
+            Mode::Programs => {
+                self.results = matching(&self.programs.lock().unwrap(), query)
+                    .into_iter()
+                    .map(|p| Hit { path: p.shell_path(), name: p.name, detail: None, icon: None })
+                    .collect();
+            }
+            Mode::Files if !query.trim().is_empty() => {
+                let mut files = self.files.borrow_mut();
+                files.used = Some(Instant::now());
+                match files.index.as_ref().filter(|i| i.status().0) {
+                    Some(index) => self.search = Some(index.search(query, false, self.wake.clone())),
+                    None => self.query_waiting = true,
+                }
+            }
+            Mode::Files => {}
+        }
+        self.grow = (from, Instant::now());
+    }
+
+    /// Recoge lo que la búsqueda de archivos ha ido encontrando.
+    fn receive(&mut self, cx: &mut Context<Self>) {
+        // El índice acabó de construirse con algo ya escrito: se busca ahora.
+        if self.query_waiting && self.files.borrow().index.as_ref().is_some_and(|i| i.status().0) {
+            let query = self.input.read(cx).value().to_string();
+            self.find(&query);
+        }
+        let Some(search) = &self.search else {
+            return;
+        };
+        let room = SHOWN - self.results.len();
+        let found: Vec<Hit> = search
+            .found
+            .try_iter()
+            .take(room)
+            .map(|e| Hit {
+                detail: e.path.parent().map(|p| p.display().to_string()),
+                icon: Some(e.icon()),
+                name: e.name,
+                path: e.path,
+            })
+            .collect();
+        if !found.is_empty() {
+            let from = self.card_height();
+            self.results.extend(found);
+            self.grow = (from, Instant::now());
+        }
+    }
+
+    fn switch(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        self.switched = Instant::now();
+        if mode == Mode::Files {
+            let mut files = self.files.borrow_mut();
+            files.used = Some(Instant::now());
+            if files.index.is_none() {
+                files.index = Some(Index::start(self.wake.clone()));
+            }
+        }
+        let placeholder = if mode == Mode::Files { "Buscar archivos" } else { "Buscar programas" };
+        self.input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+        let query = self.input.read(cx).value().to_string();
+        self.find(&query);
+        cx.notify();
+    }
+
+    /// Las flechas laterales cambian de pestaña solo con el cursor en esa punta; si no, mueven el cursor.
+    fn arrow(&mut self, to: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input.read(cx);
+        let edge = if to == Mode::Files { input.value().len() } else { 0 };
+        if self.mode != to && input.cursor() == edge {
+            cx.stop_propagation();
+            self.switch(to, window, cx);
+        }
+    }
+
+    /// Las dos pestañas, con un resaltado que se desliza, como el selector de vista del explorador.
+    fn tabs(&self, p: &theme::Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let moved = self.progress(self.switched);
+        let at = if self.mode == Mode::Files { moved } else { 1.0 - moved };
+        let tab = |id: &'static str, mode: Mode, label: &'static str| {
+            let on = self.mode == mode;
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .w(px(TAB))
+                .h_full()
+                .text_size(px(12.5))
+                .when(!on, |d| d.text_color(rgb(p.dim)))
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| this.switch(mode, window, cx)))
+        };
+        let group = div()
+            .relative()
+            .flex()
+            .flex_none()
+            .h(px(TABS))
+            .p(px(3.0))
+            .rounded(px(12.0))
+            .bg(rgb(p.chrome))
+            .border_1()
+            .border_color(rgb(p.line))
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().absolute().top(px(3.0)).bottom(px(3.0)).left(px(3.0 + TAB * at)).w(px(TAB)).rounded(px(9.0)).bg(rgb(p.selected)))
+            .child(div().relative().flex().h_full().child(tab("programas", Mode::Programs, "Programas")).child(tab("archivos", Mode::Files, "Archivos")));
+        // La tecla que lleva a la otra pestaña, en un cuadradito a ese lado. Las dos ocupan siempre su
+        // sitio para que el selector no se mueva; una sale de detrás de él mientras la otra se guarda.
+        let key = |id: &'static str, icon, to: Mode, shown: f32, from: f32| {
+            div()
+                .id(id)
+                .relative()
+                .left(px(from * (1.0 - shown)))
+                .opacity(shown)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(TABS))
+                .rounded(px(10.0))
+                .bg(rgb(p.chrome))
+                .border_1()
+                .border_color(rgb(p.line))
+                .shadow_lg()
+                .child(lucide(icon, 14.0).text_color(rgb(p.dim)))
+                .map(|k| match self.mode == to {
+                    true => k,
+                    false => k
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| this.switch(to, window, cx))),
+                })
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.0))
+            .child(key("tecla-izquierda", Lucide::ArrowLeft, Mode::Programs, at, 14.0))
+            .child(group)
+            .child(key("tecla-derecha", Lucide::ArrowRight, Mode::Files, 1.0 - at, -14.0))
     }
 
     /// Se desvanece y después se cierra la ventana.
@@ -194,15 +395,21 @@ impl Launcher {
     }
 
     fn launch(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(program) = self.results.get(index) {
-            let _ = Command::new("explorer.exe").arg(program.shell_path()).spawn();
-            self.close(window, cx);
+        let Some(hit) = self.results.get(index) else {
+            return;
+        };
+        if self.mode == Mode::Files {
+            let _ = opener::open(&hit.path);
+        } else {
+            let _ = Command::new("explorer.exe").arg(&hit.path).spawn();
         }
+        self.close(window, cx);
     }
 }
 
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.receive(cx);
         let p = theme::palette(self.dark);
         // Entra bajando y apareciendo; sale al revés.
         let shown = match self.closing {
@@ -210,7 +417,7 @@ impl Render for Launcher {
             Some(since) => 1.0 - (since.elapsed().as_secs_f32() / self.animation.max(0.001)).min(1.0).powi(2),
             None => self.progress(self.opened),
         };
-        let moving = self.closing.is_some() || self.opened.elapsed().as_secs_f32() < self.animation || self.grow.1.elapsed().as_secs_f32() < self.animation;
+        let moving = self.closing.is_some() || self.opened.elapsed().as_secs_f32() < self.animation || self.grow.1.elapsed().as_secs_f32() < self.animation || self.switched.elapsed().as_secs_f32() < self.animation;
         if moving {
             window.request_animation_frame();
         }
@@ -229,11 +436,23 @@ impl Render for Launcher {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
         let mut list = div().flex().flex_col().p(px(6.0));
-        for (i, program) in self.results.clone().into_iter().enumerate() {
-            let icon = self.thumbs.borrow_mut().get(&program.shell_path());
+        if self.indexing() {
+            let seen = self.files.borrow().index.as_ref().map_or(0, |i| i.status().1);
+            list = list.child(
+                div().flex().flex_none().items_center().h(px(ROW)).px(px(10.0)).text_color(rgb(p.dim)).child(format!("Preparando la búsqueda de archivos… {seen} vistos")),
+            );
+        }
+        for (i, hit) in self.results.clone().into_iter().enumerate() {
+            let chosen = i == self.selected;
+            let thumb = extras::has_thumbnail(&hit.path).then(|| self.thumbs.borrow_mut().get(&hit.path)).flatten();
+            let picture = match (thumb, hit.icon) {
+                (Some(image), _) => img(image).max_w(px(28.0)).max_h(px(28.0)).into_any_element(),
+                (None, Some(icon)) => theme::icon(icon, 24.0, if chosen { p.on_accent } else { p.accent_text }),
+                (None, None) => div().into_any_element(),
+            };
             list = list.child(
                 div()
-                    .id(("programa", i))
+                    .id(("resultado", i))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -241,12 +460,22 @@ impl Render for Launcher {
                     .h(px(ROW))
                     .px(px(10.0))
                     .rounded(px(10.0))
-                    .map(|r| match i == self.selected {
+                    .map(|r| match chosen {
                         true => r.bg(rgb(p.accent)).text_color(rgb(p.on_accent)),
                         false => r.hover(|s| s.bg(rgb(p.hover))),
                     })
-                    .child(div().size(px(28.0)).flex_none().when_some(icon, |d, icon| d.child(img(icon).size(px(28.0)))))
-                    .child(div().truncate().child(program.name))
+                    .child(div().flex().flex_none().items_center().justify_center().size(px(28.0)).child(picture))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(hit.name))
+                            .when_some(hit.detail, |d, detail| {
+                                d.child(div().truncate().text_size(px(11.0)).when(!chosen, |d| d.text_color(rgb(p.dim))).child(detail))
+                            }),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| this.launch(i, window, cx))),
             );
         }
@@ -263,19 +492,21 @@ impl Render for Launcher {
             .font_family("Inter")
             // La ventana es más grande que lo que se ve: un clic en lo transparente también cierra.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close(window, cx)))
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let last = this.results.len().saturating_sub(1);
-                match event.keystroke.key.as_str() {
-                    "down" => this.selected = (this.selected + 1).min(last),
-                    "up" => this.selected = this.selected.saturating_sub(1),
-                    "escape" => this.close(window, cx),
-                    _ => return,
-                }
+            // El campo de texto convierte estas teclas en acciones suyas: se interceptan antes que él.
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                this.selected = (this.selected + 1).min(this.results.len().saturating_sub(1));
                 cx.stop_propagation();
                 cx.notify();
             }))
-            // El campo de texto se queda con Escape antes de que llegue como tecla.
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                this.selected = this.selected.saturating_sub(1);
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .capture_action(cx.listener(|this, _: &MoveRight, window, cx| this.arrow(Mode::Files, window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveLeft, window, cx| this.arrow(Mode::Programs, window, cx)))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| this.close(window, cx)))
+            .child(self.tabs(&p, cx))
             .child(
                 panel()
                     .flex()
@@ -325,11 +556,20 @@ fn listen(pressed: UnboundedSender<()>) {
     });
 }
 
+/// Lo que sobrevive entre una apertura y la siguiente.
+#[derive(Clone)]
+struct Shared {
+    programs: Programs,
+    thumbs: Rc<RefCell<extras::Thumbs>>,
+    files: Rc<RefCell<Files>>,
+    wake: Wake,
+}
+
 /// La ventana abierta, si la hay.
 type Open = Rc<RefCell<Option<AnyWindowHandle>>>;
 
 /// Abre la barra; si ya estaba abierta, la cierra.
-fn toggle(open: &Open, programs: &Programs, thumbs: &Rc<RefCell<extras::Thumbs>>, cx: &mut App) {
+fn toggle(open: &Open, shared: &Shared, cx: &mut App) {
     let previous = open.borrow_mut().take();
     // Si ya se había cerrado sola (Esc o clic fuera), `update` falla y se abre una nueva.
     if let Some(window) = previous
@@ -352,9 +592,9 @@ fn toggle(open: &Open, programs: &Programs, thumbs: &Rc<RefCell<extras::Thumbs>>
         is_movable: false,
         ..Default::default()
     };
-    let (list, icons) = (programs.clone(), thumbs.clone());
+    let shared = shared.clone();
     let opening = cx.open_window(options, move |window, cx| {
-        let view = cx.new(|cx| Launcher::new(list, icons, window, cx));
+        let view = cx.new(|cx| Launcher::new(shared, window, cx));
         cx.new(|cx| Root::new(view, window, cx))
     });
     let open = open.clone();
@@ -397,11 +637,24 @@ pub fn run() {
         })
         .detach();
         let open: Open = Open::default();
+        let shared = Shared { programs: programs.clone(), thumbs, files: Rc::default(), wake: Wake(wake.clone()) };
+        // El índice se suelta si hace rato que no se buscan archivos.
+        let files = shared.files.clone();
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(60)).await;
+                let mut files = files.borrow_mut();
+                if files.used.is_some_and(|at| at.elapsed() > FORGET) {
+                    *files = Files::default();
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |cx| {
             while presses.next().await.is_some() {
                 cx.update(|cx| {
                     refresh(&programs, Wake(wake.clone()));
-                    toggle(&open, &programs, &thumbs, cx);
+                    toggle(&open, &shared, cx);
                 });
             }
         })
