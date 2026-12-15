@@ -200,6 +200,10 @@ pub fn install() -> io::Result<()> {
     fs::create_dir_all(&dir)?;
     stop_launcher();
     if source != target {
+        // Uno en uso no se puede sobrescribir, pero sí apartar: así se actualiza con ventanas abiertas.
+        let old = dir.join("explorador.viejo.exe");
+        let _ = fs::remove_file(&old);
+        let _ = fs::rename(&target, &old);
         fs::copy(&source, &target)?;
     }
     // mpv está junto al ejecutable o en la raíz del proyecto (dos niveles sobre target\release).

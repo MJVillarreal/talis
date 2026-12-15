@@ -160,7 +160,7 @@ items = ["open", "-", "cmd:terminal", "-", "copy", "delete", "windows"]
 - **Una sola ventana.** Abrir el programa de nuevo (o `explorador.exe D:\fotos`) reutiliza la ventana
   que ya está abierta y abre la carpeta en una pestaña nueva. `--nueva-ventana` fuerza una aparte.
 - **Instalar:** `explorador.exe --instalar` lo copia a `%LOCALAPPDATA%\Programs\Explorador`, lo añade al menú
-  Inicio y lo deja por defecto. Para actualizar, cerrarlo y repetirlo con el `.exe` nuevo. `--desinstalar` lo quita.
+  Inicio y lo deja por defecto. Para actualizar, repetirlo con el `.exe` nuevo. `--desinstalar` lo quita.
 - **"Abrir en Explorador"** en el menú de carpetas, fondos de carpeta y discos de Windows. No se instala
   solo; se pide, y se puede quitar:
   - `explorador.exe --registrar`: añade la entrada al menú.
