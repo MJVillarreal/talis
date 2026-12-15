@@ -489,11 +489,11 @@ impl Explorer {
         let views = self.toggle("tb-vista", c.toolbar.view_switch, "Selector de vista", p, cx, |this, window, cx| {
             this.edit_config(window, cx, |c| c.toolbar.view_switch = !c.toolbar.view_switch);
         });
-        self.card("Barra de herramientas", "Los botones de la cápsula, en su orden. «Añadir…» también crea comandos propios; púlsalos en la lista para editarlos.", p)
+        self.card("Barra de herramientas", "Los botones de acción (abajo, al seleccionar algo), en su orden. «Añadir…» también crea comandos propios; púlsalos en la lista para editarlos.", p)
             .child(self.setting_row("Botón «Nueva carpeta»", "", new_folder, p))
             .child(self.setting_row("Botón de archivos ocultos", "", hidden, p))
             .child(self.setting_row("Selector de vista (iconos o detalles)", "", views, p))
-            .child(div().pt(px(6.0)).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child("Cápsula de botones"))
+            .child(div().pt(px(6.0)).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child("Botones de acción"))
             .child(self.list_editor(List::Toolbar, c, window, p, cx))
     }
 

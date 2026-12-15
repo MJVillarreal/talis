@@ -1122,7 +1122,7 @@ impl Explorer {
         let mut parts: Vec<&Path> = if is_virtual(&dir) { vec![&dir] } else { dir.ancestors().collect() };
         parts.reverse();
         // Si no cabe, se muestran solo los últimos tramos.
-        let skip = parts.len().saturating_sub(((width / 150.0) as usize).max(1));
+        let skip = parts.len().saturating_sub(((width / 110.0) as usize).max(1));
         // La flecha con aire a los lados: pegada a la miga, el resalte al pasar el ratón la tocaba.
         let arrow = || div().flex().flex_none().items_center().px(px(4.0)).child(lucide(Lucide::ChevronRight, 14.0).text_color(rgb(p.dim)));
         let mut field = field;
@@ -1249,7 +1249,7 @@ impl Explorer {
             .flex_none()
             .items_center()
             .gap(px(2.0))
-            .w(px(310.0))
+            .w(px(250.0))
             .h(px(32.0))
             .pl(px(10.0))
             .rounded(px(8.0))
@@ -1259,72 +1259,14 @@ impl Explorer {
             .child(scope);
         let first = first
             .child(div().w(px(4.0)))
-            .child(self.address_bar(width - 500.0, p, cx))
+            .child(self.address_bar(width - 620.0, p, cx))
             .child(div().w(px(2.0)))
             .child(search);
 
-        let any = selected > 0;
-        let idle = self.app.job.is_none();
         let config = self.app.config.clone();
-        let with_shortcut = |label: &str, id: &str| match config.shortcut_label(id) {
-            s if s.is_empty() => label.to_owned(),
-            s => format!("{label} ({s})"),
-        };
-        let new = div()
-            .id("nueva-carpeta")
-            .role(Role::Button)
-            .aria_label("Nueva carpeta")
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .h(px(30.0))
-            .px(px(10.0))
-            .rounded(px(8.0))
-            .bg(rgb(p.field))
-            .hover(|s| s.bg(rgb(p.selected)))
-            .font_weight(FontWeight::MEDIUM)
-            .text_size(px(13.0))
-            .child(lucide(Lucide::FolderPlus, 15.0).text_color(rgb(p.accent_text)))
-            .child("Nueva carpeta")
-            .tooltip({
-                let hint = config.shortcut_label("new_folder");
-                move |window, cx| Tooltip::new(hint.clone()).build(window, cx)
-            })
+        let new_tip = hint("Nueva carpeta", "new_folder");
+        let new = icon_button("nueva-carpeta", Lucide::FolderPlus, new_tip, true, p)
             .on_click(cx.listener(|this, _, _, cx| this.act(Action::NewFolder, cx)));
-        // Las acciones sobre archivos, agrupadas en una sola cápsula. Su contenido sale de la configuración.
-        let mut capsule = div().flex().rounded(px(8.0)).bg(rgb(p.field));
-        let mut buttons = 0;
-        let first_selected = self.app.targets().into_iter().next();
-        let subject = first_selected.as_ref().map(|p| self.app.subject_for(p));
-        for id in &config.toolbar.buttons {
-            if let Some(command_id) = id.strip_prefix("cmd:") {
-                let Some(command) = config.command(command_id) else { continue };
-                let enabled = config.offers(command, subject.as_ref());
-                let command_id = command_id.to_owned();
-                let shortcut = config.command_shortcuts_of(&command.id).first().map(config::Shortcut::label).unwrap_or_default();
-                let tip = if shortcut.is_empty() { command.name.clone() } else { format!("{} ({shortcut})", command.name) };
-                let mut b = icon_button(format!("cmd-{command_id}"), icon_by_name(&command.icon), tip, enabled, p)
-                    .when(config.is_destructive(&format!("cmd:{command_id}")), |b| b.text_color(rgb(p.danger)));
-                if enabled {
-                    b = b.on_click(cx.listener(move |this, _, _, cx| this.act(Action::RunCommand(command_id.clone()), cx)));
-                }
-                capsule = capsule.child(b);
-                buttons += 1;
-                continue;
-            }
-            let Some((icon, label)) = builtin_meta(id) else { continue };
-            let Some(action) = self.app.builtin_action(id, first_selected.as_deref()) else { continue };
-            let enabled = match id.as_str() {
-                "paste" => idle && extras::clipboard_has_files(),
-                "cut" | "copy" | "rename" | "delete" | "compress" | "extract" | "open" | "properties" | "copy_path" => any,
-                _ => true,
-            };
-            let id_owned = id.clone();
-            let tip = with_shortcut(label, id);
-            let danger = config.is_destructive(id);
-            capsule = capsule.child(button((SharedString::from(format!("tb-{id_owned}")), enabled, icon, tip.into(), action), cx).when(danger, |b| b.text_color(rgb(p.danger))));
-            buttons += 1;
-        }
         let (eye, tip) = match self.app.show_hidden {
             true => (Lucide::Eye, "Ocultar archivos ocultos"),
             false => (Lucide::EyeOff, "Ver archivos ocultos"),
@@ -1349,37 +1291,80 @@ impl Explorer {
                 }));
             views = views.child(segment);
         }
-        div()
-            .flex()
-            .flex_col()
+        // Una sola fila: navegar, ruta, buscar y vista. Las acciones sobre archivos salen abajo al seleccionar.
+        first
             .flex_none()
-            .gap(px(8.0))
             .px(px(12.0))
             .py(px(10.0))
             .border_b_1()
             .border_color(rgb(p.line))
-            .child(first)
+            .child(div().w(px(2.0)))
+            .when(config.toolbar.new_folder, |d| d.child(new))
+            .when(config.toolbar.hidden_toggle, |d| d.child(hidden))
+            .when(config.toolbar.view_switch, |d| d.child(views))
+            .child({
+                let on = self.app.other.is_some();
+                icon_button("dividir", Lucide::Columns2, hint(if on { "Cerrar la vista dividida" } else { "Vista dividida" }, "split_view"), true, p)
+                    .when(on, |b| b.bg(rgb(p.selected)))
+                    .on_click(cx.listener(|this, _, _, cx| this.act(Action::ToggleSplit, cx)))
+            })
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .when(config.toolbar.new_folder, |d| d.child(new))
-                    .when(buttons > 0, |d| d.child(capsule))
-                    .child(div().flex_1())
-                    .when(config.toolbar.hidden_toggle, |d| d.child(hidden))
-                    .when(config.toolbar.view_switch, |d| d.child(views))
-                    .child({
-                        let on = self.app.other.is_some();
-                        icon_button("dividir", Lucide::Columns2, hint(if on { "Cerrar la vista dividida" } else { "Vista dividida" }, "split_view"), true, p)
-                            .when(on, |b| b.bg(rgb(p.selected)))
-                            .on_click(cx.listener(|this, _, _, cx| this.act(Action::ToggleSplit, cx)))
-                    })
-                    .child(
-                        icon_button("ajustes", Lucide::Settings, hint("Configuración", "settings"), true, p)
-                            .on_click(cx.listener(|this, _, _, cx| this.act(Action::OpenSettings, cx))),
-                    ),
+                icon_button("ajustes", Lucide::Settings, hint("Configuración", "settings"), true, p)
+                    .on_click(cx.listener(|this, _, _, cx| this.act(Action::OpenSettings, cx))),
             )
+    }
+
+    /// Los botones de acción: solo se ven los que se pueden usar ahora (con selección, o "Pegar" si hay
+    /// algo en el portapapeles). Cuáles y en qué orden sale de la configuración.
+    fn actions(&mut self, selected: usize, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let mut row = div().flex().items_center().gap(px(2.0));
+        if is_virtual(&self.app.dir()) && self.app.deep.is_none() {
+            return row;
+        }
+        let any = selected > 0;
+        let idle = self.app.job.is_none();
+        let config = self.app.config.clone();
+        let first_selected = self.app.targets().into_iter().next();
+        let subject = first_selected.as_ref().map(|p| self.app.subject_for(p));
+        for id in &config.toolbar.buttons {
+            if let Some(command_id) = id.strip_prefix("cmd:") {
+                let Some(command) = config.command(command_id) else { continue };
+                if !config.offers(command, subject.as_ref()) {
+                    continue;
+                }
+                let command_id = command_id.to_owned();
+                let shortcut = config.command_shortcuts_of(&command.id).first().map(config::Shortcut::label).unwrap_or_default();
+                let tip = if shortcut.is_empty() { command.name.clone() } else { format!("{} ({shortcut})", command.name) };
+                row = row.child(
+                    icon_button(format!("cmd-{command_id}"), icon_by_name(&command.icon), tip, true, p)
+                        .h(px(28.0))
+                        .when(config.is_destructive(&format!("cmd:{command_id}")), |b| b.text_color(rgb(p.danger)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.act(Action::RunCommand(command_id.clone()), cx))),
+                );
+                continue;
+            }
+            let Some((icon, label)) = builtin_meta(id) else { continue };
+            let Some(action) = self.app.builtin_action(id, first_selected.as_deref()) else { continue };
+            let enabled = match id.as_str() {
+                "paste" => idle && extras::clipboard_has_files(),
+                "cut" | "copy" | "rename" | "delete" | "compress" | "extract" | "open" | "properties" | "copy_path" => any,
+                _ => true,
+            };
+            if !enabled {
+                continue;
+            }
+            let tip = match config.shortcut_label(id) {
+                s if s.is_empty() => label.to_owned(),
+                s => format!("{label} ({s})"),
+            };
+            row = row.child(
+                icon_button(format!("tb-{id}"), icon, tip, true, p)
+                    .h(px(28.0))
+                    .when(config.is_destructive(id), |b| b.text_color(rgb(p.danger)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx))),
+            );
+        }
+        row
     }
 
     /// Clic derecho en "Favoritos": volver a mostrar los de serie que se quitaron.
@@ -1999,7 +1984,7 @@ impl Explorer {
             .child(area)
     }
 
-    fn status_bar(&mut self, selected: usize, p: &Palette, _cx: &mut Context<Self>) -> Div {
+    fn status_bar(&mut self, selected: usize, p: &Palette, cx: &mut Context<Self>) -> Div {
         let total = self.rows.len();
         let text = if self.app.loading.is_some() && total == 0 {
             "Cargando…".to_owned()
@@ -2025,11 +2010,14 @@ impl Explorer {
             .flex_none()
             .items_center()
             .gap(px(12.0))
-            .h(px(28.0))
+            // Alto fijo: la lista no salta cuando aparecen los botones.
+            .h(px(36.0))
             .px(px(12.0))
             .text_size(px(11.5))
             .text_color(rgb(p.dim))
-            .child(text);
+            .child(text)
+            .child(div().flex_1())
+            .child(self.actions(selected, p, cx).text_color(rgb(p.text)));
         bar
     }
 
