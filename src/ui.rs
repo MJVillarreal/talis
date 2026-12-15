@@ -31,6 +31,32 @@ const SIDEBAR: f32 = 216.0;
 #[derive(Clone)]
 struct DragFiles(Vec<PathBuf>);
 
+/// Recuadro de selección: se arrastra desde el hueco de la lista.
+#[derive(Clone)]
+struct DragMarquee;
+
+struct Marquee {
+    slot: usize,
+    /// Esquina donde empezó, en coordenadas del contenido; se sabe al pintar el primer fotograma.
+    start: Option<(f32, f32)>,
+    /// Lo que ya estaba seleccionado (con Ctrl).
+    base: HashSet<PathBuf>,
+}
+
+/// Las posiciones (en orden de pantalla) que toca el recuadro de `a` a `b`, en una rejilla de `cols`
+/// columnas con celdas de tamaño `cell` separadas por `gap`.
+fn swept(a: (f32, f32), b: (f32, f32), count: usize, cols: usize, cell: (f32, f32), gap: f32) -> Vec<usize> {
+    let (left, right) = (a.0.min(b.0), a.0.max(b.0));
+    let (top, bottom) = (a.1.min(b.1), a.1.max(b.1));
+    (0..count)
+        .filter(|i| {
+            let x = (i % cols) as f32 * (cell.0 + gap);
+            let y = (i / cols) as f32 * (cell.1 + gap);
+            left < x + cell.0 && right > x && top < y + cell.1 && bottom > y
+        })
+        .collect()
+}
+
 /// Segundos que tardan en deslizarse los favoritos al reordenarlos.
 const REORDER: f32 = 0.2;
 
@@ -133,6 +159,9 @@ struct Explorer {
     settings: settings::State,
     /// Archivos de un arrastre interno en curso, para sacarlos a otros programas.
     dragging: Option<Vec<PathBuf>>,
+    /// Dónde se pulsó por última vez en una lista (en la ventana).
+    press: Point<Pixels>,
+    marquee: Option<Marquee>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -405,6 +434,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn el_recuadro_coge_lo_que_toca() {
+        // Lista: de mitad de la segunda fila a mitad de la tercera, arrastrando hacia arriba.
+        assert_eq!(swept((500.0, 75.0), (300.0, 45.0), 10, 1, (800.0, 30.0), 0.0), [1, 2]);
+        // Cuadrícula de 3 columnas: las dos primeras de las dos primeras líneas.
+        assert_eq!(swept((10.0, 10.0), (150.0, 150.0), 8, 3, (100.0, 100.0), 4.0), [0, 1, 3, 4]);
+        // En el hueco entre celdas o debajo de la última no hay nada.
+        assert!(swept((101.0, 0.0), (103.0, 90.0), 8, 3, (100.0, 100.0), 4.0).is_empty());
+        assert!(swept((0.0, 400.0), (300.0, 500.0), 8, 3, (100.0, 100.0), 4.0).is_empty());
+    }
+
+    #[test]
     fn la_ruta_muestra_solo_los_tramos_que_caben() {
         let labels: Vec<String> = ["C:", "s", "430283232269", "scratchpad", "mostrar"].map(String::from).into();
         assert_eq!(first_crumb(&labels, 2000.0), 0);
@@ -623,7 +663,7 @@ impl Explorer {
             job_collapsed: false,
             last_click: None,
             settings: settings::State::default(),
-            dragging: None,
+            dragging: None, press: Point::default(), marquee: None,
             _subscriptions: subscriptions,
         };
         this.follow_appearance(window, cx);
@@ -937,12 +977,13 @@ impl Explorer {
             }))
     }
 
-    /// Clics, menú y arrastre de una fila o una celda.
-    fn item(&self, cell: Stateful<Div>, row: usize, targets: &[PathBuf], cx: &mut Context<Self>) -> Stateful<Div> {
-        let e = &self.app.entries[self.rows[row]];
-        let (path, is_dir) = (e.path.clone(), e.is_dir);
+    /// Permite arrastrar el elemento de `row` (y lo seleccionado con él) agarrándolo por `el`.
+    fn draggable(&self, el: Stateful<Div>, row: usize, targets: &[PathBuf], cx: &mut Context<Self>) -> Stateful<Div> {
         // De la papelera no se arrastra nada hacia fuera.
-        let binned = is_trash(&self.app.dir());
+        if is_trash(&self.app.dir()) {
+            return el;
+        }
+        let path = self.app.entries[self.rows[row]].path.clone();
         let files = if self.app.selected.contains(&path) { targets.to_vec() } else { vec![path.clone()] };
         let what = match files.as_slice() {
             [one] => title(one),
@@ -950,6 +991,71 @@ impl Explorer {
         };
         let carried = files.clone();
         let view = cx.entity().downgrade();
+        el.on_drag(DragFiles(files), move |_, at, _, cx| {
+            // Arrastrar algo sin seleccionar lo selecciona.
+            let _ = view.update(cx, |this, cx| {
+                this.dragging = Some(carried.clone());
+                // Sin repintar no se llegaría a ver cuándo el cursor sale de la ventana.
+                cx.notify();
+                if !this.app.selected.contains(&path) {
+                    this.act(Action::Click(row, Default::default()), cx);
+                }
+            });
+            cx.new(|_| Ghost { what: what.clone(), at, plain: false })
+        })
+    }
+
+    /// Ancho de cada celda de la cuadrícula: lo que sobra al encajar las columnas se reparte.
+    fn cell_width(&self) -> f32 {
+        (self.app.view_width / self.app.grid_cols.max(1) as f32 - 4.0).max(self.app.icon_size + 52.0)
+    }
+
+    /// Selecciona lo que toca el recuadro, desplaza la lista si el puntero se sale y devuelve dónde pintarlo.
+    fn sweep(&mut self, window: &mut Window) -> Option<Bounds<Pixels>> {
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        let (area, mut offset) = (handle.bounds(), handle.offset());
+        let mouse = window.mouse_position();
+        // Fuera por arriba o por abajo, la lista se desplaza: más deprisa cuanto más lejos.
+        let beyond = (mouse.y - area.bottom()).max(px(0.0)) + (mouse.y - area.top()).min(px(0.0));
+        if beyond != px(0.0) {
+            offset.y = (offset.y - (beyond * 0.25).clamp(px(-30.0), px(30.0))).clamp(-handle.max_offset().y, px(0.0));
+            handle.set_offset(offset);
+        }
+        let origin = area.origin + offset;
+        let relative = |p: Point<Pixels>| (f32::from(p.x - origin.x), f32::from(p.y - origin.y));
+        let press = self.press;
+        let marquee = self.marquee.as_mut()?;
+        let start = *marquee.start.get_or_insert_with(|| relative(press));
+        let end = relative(mouse);
+        let base = marquee.base.clone();
+        let (cols, cell, gap) = match self.app.grid {
+            true => (self.app.grid_cols.max(1), (self.cell_width(), self.app.icon_size + 54.0), 4.0),
+            false => (1, (f32::from(area.size.width), ROW), 0.0),
+        };
+        let hit = swept(start, end, self.rows.len(), cols, cell, gap);
+        let mut selected = base;
+        for &row in &hit {
+            let path = &self.app.entries[self.rows[row]].path;
+            // Con Ctrl, lo que ya estaba seleccionado se quita.
+            if !selected.remove(path) {
+                selected.insert(path.clone());
+            }
+        }
+        self.app.selected = selected;
+        if let (Some(&first), Some(&last)) = (hit.first(), hit.last()) {
+            (self.app.anchor, self.app.cursor) = (first, last);
+        }
+        let corner = |(x, y): (f32, f32)| point(px(x), px(y) + offset.y);
+        let (a, b) = (corner(start), corner(end));
+        Some(Bounds::from_corners(point(a.x.min(b.x), a.y.min(b.y)), point(a.x.max(b.x), a.y.max(b.y))))
+    }
+
+    /// Clics, menú y arrastre de una fila o una celda.
+    fn item(&self, cell: Stateful<Div>, row: usize, targets: &[PathBuf], cx: &mut Context<Self>) -> Stateful<Div> {
+        let e = &self.app.entries[self.rows[row]];
+        let (path, is_dir) = (e.path.clone(), e.is_dir);
+        let binned = is_trash(&self.app.dir());
+        let chosen = self.app.selected.contains(&path);
         let (click, menu, tab) = (path.clone(), path.clone(), path.clone());
         let cell = cell
             .role(Role::ListItem)
@@ -972,19 +1078,10 @@ impl Explorer {
                     this.context = Some(menu.clone());
                     this.act(Action::Context(row), cx);
                 }),
-            )
-            .when(!binned, |c| c.on_drag(DragFiles(files), move |_, at, _, cx| {
-                // Arrastrar algo sin seleccionar lo selecciona.
-                let _ = view.update(cx, |this, cx| {
-                    this.dragging = Some(carried.clone());
-                    // Sin repintar no se llegaría a ver cuándo el cursor sale de la ventana.
-                    cx.notify();
-                    if !this.app.selected.contains(&path) {
-                        this.act(Action::Click(row, Default::default()), cx);
-                    }
-                });
-                cx.new(|_| Ghost { what: what.clone(), at, plain: false })
-            }));
+            );
+        // Lo seleccionado se arrastra desde cualquier punto; lo demás, solo desde su icono o su nombre
+        // (desde el resto empieza el recuadro de selección).
+        let cell = if chosen { self.draggable(cell, row, targets, cx) } else { cell };
         // En la papelera las carpetas no se abren ni reciben nada.
         if !is_dir || binned {
             return cell;
@@ -1729,8 +1826,9 @@ impl Explorer {
                         true => l.bg(rgb(p.accent)).text_color(rgb(p.on_accent)),
                         false => l.hover(|s| s.bg(rgb(p.hover))),
                     })
-                    .child(
-                        div()
+                    .child({
+                        let name = div()
+                            .id("nombre")
                             .flex()
                             .flex_none()
                             .items_center()
@@ -1745,8 +1843,10 @@ impl Explorer {
                                 None if hidden => theme::icon_faded(icon, 18.0, p.accent_text, if chosen { p.accent } else { p.surface }),
                                 None => theme::icon(icon, 18.0, p.accent_text),
                             }))
-                            .child(div().min_w_0().truncate().when(hidden, |d| d.opacity(0.5)).child(name)),
-                    );
+                            .child(div().min_w_0().truncate().when(hidden, |d| d.opacity(0.5)).child(name));
+                        // Seleccionada, se arrastra la fila entera.
+                        if chosen { name } else { self.draggable(name, row, &targets, cx) }
+                    });
                 // Some(Some(ancho)): columna fija; Some(None): ocupa lo que sobra; None: no cabe y no se dibuja.
                 let slots = [cols.date.map(Some), cols.kind.map(Some), cols.size.then_some(None)];
                 for (text, slot) in extra.into_iter().zip(slots) {
@@ -1784,8 +1884,7 @@ impl Explorer {
         let (dx, _, leaving) = self.exit_motion();
         let icon = self.app.icon_size;
         let cols = self.app.grid_cols;
-        // Las celdas se reparten todo el ancho: lo que sobra al encajar las columnas se suma a cada una.
-        let cell_w = (self.app.view_width / cols as f32 - 4.0).max(icon + 52.0);
+        let cell_w = self.cell_width();
         let mut out = Vec::new();
         for line in range {
             let mut cells = div().flex().gap(px(4.0)).pb(px(4.0)).h(px(icon + 58.0));
@@ -1822,18 +1921,21 @@ impl Explorer {
                     })
                     .when(leaving.contains(&row), |c| c.left(px(dx)))
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .child(
-                        div()
+                    .child({
+                        let picture = div()
+                            .id("icono")
                             .flex()
                             .items_center()
                             .justify_center()
                             .mt(px(8.0))
                             .h(px(icon))
-                            .child(picture),
-                    )
+                            .child(picture);
+                        if selected { picture } else { self.draggable(picture, row, &targets, cx) }
+                    })
                     // El nombre, centrado y en dos líneas como mucho.
-                    .child(
-                        div()
+                    .child({
+                        let label = div()
+                            .id("nombre")
                             .mt(px(8.0))
                             .px(px(5.0))
                             .w_full()
@@ -1843,8 +1945,9 @@ impl Explorer {
                             .line_clamp(2)
                             .text_ellipsis()
                             .when(hidden, |d| d.opacity(0.5))
-                            .child(shown_name(&name)),
-                    );
+                            .child(shown_name(&name));
+                        if selected { label } else { self.draggable(label, row, &targets, cx) }
+                    });
                 cells = cells.child(self.item(cell, row, &targets, cx));
             }
             out.push(cells.into_any_element());
@@ -1974,8 +2077,19 @@ impl Explorer {
             uniform_list(format!("detalles{slot}"), count, cx.processor(move |this, range, _, cx| this.with_slot(slot, |this| this.detail_rows(range, cx))))
         };
 
+        if self.marquee.is_some() && !cx.has_active_drag() {
+            self.marquee = None;
+        }
+        let selecting = self.marquee.as_ref().is_some_and(|m| m.slot == slot);
+        let frame_of = selecting.then(|| self.sweep(window)).flatten();
+        if selecting {
+            // Sigue al puntero, a la rueda y al desplazamiento automático.
+            window.request_animation_frame();
+        }
+
         let view = cx.entity().downgrade();
         let wheel = view.clone();
+        let sweeper = view.clone();
         let zoom = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -1997,11 +2111,27 @@ impl Explorer {
             .relative()
             .flex_1()
             .min_h_0()
+            .overflow_hidden()
             .child(zoom)
             .child(list.track_scroll(&self.scroll).size_full())
+            .when_some(frame_of, |d, r| {
+                let mut fill: gpui::Hsla = rgb(p.accent).into();
+                fill.a = 0.18;
+                d.child(div().absolute().left(r.origin.x).top(r.origin.y).w(r.size.width).h(r.size.height).bg(fill).border_1().border_color(rgb(p.accent)))
+            })
+            .on_drag(DragMarquee, move |_, _, window, cx| {
+                let ctrl = window.modifiers().control;
+                let _ = sweeper.update(cx, |this, cx| {
+                    let base = if ctrl { this.app.selected.clone() } else { HashSet::new() };
+                    this.marquee = Some(Marquee { slot, start: None, base });
+                    cx.notify();
+                });
+                cx.new(|_| Empty)
+            })
             .child(div().absolute().inset_0().child(Scrollbar::vertical(&self.scroll)))
             .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                 this.context = None;
+                this.press = event.position;
                 // El "Nuevo" de Windows se pide antes de abrirse el menú del hueco.
                 if event.button == MouseButton::Right {
                     this.app.refresh_new_menu();

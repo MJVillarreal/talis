@@ -24,6 +24,8 @@ La versión anterior, sobre egui, es el primer commit del historial.
 - Pestañas (se cierran con la rueda), historial atrás y adelante, subir de nivel.
 - Ruta por tramos que se puede escribir a mano.
 - Panel lateral con favoritos y unidades, cada disco con su nombre y una barra de espacio usado.
+- Arrastrando desde el hueco de la lista (o desde la fecha, el tipo o el tamaño) se seleccionan varias cosas
+  con un recuadro; con `Ctrl` se suman a lo ya seleccionado.
 - Una sola barra arriba; los botones sobre archivos salen abajo a la derecha al seleccionar.
 - Las imágenes se ven en miniatura y los programas y accesos directos, con su icono.
 - Lista de detalles con columnas ordenables y de ancho ajustable, o vista de iconos con miniaturas.
