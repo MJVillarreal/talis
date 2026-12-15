@@ -117,9 +117,11 @@ pub fn raise(hwnd: isize) {
 
 const CLASSES: &str = r"HKCU\Software\Classes";
 const VERB: &str = "Explorador";
+/// Lo que lanzan Win+E y el icono del Explorador: definirlo en HKCU tapa el de Windows solo para este usuario.
+const WIN_E: &str = r"HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow";
 
 /// Las órdenes de `reg.exe` que registran "Abrir en Explorador" en carpetas, fondos de carpeta y
-/// discos. Con `default`, además lo hacen la acción por defecto de carpetas y discos.
+/// discos. Con `default`, además lo hacen la acción por defecto de carpetas y discos, y de Win+E.
 pub fn register_commands(exe: &str, default: bool) -> Vec<Vec<String>> {
     let mut all = Vec::new();
     for (place, arg) in [("Directory", "%1"), ("Directory\\Background", "%V"), ("Drive", "%1")] {
@@ -131,6 +133,10 @@ pub fn register_commands(exe: &str, default: bool) -> Vec<Vec<String>> {
         for place in ["Directory", "Drive"] {
             all.push(vec!["add".into(), format!(r"{CLASSES}\{place}\shell"), "/ve".into(), "/d".into(), VERB.into(), "/f".into()]);
         }
+        let command = format!(r"{WIN_E}\command");
+        all.push(vec!["add".into(), command.clone(), "/ve".into(), "/d".into(), format!("\"{exe}\""), "/f".into()]);
+        // Vacío: sin esto Windows sigue usando su propio manejador e ignora la orden.
+        all.push(vec!["add".into(), command, "/v".into(), "DelegateExecute".into(), "/d".into(), "".into(), "/f".into()]);
     }
     all
 }
@@ -144,6 +150,7 @@ pub fn unregister_commands() -> Vec<Vec<String>> {
     for place in ["Directory", "Drive"] {
         all.push(vec!["delete".into(), format!(r"{CLASSES}\{place}\shell"), "/ve".into(), "/f".into()]);
     }
+    all.push(vec!["delete".into(), WIN_E.into(), "/f".into()]);
     all
 }
 
@@ -175,5 +182,7 @@ mod tests {
         // Sin `default` no se cambia la acción por defecto de carpetas ni discos.
         let plain = register_commands("x", false);
         assert!(plain.iter().all(|a| a[1].contains(&format!("shell\\{VERB}"))));
+        // Win+E se pone y se quita.
+        assert!(add.iter().any(|a| a[1].starts_with(WIN_E)) && unregister_commands().iter().any(|a| a[1] == WIN_E));
     }
 }

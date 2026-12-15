@@ -156,11 +156,11 @@ items = ["open", "-", "cmd:terminal", "-", "copy", "delete", "windows"]
 - **"Abrir en Explorador"** en el menú de carpetas, fondos de carpeta y discos de Windows. No se instala
   solo; se pide, y se puede quitar:
   - `explorador.exe --registrar`: añade la entrada al menú.
-  - `explorador.exe --predeterminado`: además la pone como acción por defecto de carpetas y discos.
+  - `explorador.exe --predeterminado`: además la pone como acción por defecto de carpetas y discos, y hace que `Win+E` abra este programa.
   - `explorador.exe --quitar-registro`: lo deshace todo.
 
   Solo escribe bajo `HKCU\Software\Classes` (el usuario actual, sin permisos de administrador).
-  No cambia `Win+E` ni el icono de la barra de tareas, que lanzan `explorer.exe`.
+  El registro guarda la ruta del `.exe`: si lo movés, hay que volver a registrarlo.
 - **Órdenes de Windows en el menú de archivos** (7-Zip, Git, Compartir, "Enviar a", Defender...): se leen de la shell y se pintan en el propio menú, con sus submenús, tras las órdenes propias. Se omiten las que el programa ya tiene (Abrir, Cortar, Copiar, Eliminar, Propiedades...). No llevan icono.
 - **Arrastrar hacia otros programas**, y **Expulsar** unidades extraíbles (clic derecho en la unidad, con el resto de órdenes de Windows).
 
