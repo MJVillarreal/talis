@@ -16,6 +16,20 @@ pub struct Progress {
     pub bytes: AtomicU64,
     pub total_bytes: AtomicU64,
     pub cancel: AtomicBool,
+    /// Qué se está haciendo ("Copiando", "Comprimiendo"…), para mostrarlo.
+    label: std::sync::Mutex<String>,
+}
+
+impl Progress {
+    pub fn say(&self, text: &str) {
+        if let Ok(mut label) = self.label.lock() {
+            *label = text.to_owned();
+        }
+    }
+
+    pub fn label(&self) -> String {
+        self.label.lock().map(|l| l.clone()).unwrap_or_default()
+    }
 }
 
 type ProgressRoutine =
