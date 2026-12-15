@@ -127,7 +127,8 @@ impl PartialEq for Icon {
 /// Convierte el HBITMAP que adjunta Windows a una orden del menú. Los valores pequeños (1 a 11, y -1)
 /// no son imágenes sino marcas especiales ("dibújalo tú"), y esas no se leen.
 pub(crate) unsafe fn icon_of(bitmap: isize) -> Option<Icon> {
-    if bitmap <= 11 {
+    // Un identificador de GDI puede salir negativo y ser válido: solo -1 y 0..=11 son marcas.
+    if (-1..=11).contains(&bitmap) {
         return None;
     }
     unsafe {
