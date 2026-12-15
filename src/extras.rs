@@ -1,4 +1,4 @@
-//! Portapapeles de Windows, miniaturas, búsqueda en subcarpetas y vigilancia de la carpeta.
+//! Portapapeles de Windows, vistas previas, miniaturas, búsqueda en subcarpetas y vigilancia.
 
 use std::{
     collections::HashMap,
@@ -12,10 +12,22 @@ use std::{
 };
 
 use clipboard_win::{Clipboard, Getter, formats, raw, register_format};
-use eframe::egui;
+use futures::channel::mpsc::UnboundedSender;
+use gpui::RenderImage;
 use notify::Watcher as _;
 
 use crate::Entry;
+
+/// Despierta a la interfaz desde otro hilo.
+#[derive(Clone)]
+pub struct Wake(pub UnboundedSender<()>);
+
+impl Wake {
+    pub fn ping(&self) {
+        // Sin ventana ya no hay a quién avisar.
+        let _ = self.0.unbounded_send(());
+    }
+}
 
 const EFFECT_FORMAT: &str = "Preferred DropEffect";
 
@@ -79,18 +91,33 @@ fn is_media(path: &Path) -> bool {
     )
 }
 
-fn color(picture: image::DynamicImage, max: u32) -> egui::ColorImage {
-    let picture = if picture.width() > max || picture.height() > max {
-        picture.thumbnail(max, max)
-    } else {
-        picture
-    };
-    let pixels = picture.to_rgba8();
-    let size = [pixels.width() as usize, pixels.height() as usize];
-    egui::ColorImage::from_rgba_unmultiplied(size, &pixels)
+/// GPUI espera BGRA sin premultiplicar.
+fn to_frame(mut pixels: image::RgbaImage, premultiplied: bool) -> image::Frame {
+    for p in pixels.chunks_exact_mut(4) {
+        let alpha = u16::from(p[3]);
+        if premultiplied && alpha > 0 && alpha < 255 {
+            for c in &mut p[..3] {
+                *c = (u16::from(*c) * 255 / alpha).min(255) as u8;
+            }
+        }
+        p.swap(0, 2);
+    }
+    image::Frame::new(pixels)
 }
 
-fn vector(path: &Path, max: u32) -> Option<egui::ColorImage> {
+fn render(pixels: image::RgbaImage, premultiplied: bool) -> Arc<RenderImage> {
+    Arc::new(RenderImage::new(vec![to_frame(pixels, premultiplied)]))
+}
+
+fn shrunk(picture: image::DynamicImage, max: u32) -> image::RgbaImage {
+    if picture.width() > max || picture.height() > max {
+        picture.thumbnail(max, max).to_rgba8()
+    } else {
+        picture.to_rgba8()
+    }
+}
+
+fn vector(path: &Path, max: u32) -> Option<Arc<RenderImage>> {
     use resvg::{tiny_skia, usvg};
     // Las fuentes del sistema se leen una sola vez, y solo si hay texto que dibujar.
     static FONTS: std::sync::LazyLock<usvg::FontdbResolver> =
@@ -105,11 +132,11 @@ fn vector(path: &Path, max: u32) -> Option<egui::ColorImage> {
     )?;
     let transform = tiny_skia::Transform::from_scale(scale, scale);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
-    let size = [pixmap.width() as usize, pixmap.height() as usize];
-    Some(egui::ColorImage::from_rgba_premultiplied(size, pixmap.data()))
+    let pixels = image::RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take())?;
+    Some(render(pixels, true))
 }
 
-fn thumbnail(path: &Path, max: u32) -> Option<egui::ColorImage> {
+fn thumbnail(path: &Path, max: u32) -> Option<Arc<RenderImage>> {
     if kind(path) == "svg" {
         return vector(path, max);
     }
@@ -118,12 +145,12 @@ fn thumbnail(path: &Path, max: u32) -> Option<egui::ColorImage> {
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(256 << 20);
     reader.limits(limits);
-    Some(color(reader.decode().ok()?, max))
+    Some(render(shrunk(reader.decode().ok()?, max), false))
 }
 
-/// Fotogramas de un GIF o WebP animado, con los segundos que dura cada uno.
+/// GIF o WebP animado, como una sola imagen de varios fotogramas.
 // shortcut: 200 fotogramas como mucho, para acotar la memoria.
-fn frames(path: &Path) -> Option<Vec<(egui::ColorImage, f32)>> {
+fn frames(path: &Path) -> Option<Arc<RenderImage>> {
     use image::{AnimationDecoder, codecs::gif::GifDecoder, codecs::webp::WebPDecoder};
     let file = std::io::BufReader::new(fs::File::open(path).ok()?);
     let frames = match kind(path).as_str() {
@@ -142,13 +169,18 @@ fn frames(path: &Path) -> Option<Vec<(egui::ColorImage, f32)>> {
         .map_while(Result::ok)
         .map(|frame| {
             let (num, den) = frame.delay().numer_denom_ms();
-            let seconds = num as f32 / den.max(1) as f32 / 1000.0;
             // Como los navegadores: un retardo casi nulo significa "rápido", no "sin pausa".
-            let seconds = if seconds < 0.02 { 0.1 } else { seconds };
-            (color(frame.into_buffer().into(), 800), seconds)
+            let delay = if num / den.max(1) < 20 {
+                image::Delay::from_numer_denom_ms(100, 1)
+            } else {
+                frame.delay()
+            };
+            let pixels = shrunk(frame.into_buffer().into(), 800);
+            let still = to_frame(pixels, false);
+            image::Frame::from_parts(still.into_buffer(), 0, 0, delay)
         })
         .collect();
-    (all.len() > 1).then_some(all)
+    (all.len() > 1).then(|| Arc::new(RenderImage::new(all)))
 }
 
 const TEXT_LIMIT: usize = 32 << 10;
@@ -215,7 +247,7 @@ fn sheet_text(path: &Path) -> Option<String> {
 }
 
 // shortcut: las 10 primeras páginas; dibujar según se desplaza si hace falta ver más.
-fn pdf_pages(path: &Path) -> Option<Vec<egui::ColorImage>> {
+fn pdf_pages(path: &Path) -> Option<Vec<Arc<RenderImage>>> {
     use hayro::{PixmapSettings, RenderCache, RenderSettings, hayro_interpret::InterpreterSettings};
     let pdf = hayro::hayro_syntax::Pdf::new(fs::read(path).ok()?).ok()?;
     let cache = RenderCache::new();
@@ -223,7 +255,7 @@ fn pdf_pages(path: &Path) -> Option<Vec<egui::ColorImage>> {
         .pages()
         .iter()
         .take(10)
-        .map(|page| {
+        .filter_map(|page| {
             let (width, height) = page.render_dimensions();
             let scale = (1000.0 / width).min(1600.0 / height);
             let settings = PixmapSettings {
@@ -238,8 +270,9 @@ fn pdf_pages(path: &Path) -> Option<Vec<egui::ColorImage>> {
                 &RenderSettings::default(),
                 &settings,
             );
-            let size = [pixels.width() as usize, pixels.height() as usize];
-            egui::ColorImage::from_rgba_premultiplied(size, pixels.data_as_u8_slice())
+            let (width, height) = (u32::from(pixels.width()), u32::from(pixels.height()));
+            let data = pixels.data_as_u8_slice().to_vec();
+            image::RgbaImage::from_raw(width, height, data).map(|p| render(p, true))
         })
         .collect();
     (!pages.is_empty()).then_some(pages)
@@ -247,10 +280,10 @@ fn pdf_pages(path: &Path) -> Option<Vec<egui::ColorImage>> {
 
 pub enum Preview {
     /// Una imagen, o las páginas de un documento.
-    Pages(Vec<egui::ColorImage>),
+    Pages(Vec<Arc<RenderImage>>),
     Text(String),
-    /// Fotogramas y segundos de cada uno.
-    Frames(Vec<(egui::ColorImage, f32)>),
+    /// Imagen animada.
+    Frames(Arc<RenderImage>),
     /// Vídeo o audio: ruta real que se le pasa al reproductor.
     Media(PathBuf),
     Nothing(&'static str),
@@ -318,15 +351,14 @@ fn read_preview(path: &Path) -> Preview {
 /// Miniaturas decodificadas en otro hilo, solo para lo que llega a verse.
 pub struct Thumbs {
     ask: mpsc::Sender<PathBuf>,
-    done: mpsc::Receiver<(PathBuf, Option<egui::ColorImage>)>,
-    cache: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    done: mpsc::Receiver<(PathBuf, Option<Arc<RenderImage>>)>,
+    cache: HashMap<PathBuf, Option<Arc<RenderImage>>>,
 }
 
 impl Thumbs {
-    pub fn new(ctx: &egui::Context) -> Self {
+    pub fn new(wake: Wake) -> Self {
         let (ask, asked) = mpsc::channel::<PathBuf>();
         let (send, done) = mpsc::channel();
-        let ctx = ctx.clone();
         std::thread::spawn(move || {
             // Termina solo cuando se descarta `Thumbs`.
             for path in asked {
@@ -334,24 +366,25 @@ impl Thumbs {
                 if send.send((path, image)).is_err() {
                     break;
                 }
-                ctx.request_repaint();
+                wake.ping();
             }
         });
         Self { ask, done, cache: HashMap::new() }
     }
 
-    pub fn get(&mut self, ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
-        while let Ok((path, image)) = self.done.try_recv() {
-            let texture = image.map(|i| {
-                ctx.load_texture(path.to_string_lossy(), i, egui::TextureOptions::LINEAR)
-            });
-            self.cache.insert(path, texture);
-        }
+    pub fn get(&mut self, path: &Path) -> Option<Arc<RenderImage>> {
+        self.cache.extend(self.done.try_iter());
         if !self.cache.contains_key(path) {
             self.cache.insert(path.to_owned(), None);
             let _ = self.ask.send(path.to_owned());
         }
         self.cache[path].clone()
+    }
+
+    /// Lo decodificado, para liberar sus texturas al cambiar de carpeta.
+    pub fn images(&mut self) -> impl Iterator<Item = Arc<RenderImage>> + '_ {
+        self.cache.extend(self.done.try_iter());
+        self.cache.drain().filter_map(|(_, image)| image)
     }
 }
 
@@ -370,10 +403,10 @@ impl Drop for Search {
 // shortcut: se corta en 5.000 resultados; paginar si hiciera falta ver más.
 const MAX_RESULTS: usize = 5000;
 
-pub fn search(root: PathBuf, needle: &str, hidden: bool, ctx: &egui::Context) -> Search {
+pub fn search(root: PathBuf, needle: &str, hidden: bool, wake: Wake) -> Search {
     let (send, found) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
-    let (needle, stopped, ctx) = (needle.to_lowercase(), stop.clone(), ctx.clone());
+    let (needle, stopped) = (needle.to_lowercase(), stop.clone());
     std::thread::spawn(move || {
         let mut pending = vec![root];
         let mut count = 0;
@@ -398,11 +431,11 @@ pub fn search(root: PathBuf, needle: &str, hidden: bool, ctx: &egui::Context) ->
                     if send.send(entry).is_err() {
                         return;
                     }
-                    ctx.request_repaint();
+                    wake.ping();
                 }
             }
         }
-        ctx.request_repaint();
+        wake.ping();
     });
     Search { found, stop }
 }
@@ -414,13 +447,13 @@ pub struct Watch {
     _watcher: notify::RecommendedWatcher,
 }
 
-pub fn watch(path: &Path, ctx: &egui::Context) -> Option<Watch> {
+pub fn watch(path: &Path, wake: Wake) -> Option<Watch> {
     let dirty = Arc::new(AtomicBool::new(false));
-    let (flag, ctx) = (dirty.clone(), ctx.clone());
+    let flag = dirty.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if event.is_ok_and(|e| !e.kind.is_access()) {
             flag.store(true, Relaxed);
-            ctx.request_repaint();
+            wake.ping();
         }
     })
     .ok()?;
@@ -438,7 +471,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let svg = root.join("a.svg");
         fs::write(&svg, "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'/>").unwrap();
-        assert!(matches!(preview(&svg), Preview::Pages(p) if p[0].width() == 1600));
+        assert!(matches!(preview(&svg), Preview::Pages(p) if u32::from(p[0].size(0).width) == 1600));
 
         let gif = root.join("a.gif");
         let mut encoder = image::codecs::gif::GifEncoder::new(fs::File::create(&gif).unwrap());
@@ -447,7 +480,7 @@ mod tests {
             encoder.encode_frame(image::Frame::new(buffer)).unwrap();
         }
         drop(encoder);
-        assert!(matches!(preview(&gif), Preview::Frames(f) if f.len() == 2));
+        assert!(matches!(preview(&gif), Preview::Frames(f) if f.frame_count() == 2));
 
         let mut text = String::new();
         xml_text("<w:p><w:t>uno &amp; dos</w:t></w:p><w:p><w:t>tres</w:t></w:p>", &mut text);
@@ -465,7 +498,8 @@ mod tests {
             2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
             3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]>>endobj\n\
             trailer<</Root 1 0 R>>\n%%EOF").unwrap();
-        assert!(matches!(preview(&pdf), Preview::Pages(p) if p[0].width() == 1000 && p[0].height() == 500));
+        let size = |p: &[Arc<RenderImage>]| (u32::from(p[0].size(0).width), u32::from(p[0].size(0).height));
+        assert!(matches!(preview(&pdf), Preview::Pages(p) if size(&p) == (1000, 500)));
         fs::write(&pdf, "%PDF roto").unwrap();
         assert!(matches!(preview(&pdf), Preview::Nothing(_)));
 
