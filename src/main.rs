@@ -5,6 +5,7 @@ mod extras;
 mod index;
 mod ops;
 mod player;
+mod recycle;
 mod shellmenu;
 mod system;
 mod theme;
@@ -158,6 +159,8 @@ enum Dialog {
     Rename(PathBuf, String),
     NewFolder(String),
     Delete(Vec<PathBuf>),
+    /// Borrar para siempre lo que está en la papelera.
+    Purge(Vec<PathBuf>),
     Message(String),
     /// Origen, destino, si se mueve y cuántos nombres ya existen.
     Conflict(Vec<PathBuf>, PathBuf, bool, usize),
@@ -349,6 +352,9 @@ enum Action {
     ResetFavorites,
     /// Abre o cierra la vista dividida (dos paneles, cada uno con su carpeta, selección y pestañas).
     ToggleSplit,
+    /// Devolver lo seleccionado de la papelera a su sitio.
+    Restore,
+    EmptyTrash,
 }
 
 /// El estado propio de un panel de la vista dividida. El del panel activo vive en los campos de `App`;
@@ -423,6 +429,8 @@ struct App {
     spin: Option<Instant>,
     /// Discos de "Este equipo", rellenados desde el hilo que lista.
     volumes: Arc<std::sync::Mutex<Vec<Volume>>>,
+    /// Lo que hay en la papelera, para restaurarlo o borrarlo.
+    trash: Arc<std::sync::Mutex<recycle::Items>>,
     focus_address: bool,
     search: String,
     /// Los campos de texto se ponen al día al dibujar.
@@ -518,9 +526,21 @@ fn is_settings(path: &Path) -> bool {
     path == Path::new(SETTINGS)
 }
 
+/// La papelera de reciclaje, también virtual.
+const TRASH: &str = "Papelera";
+
+fn is_trash(path: &Path) -> bool {
+    path == Path::new(TRASH)
+}
+
+/// La papelera o algo que está dentro de ella: ahí no se copia, mueve ni crea nada.
+fn in_trash(path: &Path) -> bool {
+    is_trash(path) || path.components().any(|c| c.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"))
+}
+
 /// Ubicaciones que no son carpetas de verdad.
 fn is_virtual(path: &Path) -> bool {
-    is_this_pc(path) || is_settings(path)
+    is_this_pc(path) || is_settings(path) || is_trash(path)
 }
 
 #[derive(Clone)]
@@ -610,6 +630,7 @@ fn places(favorites: &[PathBuf]) -> Vec<(Icon, String, PathBuf)> {
             list.push((Icon::Drive, format!("Disco local ({letter}:)"), drive));
         }
     }
+    list.push((Icon::Symbol(Lucide::Trash2), TRASH.to_owned(), PathBuf::from(TRASH)));
     list
 }
 
@@ -640,6 +661,7 @@ impl App {
             changed: Instant::now(),
             spin: None,
             volumes: Arc::default(),
+            trash: Arc::default(),
             focus_address: false,
             search: String::new(),
             address_stale: true,
@@ -1025,8 +1047,14 @@ impl App {
         self.loading = Some(rx);
         let wake = self.wake.clone();
         let disks = self.volumes.clone();
+        let bin = self.trash.clone();
         std::thread::spawn(move || {
-            let listed = if is_this_pc(&dir) {
+            let listed = if is_trash(&dir) {
+                recycle::list().map(|(entries, items)| {
+                    *bin.lock().unwrap() = items;
+                    entries
+                })
+            } else if is_this_pc(&dir) {
                 *disks.lock().unwrap() = volumes();
                 Ok(Vec::new())
             } else {
@@ -1154,6 +1182,10 @@ impl App {
 
     /// Los ZIP son de solo lectura; avisa y devuelve `true` si la carpeta está dentro de uno.
     fn read_only(&mut self, dir: &Path) -> bool {
+        if in_trash(dir) {
+            self.dialog = Some(Dialog::Message("En la papelera solo se puede restaurar o eliminar. Para mandar algo ahí, usa Supr.".to_owned()));
+            return true;
+        }
         let zipped = zips::split(dir).is_some();
         if zipped {
             let why = "Dentro de un ZIP solo se puede ver y copiar.";
@@ -1335,7 +1367,48 @@ impl App {
         self.cursor = row;
     }
 
+    /// Dentro de la papelera solo se mira, se navega, se restaura y se elimina: las filas apuntan a los
+    /// archivos internos de Windows. `false` si la acción no debe seguir su camino normal.
+    fn allowed_in_trash(&mut self, action: &Action) -> bool {
+        match action {
+            Action::Delete => {
+                let targets = self.targets();
+                if !targets.is_empty() {
+                    self.dialog = Some(Dialog::Purge(targets));
+                }
+                false
+            }
+            Action::OpenInTab(path) | Action::Pin(path) => !self.selected.contains(path),
+            Action::Cut
+            | Action::Copy
+            | Action::Paste
+            | Action::Rename
+            | Action::NewFolder
+            | Action::Undo
+            | Action::Open
+            | Action::Activate(_)
+            | Action::OpenWith
+            | Action::CopyPath
+            | Action::Properties
+            | Action::FolderProperties
+            | Action::DeepSearch
+            | Action::Compress
+            | Action::ExtractHere
+            | Action::RunCommand(_) => false,
+            _ => true,
+        }
+    }
+
+    /// Lo seleccionado en la papelera (o los elementos de `paths`).
+    fn trash_items(&self, paths: &[PathBuf]) -> Vec<trash::TrashItem> {
+        let items = self.trash.lock().unwrap();
+        paths.iter().filter_map(|p| items.get(p).cloned()).collect()
+    }
+
     fn apply(&mut self, action: Action) {
+        if is_trash(&self.dir()) && !self.allowed_in_trash(&action) {
+            return;
+        }
         let changes = matches!(
             action,
             Action::Cut
@@ -1611,6 +1684,21 @@ impl App {
                     self.dialog = Some(Dialog::Delete(targets));
                 }
             }
+            Action::Restore => {
+                let items = self.trash_items(&self.targets());
+                if !items.is_empty() && self.job.is_none() {
+                    self.spawn_job(move |progress| {
+                        progress.say("Restaurando");
+                        Done { errors: recycle::restore(items), ..Done::default() }
+                    });
+                }
+            }
+            Action::EmptyTrash => {
+                let all: Vec<PathBuf> = self.entries.iter().map(|e| e.path.clone()).collect();
+                if is_trash(&self.dir()) && !all.is_empty() {
+                    self.dialog = Some(Dialog::Purge(all));
+                }
+            }
             Action::NewFolder => {
                 let free = ops::free_name(&self.dir(), "Nueva carpeta", true);
                 self.dialog = Some(Dialog::NewFolder(title(&free)));
@@ -1715,6 +1803,15 @@ impl App {
             Dialog::Delete(paths) => {
                 self.finish_delete(); // por si quedaba otro a medio salir
                 self.leaving = Some((paths, Instant::now()));
+            }
+            Dialog::Purge(paths) => {
+                let items = self.trash_items(&paths);
+                if self.job.is_none() {
+                    self.spawn_job(move |progress| {
+                        progress.say("Eliminando");
+                        Done { errors: recycle::purge(items), ..Done::default() }
+                    });
+                }
             }
             Dialog::Message(_) | Dialog::Conflict(..) | Dialog::Properties(..) => {}
         }

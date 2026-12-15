@@ -907,6 +907,8 @@ impl Explorer {
     fn item(&self, cell: Stateful<Div>, row: usize, targets: &[PathBuf], cx: &mut Context<Self>) -> Stateful<Div> {
         let e = &self.app.entries[self.rows[row]];
         let (path, is_dir) = (e.path.clone(), e.is_dir);
+        // De la papelera no se arrastra nada hacia fuera.
+        let binned = is_trash(&self.app.dir());
         let files = if self.app.selected.contains(&path) { targets.to_vec() } else { vec![path.clone()] };
         let what = match files.as_slice() {
             [one] => title(one),
@@ -937,7 +939,7 @@ impl Explorer {
                     this.act(Action::Context(row), cx);
                 }),
             )
-            .on_drag(DragFiles(files), move |_, at, _, cx| {
+            .when(!binned, |c| c.on_drag(DragFiles(files), move |_, at, _, cx| {
                 // Arrastrar algo sin seleccionar lo selecciona.
                 let _ = view.update(cx, |this, cx| {
                     this.dragging = Some(carried.clone());
@@ -948,8 +950,9 @@ impl Explorer {
                     }
                 });
                 cx.new(|_| Ghost { what: what.clone(), at, plain: false })
-            });
-        if !is_dir {
+            }));
+        // En la papelera las carpetas no se abren ni reciben nada.
+        if !is_dir || binned {
             return cell;
         }
         let cell = cell.on_mouse_down(
@@ -962,6 +965,17 @@ impl Explorer {
     /// Las filas del menú contextual según la configuración y lo que hay bajo el cursor.
     fn menu_parts(&self) -> Vec<MenuPart> {
         let path = self.context.as_deref();
+        if is_trash(&self.app.dir()) {
+            let danger = Some(theme::palette(self.dark).danger);
+            let entry = |icon, label: &'static str, action, color| MenuPart::Entry(icon, label.into(), SharedString::default(), action, color);
+            return match path {
+                Some(_) => vec![
+                    entry(Lucide::RotateCcw, "Restaurar", Action::Restore, None),
+                    entry(Lucide::Trash2, "Eliminar para siempre", Action::Delete, danger),
+                ],
+                None => vec![entry(Lucide::Trash2, "Vaciar papelera", Action::EmptyTrash, danger)],
+            };
+        }
         let subject = path.map(|p| self.app.subject_for(p));
         self.parts_of(&self.app.config.menu_for(subject.as_ref()), path)
     }
@@ -1327,6 +1341,21 @@ impl Explorer {
     /// algo en el portapapeles). Cuáles y en qué orden sale de la configuración.
     fn actions(&mut self, selected: usize, p: &Palette, cx: &mut Context<Self>) -> Div {
         let mut row = div().flex().items_center().gap(px(2.0));
+        if is_trash(&self.app.dir()) {
+            let button = |id: &'static str, label: &'static str, color: u32, action: Action, cx: &mut Context<Self>| {
+                pill(id, label, p.field, color)
+                    .h(px(28.0))
+                    .px(px(10.0))
+                    .on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx)))
+            };
+            return match selected {
+                0 if self.rows.is_empty() => row,
+                0 => row.child(button("vaciar", "Vaciar papelera", p.danger, Action::EmptyTrash, cx)),
+                _ => row
+                    .child(button("restaurar", "Restaurar", p.text, Action::Restore, cx))
+                    .child(button("purgar", "Eliminar para siempre", p.danger, Action::Delete, cx)),
+            };
+        }
         if is_virtual(&self.app.dir()) && self.app.deep.is_none() {
             return row;
         }
@@ -1551,6 +1580,7 @@ impl Explorer {
     fn header(&mut self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let (cols, slot) = (self.columns_for(), self.app.active);
         let deep = self.app.deep.is_some();
+        let binned = is_trash(&self.app.dir());
         let mut header = div()
             .flex()
             .flex_none()
@@ -1572,8 +1602,8 @@ impl Explorer {
             }));
         for (i, (label, by)) in [
             ("Nombre", Sort::Name),
-            ("Fecha de modificación", Sort::Date),
-            (if deep { "Carpeta" } else { "Tipo" }, Sort::Kind),
+            (if binned { "Eliminado" } else { "Fecha de modificación" }, Sort::Date),
+            (if binned { "Ubicación original" } else if deep { "Carpeta" } else { "Tipo" }, Sort::Kind),
             ("Tamaño", Sort::Size),
         ]
         .into_iter()
@@ -1629,6 +1659,9 @@ impl Explorer {
         let (dx, closed, leaving) = self.exit_motion();
         let deep = self.app.deep.is_some();
         let cols = self.columns_for();
+        let binned = is_trash(&self.app.dir());
+        let bin = self.app.trash.clone();
+        let bin = bin.lock().unwrap();
         range
             .filter_map(|row| {
                 let e = &self.app.entries[*self.rows.get(row)?];
@@ -1639,6 +1672,7 @@ impl Explorer {
                 let name = shown_name(&e.name);
                 let thumb = (!e.is_dir && extras::has_thumbnail(&e.path)).then(|| self.app.thumbs.get(&e.path)).flatten();
                 let third = match e.path.parent() {
+                    _ if binned => bin.get(&e.path).map(|i| i.original_parent.display().to_string()).unwrap_or_default(),
                     Some(parent) if deep => parent.display().to_string(),
                     _ => e.kind(),
                 };
@@ -2189,6 +2223,7 @@ impl Explorer {
             Dialog::NewFolder(_) => "Nueva carpeta",
             Dialog::BulkRename(..) => "Cambiar varios nombres",
             Dialog::Delete(_) => "Eliminar",
+            Dialog::Purge(_) => "Eliminar para siempre",
             Dialog::Message(_) => "Aviso",
             Dialog::Conflict(..) => "Ya existe",
             Dialog::Properties(..) => "Propiedades",
@@ -2222,6 +2257,11 @@ impl Explorer {
                 body = body
                     .child(div().child(format!("¿Mover {what} a la papelera?")))
                     .child(small("En discos sin papelera (USB o red) puede borrarse para siempre.".into()));
+            }
+            Dialog::Purge(paths) => {
+                body = body
+                    .child(div().child(format!("¿Eliminar {} elementos para siempre?", paths.len())))
+                    .child(small("No se puede deshacer.".into()));
             }
             Dialog::Message(text) => {
                 body = body.child(div().id("aviso").max_h(px(260.0)).overflow_y_scroll().child(text.clone()));

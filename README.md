@@ -39,6 +39,7 @@ La versión anterior, sobre egui, es el primer commit del historial.
 - Ante nombres repetidos se elige: reemplazar, conservar ambos u omitir. Nada se sobrescribe sin
   preguntar, y lo reemplazado va a la papelera.
 - Eliminar manda a la papelera. En discos sin papelera (USB o red) puede borrarse para siempre.
+- **Papelera** en el panel lateral: ver, restaurar, eliminar para siempre y vaciar.
 - `Ctrl+Z` deshace movimientos y cambios de nombre.
 - Cambiar varios nombres a la vez con `{n}` (número) y `{nombre}` (nombre actual).
 - Arrastrar y soltar dentro del explorador (`Ctrl` copia en vez de mover). Al esperar sobre una
