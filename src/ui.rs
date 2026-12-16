@@ -286,6 +286,11 @@ fn shell_item(view: &WeakEntity<Explorer>, label: &str, enabled: bool, id: u32, 
     })
 }
 
+// Los dibujos de Lucide para los desplegables: la librería solo pinta en ellos SVG, y el paquete de iconos
+// que se incluye no trae estos dos.
+const IMAGE_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>"#;
+const TAG_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/></svg>"#;
+
 /// Las filas de desplegable las dibuja la librería con un alto fijo (26 px), menor que el de las nuestras
 /// (32). Respeta el tamaño de un icono que se le dé, así que se le pone uno invisible de 32 de alto y
 /// ancho cero. Las demás filas llevan `no_column` para que la columna de iconos que la librería reserva
@@ -390,8 +395,8 @@ enum MenuPart {
     Separator,
     /// Icono, texto, atajo, acción y, si es destructiva, su color.
     Entry(Lucide, SharedString, SharedString, Action, Option<u32>),
-    /// Un desplegable propio.
-    Group(SharedString, Vec<MenuPart>),
+    /// Un desplegable propio y, si lleva, su icono (el dibujo en SVG).
+    Group(SharedString, Option<&'static [u8]>, Vec<MenuPart>),
     Windows(Vec<shellmenu::Entry>),
     /// Entradas de Windows puestas directamente en el menú (el "Nuevo ▸" del hueco).
     Shell(Vec<shellmenu::Entry>),
@@ -475,10 +480,15 @@ fn assemble(mut menu: PopupMenu, parts: Vec<MenuPart>, view: &WeakEntity<Explore
         menu = match part {
             MenuPart::Separator => menu.separator(),
             MenuPart::Entry(icon, label, shortcut, action, color) => menu.item(menu_item_colored(view, icon, label, shortcut, action, color)),
-            MenuPart::Group(label, inner) => {
+            MenuPart::Group(label, drawing, inner) => {
                 let view = view.clone();
-                let label = indented(&label);
-                menu.submenu_with_icon(Some(tall_icon()), label, window, cx, move |m, w, c| assemble(m, inner.clone_parts(), &view, w, c))
+                // Las demás filas empiezan 4 px más adentro (la columna de iconos vacía y su separación): el
+                // dibujo se corre lo mismo. Sin dibujo, los dos huecos.
+                let (icon, label) = match drawing {
+                    Some(svg) => (tall_icon().data(svg).w(px(15.0)).ml(px(4.0)), format!("\u{2002}\u{200A}{label}")),
+                    None => (tall_icon(), indented(&label)),
+                };
+                menu.submenu_with_icon(Some(icon), label, window, cx, move |m, w, c| assemble(m, inner.clone_parts(), &view, w, c))
             }
             MenuPart::Shell(items) => shell_items(menu, &items, view, window, cx),
             // Las de Windows van aparte, en un submenú: así el menú propio sigue corto.
@@ -509,7 +519,7 @@ impl MenuPart {
         match self {
             MenuPart::Separator => MenuPart::Separator,
             MenuPart::Entry(i, l, s, a, c) => MenuPart::Entry(*i, l.clone(), s.clone(), a.clone(), *c),
-            MenuPart::Group(l, inner) => MenuPart::Group(l.clone(), inner.clone_parts()),
+            MenuPart::Group(l, d, inner) => MenuPart::Group(l.clone(), *d, inner.clone_parts()),
             MenuPart::Windows(items) => MenuPart::Windows(items.clone()),
             MenuPart::Shell(items) => MenuPart::Shell(items.clone()),
         }
@@ -1133,7 +1143,7 @@ impl Explorer {
                 .map(|&(name, ext)| MenuPart::Entry(Lucide::Image, name.into(), SharedString::default(), Action::Convert(ext), None))
                 .collect();
             let after_compress = parts.iter().position(|p| matches!(p, MenuPart::Entry(_, _, _, Action::Compress, _)));
-            parts.insert(after_compress.map_or(parts.len(), |i| i + 1), MenuPart::Group("Convertir a".into(), formats));
+            parts.insert(after_compress.map_or(parts.len(), |i| i + 1), MenuPart::Group("Convertir a".into(), Some(IMAGE_ICON), formats));
         }
         parts
     }
@@ -1171,7 +1181,7 @@ impl Explorer {
                 config::Slot::Group { name, items, .. } => {
                     let inner = self.parts_of(items, path);
                     if !inner.is_empty() {
-                        parts.push(MenuPart::Group(name.clone().into(), inner));
+                        parts.push(MenuPart::Group(name.clone().into(), None, inner));
                     }
                 }
             }
@@ -1184,7 +1194,7 @@ impl Explorer {
                 tags.push(dot("Quitar etiqueta", None, None));
             }
             let windows = parts.iter().position(|p| matches!(p, MenuPart::Windows(_)));
-            parts.insert(windows.unwrap_or(parts.len()), MenuPart::Group("Etiqueta".into(), tags));
+            parts.insert(windows.unwrap_or(parts.len()), MenuPart::Group("Etiqueta".into(), Some(TAG_ICON), tags));
         }
         parts
     }
