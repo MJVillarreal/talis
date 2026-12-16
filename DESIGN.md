@@ -80,6 +80,7 @@ Reutilizar antes de crear:
 | Fila de menú | `menu_item`, `menu_item_colored` (`ui.rs`) | Icono de 15, 12 de separación, atajo a la derecha |
 | Orden de Windows en el menú | `shell_item` (`ui.rs`) | Icono de 15, 8 de separación |
 | Punto de etiqueta | `tag_dot` (`ui.rs`) | 8 × 8 |
+| Pestaña | en `title_bar` (`ui.rs`) | Inactiva `field`, con el ratón `hover`, actual `selected` |
 | Marca de OneDrive | `cloud_mark` (`ui.rs`) | Icono de 13: nube, visto o doble visto |
 | Título de grupo | en `detail_rows` (`ui.rs`) | Alto de fila, 12,5 SemiBold en `accent_text` |
 | Icono de carpeta, archivo, disco | `theme::icon` | |

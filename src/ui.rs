@@ -26,6 +26,8 @@ mod settings;
 use theme::{Palette, lucide};
 
 const ROW: f32 = 34.0;
+/// Margen a los lados de la lista. También responde: desde ahí se selecciona con el recuadro.
+const EDGE: f32 = 12.0;
 
 /// Un título de grupo intercalado en la lista: en qué línea va, delante de qué fila y qué dice.
 struct Header {
@@ -1128,13 +1130,15 @@ impl Explorer {
         let start = *marquee.start.get_or_insert_with(|| relative(press));
         let end = relative(mouse);
         let base = marquee.base.clone();
-        let (cols, cell, gap) = match self.app.grid {
-            true => (self.app.grid_cols.max(1), (self.cell_width(), self.app.icon_size + 54.0), 4.0),
-            false => (1, (f32::from(area.size.width), ROW), 0.0),
+        // En la lista una fila se toca también desde los márgenes; en iconos solo por sus celdas.
+        let (cols, cell, gap, edge) = match self.app.grid {
+            true => (self.app.grid_cols.max(1), (self.cell_width(), self.app.icon_size + 54.0), 4.0, 0.0),
+            false => (1, (f32::from(area.size.width) + 2.0 * EDGE, ROW), 0.0, EDGE),
         };
+        let widened = |(x, y): (f32, f32)| (x + edge, y);
         // Los títulos de grupo ocupan línea pero no se seleccionan.
         let lines = self.rows.len() + self.headers.len();
-        let hit: Vec<usize> = swept(start, end, lines, cols, cell, gap).into_iter().filter_map(|line| line_at(&self.headers, line).err()).collect();
+        let hit: Vec<usize> = swept(widened(start), widened(end), lines, cols, cell, gap).into_iter().filter_map(|line| line_at(&self.headers, line).err()).collect();
         let mut selected = base;
         for &row in &hit {
             let path = &self.app.entries[self.rows[row]].path;
@@ -1147,7 +1151,7 @@ impl Explorer {
         if let (Some(&first), Some(&last)) = (hit.first(), hit.last()) {
             (self.app.anchor, self.app.cursor) = (first, last);
         }
-        let corner = |(x, y): (f32, f32)| point(px(x), px(y) + offset.y);
+        let corner = |(x, y): (f32, f32)| point(px(x + EDGE), px(y) + offset.y);
         let (a, b) = (corner(start), corner(end));
         Some(Bounds::from_corners(point(a.x.min(b.x), a.y.min(b.y)), point(a.x.max(b.x), a.y.max(b.y))))
     }
@@ -1224,7 +1228,7 @@ impl Explorer {
             let groups = Group::ALL
                 .iter()
                 .map(|&(group, name)| {
-                    let icon = if self.app.group == group { Lucide::CircleDot } else { Lucide::Circle };
+                    let icon = if self.app.group == group { Lucide::CircleCheckBig } else { Lucide::Circle };
                     MenuPart::Entry(icon, name.into(), SharedString::default(), Action::GroupBy(group), None)
                 })
                 .collect();
@@ -1314,13 +1318,17 @@ impl Explorer {
                 .justify_center()
                 .size(px(20.0))
                 .rounded(px(6.0))
-                .hover(|s| s.bg(rgb(p.selected)))
+                // Sobre la pestaña actual (ya `selected`) el resalte tiene que ser otro.
+                .hover({
+                    let over = if active { p.field } else { p.selected };
+                    move |s| s.bg(rgb(over))
+                })
                 .child(lucide(Lucide::X, 13.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.act(Action::CloseTab(i), cx);
                 }));
-            let (ghost, over) = (name.to_string(), p.selected);
+            let (ghost, over) = (name.to_string(), theme::drop_wash(p));
             let tab = div()
                 .id(("pestaña", i))
                 .group(group.clone())
@@ -1339,8 +1347,9 @@ impl Explorer {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(if active { p.text } else { p.dim }))
                 .map(|t| match active {
-                    true => t.bg(rgb(p.field)),
-                    false => t.hover(|s| s.bg(rgb(p.hover))),
+                    true => t.bg(rgb(p.selected)),
+                    // Con fondo también las demás: sin él no se ve dónde acaba cada una.
+                    false => t.bg(rgb(p.field)).hover(|s| s.bg(rgb(p.hover))),
                 })
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 // La × solo aparece en la pestaña actual o bajo el puntero.
@@ -1369,7 +1378,7 @@ impl Explorer {
                     let what = ghost.clone();
                     move |_, at, _, cx| cx.new(|_| Ghost { what: what.clone(), at, plain: true })
                 })
-                .drag_over::<DragTab>(move |s, _, _, _| s.bg(rgb(over)))
+                .drag_over::<DragTab>(move |s, _, _, _| s.bg(over))
                 .on_drop(cx.listener(move |this, from: &DragTab, _, cx| this.act(Action::MoveTab(from.0, i), cx)));
             tabs = tabs.child(self.droppable(tab, path, cx));
         }
@@ -2388,7 +2397,7 @@ impl Explorer {
             .min_h_0()
             .overflow_hidden()
             .child(zoom)
-            .child(list.track_scroll(&self.scroll).size_full())
+            .child(div().size_full().px(px(EDGE)).child(list.track_scroll(&self.scroll).size_full()))
             .when_some(frame_of, |d, r| {
                 let mut fill: gpui::Hsla = rgb(p.accent).into();
                 fill.a = 0.18;
@@ -2430,7 +2439,8 @@ impl Explorer {
                 let beside = this.app.grid
                     && f32::from(at.x - bounds.left()) > this.app.grid_cols as f32 * (this.app.view_width / this.app.grid_cols.max(1) as f32);
                 let _ = window;
-                if y > lines as f32 * cell || beside {
+                let margin = at.x < bounds.left() || at.x > bounds.right();
+                if y > lines as f32 * cell || beside || margin {
                     this.app.selected.clear();
                     cx.notify();
                 }
@@ -2471,10 +2481,9 @@ impl Explorer {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .px(px(12.0))
             .pt(px(8.0 + 16.0 * (1.0 - eased)))
-            .when_some(self.app.error.clone(), |d, error| d.child(div().text_color(rgb(p.danger)).child(error)))
-            .when(!self.app.grid, |d| d.child(self.header(p, cx)))
+            .when_some(self.app.error.clone(), |d, error| d.child(div().px(px(EDGE)).text_color(rgb(p.danger)).child(error)))
+            .when(!self.app.grid, |d| d.child(div().flex().flex_col().flex_none().px(px(EDGE)).child(self.header(p, cx))))
             .when(self.rows.is_empty() && self.app.deep.is_some(), |d| {
                 let running = self.app.deep.as_ref().is_some_and(|s| !s.finished());
                 let message = if let Some(shown) = self.app.shown() {
@@ -2485,7 +2494,7 @@ impl Explorer {
                 } else if self.app.search_everywhere && self.app.index_pending {
                     "Indexando el equipo…".to_owned()
                 } else if running { "Buscando…".to_owned() } else { format!("Sin resultados para «{}»", self.app.search.trim()) };
-                d.child(div().px(px(8.0)).py(px(14.0)).text_size(px(13.0)).text_color(rgb(p.dim)).child(message))
+                d.child(div().px(px(EDGE + 8.0)).py(px(14.0)).text_size(px(13.0)).text_color(rgb(p.dim)).child(message))
             })
             .child(area)
     }
