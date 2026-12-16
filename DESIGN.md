@@ -95,6 +95,9 @@ Reuse before creating. The installer and the theme are in `shared/`; the rest ar
 row: their icon is an SVG included in `ui.rs` (`IMAGE_ICON`, `TAG_ICON`, `ARCHIVE_ICON`, `GROUP_ICON`), because
 the library's icon pack does not have them all and a missing path shows as a gap.
 
+**Talis Shot** draws its bar with GDI+ and the same palette (dark, over anyone's screen): bar `chrome` with radius 12,
+text in Inter Medium (TrueType, GDI+ cannot read OTF), 32 buttons with radius 8, chosen `accent`, under the mouse `hover`. The six drawing colors are content, not interface.
+
 ## Motion
 
 The base is **180 ms**, with ease-out (`1 - (1-t)³`).

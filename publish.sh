@@ -7,6 +7,7 @@ version="${2:?missing version, e.g. 0.2.0}"
 # One line per program of the suite: its name and the file of its installer.
 case "$app" in
     files) name="Talis Files"; setup=TalisFiles-Setup.exe ;;
+    shot) name="Talis Shot"; setup=TalisShot-Setup.exe ;;
     *) echo "unknown program: $app"; exit 1 ;;
 esac
 echo "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "invalid version: $version"; exit 1; }

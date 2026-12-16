@@ -1,0 +1,73 @@
+# Talis Shot
+
+Screenshots you can draw on, without opening a window: press **Print Screen**, choose the area, mark it up and paste
+it wherever you want. Part of the [Talis suite](../../README.md).
+
+**[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.0/TalisShot-Setup.exe)** `TalisShot-Setup.exe`,
+run it and choose whether it starts with Windows, so the shortcut always works.
+
+![The capture screen: a selected area with a marker, a covered key, a box, an arrow, text and the toolbar](docs/capture.png)
+
+**Everything stays editable** until you copy it: select what you placed to move, rotate or restyle it.
+
+![A rotated text selected, with the row of fonts under the toolbar](docs/editing.png)
+
+## Using it
+
+Press **Print Screen** and the desktop freezes. Drag to choose an area (a single click takes the whole monitor), draw
+on it and press `Ctrl+C`. A click on the icon next to the clock also captures.
+
+If another program holds Print Screen (Lightshot, OneDrive...), close it or turn that shortcut off in it: Talis Shot
+takes the key within a few seconds.
+
+## Features
+
+### Drawing
+- Pencil, line, arrow, box, text, marker and cover.
+- **Cover** paints a solid block over what must not be seen: a blur can be undone by someone patient, this cannot.
+- Six colors at hand, and the swatch with a plus makes any other, which is remembered.
+- The mouse wheel sets the thickness, and the cursor shows it before you draw.
+- `Shift` keeps lines and strokes at 45° steps, and boxes square.
+
+### Text
+- Fonts that come with every Windows: Segoe UI, Arial, Times New Roman, Consolas, Comic Sans MS and Impact.
+- Edited like anywhere else: select with the mouse, `Shift` + arrows or `Ctrl+A`; `Shift+Enter` starts a new line.
+- Click a text already written to edit it. Color, font and size apply to the whole text.
+
+### Changing what you placed
+- Click an element to select it (with no tool chosen, you can drag it at once).
+- Drag it to move it, pull the round handle above it to rotate it (`Shift` for steps of 15°), and pull its corners or
+  ends to resize it.
+- The color swatches and the wheel change it, `Delete` removes it.
+- Undo and redo cover all of it.
+
+## Shortcuts
+
+Rest the mouse on a button and it tells you its name and shortcut.
+
+| To | Press |
+|----|-------|
+| Capture | `Print Screen` |
+| Pencil, line, arrow, box, text, marker, cover | `P` `L` `A` `R` `T` `M` `H` |
+| Colors, and your own | `1` to `6`, and `7` |
+| Next font (while writing) | `Tab`, or `Shift+Tab` to go back |
+| Copy and close | `Ctrl+C` or `Enter` |
+| Save as PNG | `Ctrl+S` |
+| Undo, redo | `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z` |
+| Remove what is selected | `Delete` |
+| Select the whole monitor | `Ctrl+A` |
+| Leave | `Esc` or right click |
+
+## Good to know
+
+- **Nothing leaves your computer:** there is no upload and no account.
+- It speaks English, or Spanish when Windows is in Spanish.
+- It updates itself from its menu next to the clock, and is removed from *Installed apps* in Windows.
+- The screen is frozen as it is when the shortcut is pressed; the mouse pointer is not included.
+- Emoji cannot be typed yet.
+
+## Building
+
+`cargo build --release -p talis-shot` (see the [suite README](../../README.md#building-from-source) for the setup).
+The capture screen is drawn with Win32 and GDI+, so what you see is exactly what gets copied; only the installer
+uses GPUI.

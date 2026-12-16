@@ -1,0 +1,938 @@
+//! Painting with GDI and GDI+: the same code draws on the screen and on the image that is copied or saved.
+
+use std::ptr::null_mut;
+
+use lucide_icons::{Icon, LUCIDE_FONT_BYTES};
+use talis_shared::theme::{self, Palette};
+use talis_shared::i18n::tr;
+use windows_sys::Win32::{
+    Graphics::{Gdi::*, GdiPlus, GdiPlus::*},
+    UI::WindowsAndMessaging::{CreateIconIndirect, DestroyIcon, GetIconInfo, HCURSOR, ICONINFO},
+};
+
+// Ours, not the GDI+ ones with the same names.
+use crate::model::{Button, COLORS, Edit, Hsv, Point, Rect, Shape, Tool, arrow_head, FONTS, font_row, Grab, picker, point, shortcut, stroke_width, toolbar};
+
+pub fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+/// A picture in memory, 32 bits per pixel, top row first, that GDI can draw on.
+pub struct Dib {
+    pub dc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Dib {
+    pub fn new(width: i32, height: i32) -> Option<Dib> {
+        let (width, height) = (width.max(1), height.max(1));
+        unsafe {
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..std::mem::zeroed()
+            };
+            let dc = CreateCompatibleDC(null_mut());
+            let mut bits = null_mut();
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bitmap.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            let old = SelectObject(dc, bitmap);
+            Some(Dib { dc, bitmap, old, bits: bits.cast(), width, height })
+        }
+    }
+
+    pub fn pixels(&self) -> &[u32] {
+        unsafe { std::slice::from_raw_parts(self.bits, (self.width * self.height) as usize) }
+    }
+
+    pub fn pixels_mut(&mut self) -> &mut [u32] {
+        unsafe { std::slice::from_raw_parts_mut(self.bits, (self.width * self.height) as usize) }
+    }
+
+    /// Copies `from` of another picture to `at` in this one.
+    pub fn copy(&self, at: Point, source: &Dib, from: Rect) {
+        unsafe { BitBlt(self.dc, at.x, at.y, from.width(), from.height(), source.dc, from.left, from.top, SRCCOPY) };
+    }
+}
+
+impl Drop for Dib {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+/// GDI+ must be started once per process.
+pub fn start() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        let input = GdiplusStartupInput { GdiplusVersion: 1, ..std::mem::zeroed() };
+        let mut token = 0;
+        GdiplusStartup(&mut token, &input, null_mut());
+    });
+}
+
+fn argb(rgb: u32, alpha: u8) -> u32 {
+    u32::from(alpha) << 24 | rgb
+}
+
+/// A GDI+ drawing session over a device context, with smooth edges.
+pub struct Canvas {
+    graphics: *mut GpGraphics,
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        unsafe { GdipDeleteGraphics(self.graphics) };
+    }
+}
+
+impl Canvas {
+    pub fn over(dib: &Dib) -> Canvas {
+        start();
+        let mut graphics = null_mut();
+        unsafe {
+            GdipCreateFromHDC(dib.dc, &mut graphics);
+            GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+            GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAliasGridFit);
+        }
+        Canvas { graphics }
+    }
+
+    /// Nothing is painted outside `r` from here on; `None` removes the limit.
+    pub fn clip(&self, r: Option<Rect>) {
+        unsafe {
+            match r {
+                Some(r) => GdipSetClipRectI(self.graphics, r.left, r.top, r.width(), r.height(), CombineModeReplace),
+                None => GdipResetClip(self.graphics),
+            };
+        }
+    }
+
+    fn brush(&self, color: u32, paint: impl FnOnce(*mut GpBrush)) {
+        unsafe {
+            let mut brush = null_mut();
+            GdipCreateSolidFill(color, &mut brush);
+            paint(brush.cast());
+            GdipDeleteBrush(brush.cast());
+        }
+    }
+
+    fn pen(&self, color: u32, width: f32, paint: impl FnOnce(*mut GpPen)) {
+        unsafe {
+            let mut pen = null_mut();
+            GdipCreatePen1(color, width, UnitPixel, &mut pen);
+            GdipSetPenStartCap(pen, LineCapRound);
+            GdipSetPenEndCap(pen, LineCapRound);
+            GdipSetPenLineJoin(pen, LineJoinRound);
+            paint(pen);
+            GdipDeletePen(pen);
+        }
+    }
+
+    pub fn fill(&self, r: Rect, color: u32) {
+        self.brush(argb(color, 255), |b| unsafe {
+            GdipFillRectangleI(self.graphics, b, r.left, r.top, r.width(), r.height());
+        });
+    }
+
+    pub fn rounded(&self, r: Rect, radius: i32, color: u32) {
+        let d = (radius * 2).min(r.width()).min(r.height()).max(1);
+        self.brush(argb(color, 255), |b| unsafe {
+            let mut path = null_mut();
+            GdipCreatePath(FillModeAlternate, &mut path);
+            GdipAddPathArcI(path, r.left, r.top, d, d, 180.0, 90.0);
+            GdipAddPathArcI(path, r.right - d, r.top, d, d, 270.0, 90.0);
+            GdipAddPathArcI(path, r.right - d, r.bottom - d, d, d, 0.0, 90.0);
+            GdipAddPathArcI(path, r.left, r.bottom - d, d, d, 90.0, 90.0);
+            GdipClosePathFigure(path);
+            GdipFillPath(self.graphics, b, path);
+            GdipDeletePath(path);
+        });
+    }
+
+    pub fn dot(&self, center: Point, radius: i32, color: u32) {
+        self.brush(argb(color, 255), |b| unsafe {
+            GdipFillEllipseI(self.graphics, b, center.x - radius, center.y - radius, radius * 2, radius * 2);
+        });
+    }
+
+    fn line(&self, from: Point, to: Point, color: u32) {
+        self.stroke(&[from, to], 1, argb(color, 255));
+    }
+
+    pub fn frame(&self, r: Rect, width: f32, color: u32) {
+        self.pen(argb(color, 255), width, |p| unsafe {
+            GdipDrawRectangleI(self.graphics, p, r.left, r.top, r.width(), r.height());
+        });
+    }
+
+    fn stroke(&self, points: &[Point], width: i32, color: u32) {
+        let points: Vec<GdiPlus::Point> = points.iter().map(|p| GdiPlus::Point { X: p.x, Y: p.y }).collect();
+        if points.len() >= 2 {
+            self.pen(color, width as f32, |p| unsafe {
+                GdipDrawLinesI(self.graphics, p, points.as_ptr(), points.len() as i32);
+            });
+        }
+    }
+
+    /// A freehand stroke, rounded between the points the mouse reported.
+    fn curve(&self, points: &[Point], width: i32, color: u32) {
+        let points: Vec<GdiPlus::Point> = points.iter().map(|p| GdiPlus::Point { X: p.x, Y: p.y }).collect();
+        if points.len() >= 2 {
+            self.pen(color, width as f32, |p| unsafe {
+                GdipDrawCurve2I(self.graphics, p, points.as_ptr(), points.len() as i32, 0.5);
+            });
+        }
+    }
+
+    /// Text in a system font; `centered` puts its middle on `at`, otherwise `at` is its top left.
+    fn write(&self, text: &str, family: *mut GpFontFamily, size: f32, bold: bool, color: u32, at: Point, centered: bool) {
+        unsafe {
+            let mut font = null_mut();
+            GdipCreateFont(family, size, if bold { FontStyleBold } else { FontStyleRegular }, UnitPixel, &mut font);
+            let mut format = null_mut();
+            GdipCreateStringFormat(0, 0, &mut format);
+            if centered {
+                GdipSetStringFormatAlign(format, StringAlignmentCenter);
+                GdipSetStringFormatLineAlign(format, StringAlignmentCenter);
+            }
+            let text = wide(text);
+            // A zero size means no wrapping and no limit.
+            let layout = RectF { X: at.x as f32, Y: at.y as f32, Width: 0.0, Height: 0.0 };
+            self.brush(argb(color, 255), |b| {
+                GdipDrawString(self.graphics, text.as_ptr(), -1, font, &layout, format, b);
+            });
+            GdipDeleteStringFormat(format);
+            GdipDeleteFont(font);
+        }
+    }
+
+    /// Text in one of the fonts that can be typed with.
+    pub fn text(&self, text: &str, font: usize, size: f32, color: u32, at: Point, centered: bool) {
+        unsafe {
+            let mut family = null_mut();
+            GdipCreateFontFamilyFromName(wide(FONTS[font]).as_ptr(), null_mut(), &mut family);
+            // Impact is heavy already: making it bold only smears it.
+            self.write(text, family, size, FONTS[font] != "Impact", color, at, centered);
+            GdipDeleteFontFamily(family);
+        }
+    }
+
+    /// Text of the interface, in Inter like the rest of the suite, centered on `at`.
+    fn label(&self, text: &str, size: f32, color: u32, at: Point) {
+        self.write(text, inter_family(), size, false, color, at, true);
+    }
+
+    /// A text shape, line by line from `at`.
+    fn typed(&self, shape: &Shape, at: Point) {
+        Type::with(self.graphics, shape, |t| {
+            for (row, line) in shape.text.split('\n').enumerate() {
+                let line: Vec<u16> = line.encode_utf16().collect();
+                if line.is_empty() {
+                    continue;
+                }
+                let layout = RectF { X: at.x as f32, Y: (at.y + row as i32 * t.line_height()) as f32, Width: 0.0, Height: 0.0 };
+                self.brush(argb(shape.color, 255), |b| unsafe {
+                    GdipDrawString(self.graphics, line.as_ptr(), line.len() as i32, t.font, &layout, t.format, b);
+                });
+            }
+        });
+    }
+
+    /// The marks of a text being written: behind it what is selected, over it the cursor.
+    fn editing(&self, shape: &Shape, edit: Edit, caret: bool, behind: bool) {
+        let (places, height) = cursors(shape);
+        if behind {
+            let range = edit.selected();
+            for (i, c) in shape.text.chars().enumerate() {
+                if range.contains(&i) {
+                    // A selected line break shows as a narrow mark at the end of its line.
+                    let right = if c == '\n' { places[i].x + height / 4 } else { places[i + 1].x };
+                    self.brush(argb(theme::palette(true).accent_text, 110), |b| unsafe {
+                        GdipFillRectangleI(self.graphics, b, places[i].x, places[i].y, right - places[i].x, height);
+                    });
+                }
+            }
+        } else if caret && let Some(at) = places.get(edit.at) {
+            self.fill(Rect::sized(at.x, at.y, 2, height), shape.color);
+        }
+    }
+
+    /// A Lucide icon centered on `at`.
+    pub fn icon(&self, icon: Icon, size: f32, color: u32, at: Point) {
+        let text = wide(&char::from(icon).to_string());
+        unsafe {
+            let mut path = null_mut();
+            GdipCreatePath(FillModeAlternate, &mut path);
+            let layout = RectF { X: 0.0, Y: 0.0, Width: 0.0, Height: 0.0 };
+            GdipAddPathString(path, text.as_ptr(), -1, icon_family(), FontStyleRegular, size, &layout, std::ptr::null());
+            let mut drawn = RectF { X: 0.0, Y: 0.0, Width: 0.0, Height: 0.0 };
+            GdipGetPathWorldBounds(path, &mut drawn, std::ptr::null(), std::ptr::null());
+            let mut matrix = null_mut();
+            GdipCreateMatrix2(1.0, 0.0, 0.0, 1.0, at.x as f32 - drawn.X - drawn.Width / 2.0, at.y as f32 - drawn.Y - drawn.Height / 2.0, &mut matrix);
+            GdipTransformPath(path, matrix);
+            self.brush(argb(color, 255), |b| {
+                GdipFillPath(self.graphics, b, path);
+            });
+            GdipDeleteMatrix(matrix);
+            GdipDeletePath(path);
+        }
+    }
+
+    /// Paints with everything turned `degrees` around `center`.
+    fn turned(&self, center: Point, degrees: f32, paint: impl FnOnce()) {
+        unsafe {
+            let (x, y) = (center.x as f32, center.y as f32);
+            GdipTranslateWorldTransform(self.graphics, x, y, MatrixOrderPrepend);
+            GdipRotateWorldTransform(self.graphics, degrees, MatrixOrderPrepend);
+            GdipTranslateWorldTransform(self.graphics, -x, -y, MatrixOrderPrepend);
+            paint();
+            GdipResetWorldTransform(self.graphics);
+        }
+    }
+
+    /// What was drawn over the capture, moved by `offset`.
+    pub fn shape(&self, shape: &Shape, offset: Point) {
+        let pivot = shape.pivot();
+        self.turned(point(pivot.x + offset.x, pivot.y + offset.y), shape.angle, || self.flat(shape, offset));
+    }
+
+    fn flat(&self, shape: &Shape, offset: Point) {
+        let points: Vec<Point> = shape.points.iter().map(|p| point(p.x + offset.x, p.y + offset.y)).collect();
+        let color = argb(shape.color, 255);
+        let Some(&start) = points.first() else { return };
+        let end = points.last().copied().unwrap_or(start);
+        match shape.tool {
+            Tool::Line => self.stroke(&points, shape.width, color),
+            Tool::Pencil => self.curve(&points, shape.width, color),
+            // Wide and see-through, so what is underneath can still be read.
+            Tool::Marker => self.curve(&points, stroke_width(Tool::Marker, shape.width), argb(shape.color, MARKER_ALPHA)),
+            Tool::Arrow => {
+                let (head, neck) = arrow_head(start, end, shape.width);
+                self.stroke(&[start, neck], shape.width, color);
+                let head: Vec<_> = head.iter().map(|p| GdiPlus::Point { X: p.x, Y: p.y }).collect();
+                self.brush(color, |b| unsafe {
+                    GdipFillPolygonI(self.graphics, b, head.as_ptr(), 3, FillModeAlternate);
+                });
+            }
+            Tool::Box => self.frame(Rect::between(start, end), shape.width as f32, shape.color),
+            // Solid: a blur or a mosaic can be undone.
+            Tool::Cover => self.fill(Rect::between(start, end), shape.color),
+            Tool::Text => self.typed(shape, start),
+        }
+    }
+}
+
+const MARKER_ALPHA: u8 = 90;
+
+/// How typed text is measured and drawn, so the cursor falls exactly between the letters.
+struct Type {
+    font: *mut GpFont,
+    format: *mut GpStringFormat,
+    graphics: *mut GpGraphics,
+}
+
+impl Type {
+    fn with<T>(graphics: *mut GpGraphics, shape: &Shape, run: impl FnOnce(&Type) -> T) -> T {
+        unsafe {
+            let (mut family, mut font, mut base, mut format) = (null_mut(), null_mut(), null_mut(), null_mut());
+            GdipCreateFontFamilyFromName(wide(FONTS[shape.font]).as_ptr(), null_mut(), &mut family);
+            // Impact is heavy already: making it bold only smears it.
+            let style = if FONTS[shape.font] == "Impact" { FontStyleRegular } else { FontStyleBold };
+            GdipCreateFont(family, text_size(shape.width), style, UnitPixel, &mut font);
+            GdipStringFormatGetGenericTypographic(&mut base);
+            GdipCloneStringFormat(base, &mut format);
+            let mut flags = 0;
+            GdipGetStringFormatFlags(format, &mut flags);
+            GdipSetStringFormatFlags(format, flags | StringFormatFlagsMeasureTrailingSpaces);
+            GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAlias);
+            let result = run(&Type { font, format, graphics });
+            GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAliasGridFit);
+            GdipDeleteStringFormat(format);
+            GdipDeleteFont(font);
+            GdipDeleteFontFamily(family);
+            result
+        }
+    }
+
+    fn width(&self, text: &[u16]) -> i32 {
+        let layout = RectF { X: 0.0, Y: 0.0, Width: 0.0, Height: 0.0 };
+        let mut bounds = RectF { X: 0.0, Y: 0.0, Width: 0.0, Height: 0.0 };
+        if !text.is_empty() {
+            unsafe { GdipMeasureString(self.graphics, text.as_ptr(), text.len() as i32, self.font, &layout, self.format, &mut bounds, null_mut(), null_mut()) };
+        }
+        bounds.Width.round() as i32
+    }
+
+    fn line_height(&self) -> i32 {
+        let mut height = 0.0;
+        unsafe { GdipGetFontHeight(self.font, self.graphics, &mut height) };
+        height.ceil() as i32
+    }
+
+    /// The top of the cursor before each character (and after the last), from the start of the text.
+    fn cursors(&self, text: &str) -> Vec<Point> {
+        let mut out = Vec::new();
+        for (row, line) in text.split('\n').enumerate() {
+            let y = row as i32 * self.line_height();
+            let mut before = Vec::new();
+            out.push(point(0, y));
+            for c in line.chars() {
+                before.extend(c.encode_utf16(&mut [0; 2]).iter());
+                out.push(point(self.width(&before), y));
+            }
+        }
+        out
+    }
+}
+
+/// The cursor positions of a text on screen and the height of its lines.
+fn cursors(shape: &Shape) -> (Vec<Point>, i32) {
+    start();
+    let Some(scratch) = Dib::new(1, 1) else { return (Vec::new(), 0) };
+    let canvas = Canvas::over(&scratch);
+    let origin = shape.points[0];
+    let (places, height) = Type::with(canvas.graphics, shape, |t| (t.cursors(&shape.text), t.line_height()));
+    (places.iter().map(|p| point(origin.x + p.x, origin.y + p.y)).collect(), height)
+}
+
+/// The box of an element before turning, with a little air.
+fn bounds(shape: &Shape) -> Rect {
+    if shape.tool != Tool::Text {
+        return shape.around().inflate(stroke_width(shape.tool, shape.width) / 2 + 4);
+    }
+    let (places, height) = cursors(shape);
+    let start = shape.points[0];
+    let right = places.iter().map(|c| c.x).max().unwrap_or(start.x);
+    let bottom = places.last().map_or(start.y, |c| c.y) + height;
+    Rect { left: start.x, top: start.y, right: right.max(start.x + 10), bottom }.inflate(4)
+}
+
+/// The middle of the box, before turning: what an element is rotated around by hand.
+pub fn middle(shape: &Shape) -> Point {
+    let r = bounds(shape);
+    point((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+}
+
+/// The frame of a selected element on screen and where it can be pulled from.
+pub fn handles(shape: &Shape, scale: f32) -> ([Point; 4], Vec<(Grab, Point)>) {
+    let r = bounds(shape);
+    let corners = [point(r.left, r.top), point(r.right, r.top), point(r.right, r.bottom), point(r.left, r.bottom)].map(|p| shape.shown(p));
+    let knob = shape.shown(point((r.left + r.right) / 2, r.top - (22.0 * scale) as i32));
+    let mut grips = vec![(Grab::Rotate, knob)];
+    match shape.tool {
+        // A text grows with the wheel.
+        Tool::Text => {}
+        Tool::Line | Tool::Arrow => grips.extend(shape.points.iter().take(2).enumerate().map(|(i, &p)| (Grab::End(i), shape.shown(p)))),
+        _ => grips.extend(corners.iter().enumerate().map(|(i, &p)| (Grab::Corner(i), p))),
+    }
+    (corners, grips)
+}
+
+/// Is `p` on the letters of this text (or right beside them)?
+pub fn on_text(shape: &Shape, p: Point) -> bool {
+    shape.tool == Tool::Text && bounds(shape).inflate(1).contains(shape.local(p))
+}
+
+/// The cursor position closest to `p`: its line first, then across it.
+pub fn text_index(shape: &Shape, p: Point) -> usize {
+    let p = shape.local(p);
+    let (places, height) = cursors(shape);
+    let far = |c: &Point| (((c.y + height / 2 - p.y).abs() / height.max(1)), (c.x - p.x).abs());
+    places.iter().enumerate().min_by_key(|(_, c)| far(c)).map_or(0, |c| c.0)
+}
+
+/// A mouse cursor that is the tip of the stroke (its size and color) with the tool beside it.
+pub fn brush_cursor(tool: Tool, width: i32, color: u32) -> HCURSOR {
+    start();
+    let radius = (stroke_width(tool, width) / 2).max(2);
+    let side = radius * 2 + 28;
+    let hot = radius + 3;
+    unsafe {
+        let mut bitmap = null_mut();
+        const ARGB_32: i32 = 0x26200a;
+        GdipCreateBitmapFromScan0(side, side, 0, ARGB_32, std::ptr::null(), &mut bitmap);
+        let mut graphics = null_mut();
+        GdipGetImageGraphicsContext(bitmap.cast(), &mut graphics);
+        GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+        let canvas = Canvas { graphics };
+        let center = point(hot, hot);
+        let alpha = if tool == Tool::Marker { MARKER_ALPHA } else { 255 };
+        canvas.brush(argb(color, alpha), |b| {
+            GdipFillEllipseI(graphics, b, hot - radius, hot - radius, radius * 2, radius * 2);
+        });
+        // A light ring and a dark one around it: visible over anything.
+        for (grow, ring) in [(1, 0xffffff), (2, 0x000000)] {
+            let r = radius + grow;
+            canvas.pen(argb(ring, 200), 1.0, |p| {
+                GdipDrawEllipseI(graphics, p, center.x - r, center.y - r, r * 2, r * 2);
+            });
+        }
+        let beside = point(hot + radius + 10, hot + radius + 10);
+        canvas.icon(button_icon(Button::Tool(tool)), 17.0, 0x000000, point(beside.x + 1, beside.y + 1));
+        canvas.icon(button_icon(Button::Tool(tool)), 16.0, 0xffffff, beside);
+        drop(canvas);
+        let mut icon = null_mut();
+        GdipCreateHICONFromBitmap(bitmap, &mut icon);
+        GdipDisposeImage(bitmap.cast());
+        let mut info: ICONINFO = std::mem::zeroed();
+        GetIconInfo(icon, &mut info);
+        (info.fIcon, info.xHotspot, info.yHotspot) = (0, hot as u32, hot as u32);
+        let cursor = CreateIconIndirect(&info);
+        DeleteObject(info.hbmColor);
+        DeleteObject(info.hbmMask);
+        DestroyIcon(icon);
+        cursor
+    }
+}
+
+/// Letter height for a line width, so the wheel changes both.
+pub fn text_size(width: i32) -> f32 {
+    12.0 + width as f32 * 3.0
+}
+
+/// The suite's text font, in the TrueType version GDI+ can read.
+static INTER: &[u8] = include_bytes!("../../../shared/assets/fonts/Inter-Medium.ttf");
+
+/// The bundled icon font, loaded once.
+fn icon_family() -> *mut GpFontFamily {
+    static FAMILY: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    load(&FAMILY, LUCIDE_FONT_BYTES)
+}
+
+fn inter_family() -> *mut GpFontFamily {
+    static FAMILY: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    load(&FAMILY, INTER)
+}
+
+/// The family of a font embedded in the program.
+fn load(family: &std::sync::OnceLock<usize>, bytes: &'static [u8]) -> *mut GpFontFamily {
+    *family.get_or_init(|| unsafe {
+        let mut collection = null_mut();
+        GdipNewPrivateFontCollection(&mut collection);
+        GdipPrivateAddMemoryFont(collection, bytes.as_ptr().cast(), bytes.len() as i32);
+        let (mut family, mut found) = (null_mut(), 0);
+        GdipGetFontCollectionFamilyList(collection, 1, &mut family, &mut found);
+        family as usize
+    }) as *mut GpFontFamily
+}
+
+/// What the screen shows while capturing.
+pub struct Scene<'a> {
+    pub selection: Option<Rect>,
+    /// The shape being drawn or written; the finished ones are already in `base`.
+    pub active: Option<&'a Shape>,
+    /// The cursor of the text being written and whether it is in the visible half of its blink.
+    pub edit: Option<(Edit, bool)>,
+    /// The element being drawn is selected (not written): its frame and handles, at this screen scale.
+    pub picked: Option<f32>,
+    pub tool: Option<Tool>,
+    pub color: u32,
+    /// The color kept in the picker's swatch.
+    pub custom: u32,
+    /// The picker's place, screen scale and choice, if open.
+    pub picker: Option<(Point, f32, Hsv)>,
+    pub hovered: Option<Button>,
+    /// There are steps to undo and to redo.
+    pub history: (bool, bool),
+    /// The row of fonts, when writing: its place, screen scale, the chosen one and the one under the mouse.
+    pub fonts: Option<(Point, f32, usize, Option<usize>)>,
+    /// The height to name the hovered button at, once the mouse has stayed on it.
+    pub tip: Option<i32>,
+    /// The bar's place and its screen scale; none while the mouse is drawing or selecting.
+    pub bar: Option<(Point, f32)>,
+}
+
+/// Rebuilds `damage` of the screen. `base` is the capture with the finished shapes, `dim` the darkened capture.
+pub fn scene(back: &Dib, base: &Dib, dim: &Dib, damage: Rect, scene: &Scene) {
+    back.copy(point(damage.left, damage.top), dim, damage);
+    let Some(selection) = scene.selection else { return };
+    let lit = selection.within(damage);
+    back.copy(point(lit.left, lit.top), base, lit);
+    let canvas = Canvas::over(back);
+    let p: Palette = theme::palette(true);
+    if let Some(shape) = scene.active {
+        canvas.clip(Some(selection));
+        if let Some((edit, caret)) = scene.edit {
+            let pivot = shape.pivot();
+            canvas.turned(pivot, shape.angle, || canvas.editing(shape, edit, caret, true));
+            canvas.shape(shape, point(0, 0));
+            canvas.turned(pivot, shape.angle, || canvas.editing(shape, edit, caret, false));
+        } else {
+            canvas.shape(shape, point(0, 0));
+        }
+        canvas.clip(None);
+    }
+    let scale = scene.bar.map_or(1.0, |b| b.1);
+    canvas.frame(selection, 1.0, p.accent_text);
+    let (xs, ys) = ([selection.left, (selection.left + selection.right) / 2, selection.right], [selection.top, (selection.top + selection.bottom) / 2, selection.bottom]);
+    for (i, &x) in xs.iter().enumerate() {
+        for (j, &y) in ys.iter().enumerate() {
+            if (i, j) != (1, 1) {
+                canvas.dot(point(x, y), (4.0 * scale) as i32, p.accent_text);
+            }
+        }
+    }
+    if let (Some(shape), Some(scale)) = (scene.active, scene.picked) {
+        let (corners, grips) = handles(shape, scale);
+        for i in 0..4 {
+            canvas.line(corners[i], corners[(i + 1) % 4], p.accent_text);
+        }
+        let top = point((corners[0].x + corners[1].x) / 2, (corners[0].y + corners[1].y) / 2);
+        for (grab, at) in grips {
+            if grab == Grab::Rotate {
+                canvas.line(top, at, p.accent_text);
+            }
+            canvas.dot(at, (5.0 * scale) as i32, p.accent_text);
+            canvas.dot(at, (3.0 * scale) as i32, 0xffffff);
+        }
+    }
+    // The size of the capture, over its top left corner.
+    let label = format!("{} x {}", selection.width(), selection.height());
+    let tag = Rect::sized(selection.left, (selection.top - (26.0 * scale) as i32).max(0), ((label.len() as f32 * 7.5 + 14.0) * scale) as i32, (20.0 * scale) as i32);
+    canvas.rounded(tag, (6.0 * scale) as i32, p.chrome);
+    canvas.label(&label, 12.0 * scale, p.text, point((tag.left + tag.right) / 2, (tag.top + tag.bottom) / 2));
+
+    let Some((at, scale)) = scene.bar else { return };
+    let (width, height, places) = toolbar(scale);
+    canvas.rounded(Rect::sized(at.x, at.y, width, height), (12.0 * scale) as i32, p.chrome);
+    for (button, r) in places {
+        let off = (button == Button::Undo && !scene.history.0) || (button == Button::Redo && !scene.history.1);
+        let r = Rect::sized(at.x + r.left, at.y + r.top, r.width(), r.height());
+        let middle = point((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let swatch = match button {
+            Button::Color(i) => Some((COLORS[i], COLORS[i] == scene.color)),
+            Button::Mix => Some((scene.custom, !COLORS.contains(&scene.color))),
+            _ => None,
+        };
+        if let Some((color, chosen)) = swatch {
+            // A ring marks the chosen color.
+            if chosen {
+                canvas.dot(middle, (9.0 * scale) as i32, p.text);
+                canvas.dot(middle, (7.5 * scale) as i32, p.chrome);
+            }
+            canvas.dot(middle, (6.0 * scale) as i32, color);
+            // A plus: here any color can be made.
+            if button == Button::Mix {
+                canvas.icon(Icon::Plus, 9.0 * scale, if Hsv::of(color).v > 0.6 { 0x000000 } else { 0xffffff }, middle);
+            }
+            continue;
+        }
+        let active = matches!(button, Button::Tool(t) if Some(t) == scene.tool);
+        if active || scene.hovered == Some(button) && !off {
+            canvas.rounded(r, (8.0 * scale) as i32, if active { p.accent } else { p.hover });
+        }
+        // Halfway to the bar's own color: there is nothing to step to.
+        let faded = ((p.dim & 0xfefefe) >> 1) + ((p.chrome & 0xfefefe) >> 1);
+        let color = if off { faded } else if active { p.on_accent } else { p.text };
+        canvas.icon(button_icon(button), 17.0 * scale, color, middle);
+    }
+    if let Some((at, scale, chosen, hovered)) = scene.fonts {
+        let (width, height, places) = font_row(scale);
+        canvas.rounded(Rect::sized(at.x, at.y, width, height), (12.0 * scale) as i32, p.chrome);
+        for (i, r) in places.into_iter().enumerate() {
+            let r = Rect::sized(at.x + r.left, at.y + r.top, r.width(), r.height());
+            if i == chosen {
+                canvas.rounded(r, (8.0 * scale) as i32, p.accent);
+            } else if hovered == Some(i) {
+                canvas.rounded(r, (8.0 * scale) as i32, p.hover);
+            }
+            // Each name in its own letters.
+            canvas.text(FONTS[i], i, 12.5 * scale, if i == chosen { p.on_accent } else { p.text }, point((r.left + r.right) / 2, (r.top + r.bottom) / 2), true);
+        }
+    }
+    if let Some((at, scale, hsv)) = scene.picker {
+        color_picker(back, &canvas, &p, at, scale, hsv);
+    }
+    if let (Some(button), Some(y)) = (scene.hovered, scene.tip) {
+        tooltip(&canvas, &p, at, scale, button, y);
+    }
+}
+
+fn name(button: Button) -> &'static str {
+    match button {
+        Button::Tool(Tool::Pencil) => tr("Pencil", "Lápiz"),
+        Button::Tool(Tool::Line) => tr("Line", "Línea"),
+        Button::Tool(Tool::Arrow) => tr("Arrow", "Flecha"),
+        Button::Tool(Tool::Box) => tr("Box", "Recuadro"),
+        Button::Tool(Tool::Text) => tr("Text", "Texto"),
+        Button::Tool(Tool::Marker) => tr("Marker", "Resaltador"),
+        Button::Tool(Tool::Cover) => tr("Cover", "Tapar"),
+        Button::Color(_) => tr("Color", "Color"),
+        Button::Mix => tr("Custom color", "Otro color"),
+        Button::Undo => tr("Undo", "Deshacer"),
+        Button::Redo => tr("Redo", "Rehacer"),
+        Button::Copy => tr("Copy", "Copiar"),
+        Button::Save => tr("Save", "Guardar"),
+        Button::Close => tr("Close", "Cerrar"),
+    }
+}
+
+/// "Arrow (A)" centered on the button, without leaving the width of the bar.
+fn tooltip(canvas: &Canvas, p: &Palette, at: Point, scale: f32, button: Button, middle_y: i32) {
+    let (bar_width, _, places) = toolbar(scale);
+    let Some(&(_, r)) = places.iter().find(|b| b.0 == button) else { return };
+    let text = format!("{} ({})", name(button), shortcut(button));
+    let width = ((text.chars().count() as f32 * 6.8 + 18.0) * scale) as i32;
+    let height = (24.0 * scale) as i32;
+    let left = (at.x + (r.left + r.right - width) / 2).clamp(at.x, at.x + bar_width - width);
+    canvas.rounded(Rect::sized(left, middle_y - height / 2, width, height), (6.0 * scale) as i32, p.chrome);
+    canvas.label(&text, 12.0 * scale, p.text, point(left + width / 2, middle_y));
+}
+
+/// A square of saturation and brightness, a hue strip and the code of the color.
+fn color_picker(back: &Dib, canvas: &Canvas, p: &Palette, at: Point, scale: f32, hsv: Hsv) {
+    let (width, height, square, hue) = picker(scale);
+    canvas.rounded(Rect::sized(at.x, at.y, width, height), (12.0 * scale) as i32, p.chrome);
+    // The gradients are filled pixel by pixel in a picture of their own.
+    let gradient = |r: Rect, color: &dyn Fn(f32, f32) -> u32| {
+        let Some(mut picture) = Dib::new(r.width(), r.height()) else { return };
+        let (w, h) = (r.width().max(2), r.height().max(2));
+        for (i, pixel) in picture.pixels_mut().iter_mut().enumerate() {
+            let (x, y) = (i as i32 % r.width(), i as i32 / r.width());
+            *pixel = color(x as f32 / (w - 1) as f32, y as f32 / (h - 1) as f32);
+        }
+        unsafe { GdiFlush() };
+        back.copy(point(at.x + r.left, at.y + r.top), &picture, Rect::sized(0, 0, r.width(), r.height()));
+    };
+    gradient(square, &|x, y| Hsv { h: hsv.h, s: x, v: 1.0 - y }.rgb());
+    gradient(hue, &|x, _| Hsv { h: x, s: 1.0, v: 1.0 }.rgb());
+    let mark = |r: Rect, x: f32, y: f32| {
+        let center = point(at.x + r.left + (x * (r.width() - 1) as f32) as i32, at.y + r.top + (y * (r.height() - 1) as f32) as i32);
+        canvas.dot(center, (7.0 * scale) as i32, 0x000000);
+        canvas.dot(center, (6.0 * scale) as i32, 0xffffff);
+        center
+    };
+    let chosen = mark(square, hsv.s, 1.0 - hsv.v);
+    canvas.dot(chosen, (4.0 * scale) as i32, hsv.rgb());
+    let chosen = mark(hue, hsv.h, 0.5);
+    canvas.dot(chosen, (4.0 * scale) as i32, Hsv { h: hsv.h, s: 1.0, v: 1.0 }.rgb());
+    let line = at.y + height - (16.0 * scale) as i32;
+    canvas.dot(point(at.x + (18.0 * scale) as i32, line), (8.0 * scale) as i32, hsv.rgb());
+    canvas.label(&format!("#{:06X}", hsv.rgb()), 12.5 * scale, p.text, point(at.x + (68.0 * scale) as i32, line));
+}
+
+fn button_icon(button: Button) -> Icon {
+    match button {
+        Button::Tool(Tool::Pencil) => Icon::Pencil,
+        Button::Tool(Tool::Line) => Icon::Slash,
+        Button::Tool(Tool::Arrow) => Icon::MoveUpRight,
+        Button::Tool(Tool::Box) => Icon::Square,
+        Button::Tool(Tool::Text) => Icon::Type,
+        Button::Tool(Tool::Marker) => Icon::Highlighter,
+        Button::Tool(Tool::Cover) => Icon::EyeOff,
+        Button::Undo => Icon::Undo2,
+        Button::Redo => Icon::Redo2,
+        Button::Copy => Icon::Copy,
+        Button::Save => Icon::Save,
+        Button::Close | Button::Color(_) | Button::Mix => Icon::X,
+    }
+}
+
+/// The finished picture: the selected part of the capture with what was drawn on it.
+pub fn export(shot: &Dib, selection: Rect, shapes: &[Shape]) -> Option<Dib> {
+    let out = Dib::new(selection.width(), selection.height())?;
+    out.copy(point(0, 0), shot, selection);
+    let canvas = Canvas::over(&out);
+    let offset = point(-selection.left, -selection.top);
+    for shape in shapes {
+        canvas.shape(shape, offset);
+    }
+    drop(canvas);
+    Some(out)
+}
+
+/// The whole capture darkened, to tell the selection apart.
+pub fn dimmed(shot: &Dib) -> Option<Dib> {
+    let mut dim = Dib::new(shot.width, shot.height)?;
+    for (to, &from) in dim.pixels_mut().iter_mut().zip(shot.pixels()) {
+        // A bit over half the light, in the three channels at once.
+        *to = ((from >> 1) & 0x007f_7f7f) + ((from >> 3) & 0x001f_1f1f);
+    }
+    Some(dim)
+}
+
+/// Rows of red, green and blue, as PNG wants them.
+pub fn rgb(picture: &Dib) -> Vec<u8> {
+    unsafe { GdiFlush() };
+    picture.pixels().iter().flat_map(|&p| [(p >> 16) as u8, (p >> 8) as u8, p as u8]).collect()
+}
+
+/// A `CF_DIB` for the clipboard: header and rows from the bottom up.
+pub fn clipboard_dib(picture: &Dib) -> Vec<u8> {
+    unsafe { GdiFlush() };
+    let (width, height) = (picture.width as usize, picture.height as usize);
+    let size = std::mem::size_of::<BITMAPINFOHEADER>();
+    let mut out = Vec::with_capacity(size + width * height * 4);
+    out.extend((size as u32).to_le_bytes());
+    out.extend(picture.width.to_le_bytes());
+    out.extend(picture.height.to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend(32u16.to_le_bytes());
+    out.resize(24, 0);
+    // 96 DPI: with 0 some programs assume 72 and enlarge the picture, which blurs it.
+    out.extend([3780u32.to_le_bytes(), 3780u32.to_le_bytes()].concat());
+    out.resize(size, 0);
+    for row in picture.pixels().chunks_exact(width).rev() {
+        out.extend(row.iter().flat_map(|p| p.to_le_bytes()));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::place_bar;
+
+    /// A made-up screen: nothing of the real one ends up in a file.
+    fn sample() -> Dib {
+        let mut shot = Dib::new(900, 500).unwrap();
+        for (i, pixel) in shot.pixels_mut().iter_mut().enumerate() {
+            let (x, y) = (i % 900, i / 900);
+            *pixel = if (x / 90 + y / 90) % 2 == 0 { 0x00e8e8ee } else { 0x00c9ccd6 };
+        }
+        shot
+    }
+
+    fn shapes() -> Vec<Shape> {
+        let shape = |tool, color, points: &[(i32, i32)], text: &str| Shape { tool, color: COLORS[color], width: 4, points: points.iter().map(|&(x, y)| point(x, y)).collect(), text: text.into(), font: 0, angle: 0.0, straight: None };
+        vec![
+            shape(Tool::Arrow, 0, &[(150, 300), (330, 180)], ""),
+            shape(Tool::Box, 3, &[(360, 120), (520, 210)], ""),
+            shape(Tool::Line, 2, &[(150, 100), (300, 100)], ""),
+            shape(Tool::Pencil, 0, &[(560, 130), (600, 170), (640, 130), (680, 180)], ""),
+            shape(Tool::Marker, 1, &[(150, 340), (420, 340)], ""),
+            shape(Tool::Cover, 4, &[(460, 320), (640, 350)], ""),
+            shape(Tool::Text, 0, &[(380, 230)], "Talis Shot"),
+        ]
+    }
+
+    #[test]
+    fn icons_are_centered() {
+        let picture = Dib::new(64, 64).unwrap();
+        for icon in [Icon::Pencil, Icon::Type, Icon::Highlighter, Icon::EyeOff, Icon::Copy, Icon::X] {
+            unsafe { GdiFlush() };
+            let mut blank = Dib::new(64, 64).unwrap();
+            blank.pixels_mut().fill(0);
+            picture.copy(point(0, 0), &blank, Rect::sized(0, 0, 64, 64));
+            Canvas::over(&picture).icon(icon, 32.0, 0xffffff, point(32, 32));
+            unsafe { GdiFlush() };
+            let ink: Vec<(i32, i32)> = picture.pixels().iter().enumerate().filter(|(_, p)| **p & 0xff > 40).map(|(i, _)| (i as i32 % 64, i as i32 / 64)).collect();
+            let middle = |v: Vec<i32>| (v.iter().min().unwrap() + v.iter().max().unwrap()) as f32 / 2.0;
+            let (x, y) = (middle(ink.iter().map(|p| p.0).collect()), middle(ink.iter().map(|p| p.1).collect()));
+            assert!((x - 32.0).abs() <= 1.0 && (y - 32.0).abs() <= 1.0, "{icon:?} at {x},{y}");
+        }
+    }
+
+    #[test]
+    fn the_copy_says_its_size_and_96_dpi() {
+        let dib = clipboard_dib(&Dib::new(3, 2).unwrap());
+        let field = |at: usize| u32::from_le_bytes(dib[at..at + 4].try_into().unwrap());
+        assert_eq!((field(4), field(8), field(24), field(28), dib.len()), (3, 2, 3780, 3780, 40 + 24));
+    }
+
+    #[test]
+    fn the_cursor_falls_between_the_letters() {
+        let shape = Shape { tool: Tool::Text, color: 0, width: 4, points: vec![point(10, 10)], text: "Hi \nyou".into(), font: 0, angle: 0.0, straight: None };
+        let (places, height) = cursors(&shape);
+        assert_eq!(places.len(), 8);
+        assert!(places[..4].windows(2).all(|w| w[1].x > w[0].x) && places[4] == point(10, 10 + height));
+        assert_eq!(text_index(&shape, point(places[2].x + 1, 12)), 2);
+        assert_eq!(text_index(&shape, point(500, 10 + height + 2)), 7);
+        assert!(on_text(&shape, point(12, 12)) && !on_text(&shape, point(200, 12)));
+    }
+
+    #[test]
+    fn the_brush_cursor_is_made() {
+        assert!(!brush_cursor(Tool::Marker, 16, COLORS[0]).is_null());
+    }
+
+    #[test]
+    fn what_is_drawn_ends_up_in_the_copy() {
+        let shot = sample();
+        let selection = Rect { left: 100, top: 60, right: 760, bottom: 380 };
+        let out = export(&shot, selection, &shapes()).unwrap();
+        assert_eq!((out.width, out.height), (660, 320));
+        let at = |x: i32, y: i32| out.pixels()[((y - 60) * 660 + x - 100) as usize] & 0xffffff;
+        unsafe { GdiFlush() };
+        // Covered is solid, the line is its color and far from everything it is the capture.
+        assert_eq!(at(550, 335), COLORS[4]);
+        assert_eq!(at(220, 100), COLORS[2]);
+        assert_eq!(at(720, 80), shot.pixels()[(80 * 900 + 720) as usize] & 0xffffff);
+        assert_eq!(clipboard_dib(&out).len(), 40 + 660 * 320 * 4);
+    }
+
+    /// `TALIS_PREVIEW=file.png cargo test -p talis-shot preview` writes how the capture screen looks.
+    /// A made-up desktop with a window on it, for the pictures of the README.
+    fn desktop() -> Dib {
+        let mut shot = Dib::new(900, 500).unwrap();
+        for (i, pixel) in shot.pixels_mut().iter_mut().enumerate() {
+            let (x, y) = ((i % 900) as u32, (i / 900) as u32);
+            *pixel = ((40 + x / 12) << 16) | ((70 + y / 8) << 8) | (120 + x / 10);
+        }
+        let canvas = Canvas::over(&shot);
+        let write = |text: &str, size: f32, color: u32, x: i32, y: i32| canvas.text(text, 0, size, color, point(x, y), false);
+        canvas.rounded(Rect::sized(70, 30, 760, 410), 12, 0xfafafc);
+        canvas.fill(Rect::sized(70, 72, 760, 1), 0xe2e3e8);
+        for (i, color) in [0xff5f57, 0xfebc2e, 0x28c840].into_iter().enumerate() {
+            canvas.dot(point(94 + 20 * i as i32, 51), 6, color);
+        }
+        write("Monthly report", 22.0, 0x1d1d1f, 130, 92);
+        write("Visits grew in every region. The south leads this month.", 13.0, 0x5f6368, 130, 128);
+        write("Access key:  7F3A-91C2-D04B-66E8", 13.0, 0x5f6368, 130, 152);
+        for (i, height) in [70, 96, 84, 120, 108, 170].into_iter().enumerate() {
+            let x = 160 + 100 * i as i32;
+            canvas.rounded(Rect::sized(x, 390 - height, 46, height), 6, if i == 5 { 0x2f7df6 } else { 0xc7d8f8 });
+            write(["Jan", "Feb", "Mar", "Apr", "May", "Jun"][i], 12.0, 0x8a8d93, x + 10, 400);
+        }
+        drop(canvas);
+        shot
+    }
+
+    #[test]
+    fn preview() {
+        let Some(path) = std::env::var_os("TALIS_PREVIEW") else { return };
+        let second = std::env::var_os("TALIS_SECOND").is_some();
+        let shot = desktop();
+        let dim = dimmed(&shot).unwrap();
+        let back = Dib::new(900, 500).unwrap();
+        let screen = Rect::sized(0, 0, 900, 500);
+        let selection = Rect { left: 100, top: 82, right: 800, bottom: 424 };
+        let (width, height, _) = toolbar(1.0);
+        let bar = if second { point(225, 376) } else { place_bar(selection, width, height, screen, 8) };
+        let shape = |tool, color, points: &[(i32, i32)], text: &str| Shape { tool, color: COLORS[color], width: 4, points: points.iter().map(|&(x, y)| point(x, y)).collect(), text: text.into(), font: 0, angle: 0.0, straight: None };
+        let shapes = [
+            shape(Tool::Cover, 4, &[(207, 151), (356, 171)], ""),
+            shape(Tool::Marker, 1, &[(330, 137), (478, 137)], ""),
+            shape(Tool::Box, 0, &[(648, 208), (722, 396)], ""),
+            shape(Tool::Arrow, 0, &[(530, 196), (636, 244)], ""),
+            shape(Tool::Text, 0, &[(410, 168)], "Best month so far"),
+        ];
+        let base = desktop();
+        for shape in &shapes {
+            Canvas::over(&base).shape(shape, point(0, 0));
+        }
+        let picked = Shape { angle: 350.0, font: 4, ..shape(Tool::Text, 3, &[(190, 222)], "Look at June!") };
+        if !second {
+            Canvas::over(&base).shape(&shape(Tool::Pencil, 2, &[(300, 262), (330, 244), (362, 258), (396, 232), (430, 240)], ""), point(0, 0));
+        }
+        let active = second.then_some(&picked);
+        scene(&back, &base, &dim, screen, &Scene { selection: Some(selection), active, edit: None, picked: second.then_some(1.0), tool: Some(if second { Tool::Text } else { Tool::Arrow }), color: COLORS[if second { 3 } else { 0 }], custom: 0x9d6ce8, picker: None, hovered: None, history: (true, false), fonts: second.then(|| (point(225, 424), 1.0, 4, None)), tip: None, bar: Some((bar, 1.0)) });
+        image::save_buffer(path, &rgb(&back), 900, 500, image::ExtendedColorType::Rgb8).unwrap();
+    }
+}
