@@ -23,6 +23,14 @@ pub(super) enum Target {
     Command(String),
 }
 
+/// The drawings offered for a command or a submenu (Lucide names). Any other can be written in config.toml.
+const ICONS: [&str; 48] = [
+    "terminal", "code", "folder", "folder-open", "file", "file-text", "image", "film", "music", "archive", "package", "download",
+    "upload", "copy", "scissors", "clipboard", "trash-2", "pen-line", "search", "eye", "lock", "key", "shield", "wrench",
+    "settings", "hammer", "bug", "play", "rocket", "zap", "git-branch", "database", "server", "cloud", "globe", "link",
+    "send", "mail", "printer", "monitor", "cpu", "hard-drive", "star", "heart", "tag", "bookmark", "palette", "gamepad-2",
+];
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Field {
     Name,
@@ -517,7 +525,7 @@ impl Explorer {
         let owner = format!("g:{}", group.id);
         let field_row = |label: &'static str, input: Div| div().flex().items_center().gap(px(10.0)).child(div().w(px(110.0)).flex_none().text_size(px(12.5)).text_color(rgb(p.dim)).child(label)).child(input);
         let name = self.input_box(&owner, Field::Name, group.name.clone(), tr("Name shown in the menu", "Nombre que se ve en el menú"), window, cx, p);
-        let icon = self.input_box(&owner, Field::Icon, group.icon.clone(), tr("Lucide icon name, e.g. git-branch", "Nombre de icono de Lucide, p. ej. git-branch"), window, cx, p);
+        let icon = self.icon_picker(&owner, &group.icon, p, cx);
         let delete_id = group.id.clone();
         div()
             .flex()
@@ -821,6 +829,20 @@ impl Explorer {
         div().flex().flex_1().min_w_0().items_center().h(px(32.0)).px(px(8.0)).rounded(px(8.0)).bg(rgb(p.field)).overflow_hidden().child(Input::new(&state).appearance(false))
     }
 
+    /// Every drawing at hand, to choose with a click.
+    fn icon_picker(&mut self, owner: &str, current: &str, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let current = icon_by_name(current);
+        ICONS.iter().enumerate().fold(div().flex().flex_1().min_w_0().flex_wrap().gap(px(2.0)), |grid, (i, &name)| {
+            let chosen = icon_by_name(name) as u32 == current as u32;
+            let id = owner.to_owned();
+            grid.child(
+                icon_button((SharedString::from(format!("icon-{owner}")), i), icon_by_name(name), name, true, p)
+                    .when(chosen, |b| b.bg(rgb(p.selected)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.apply_field(&id, Field::Icon, name.to_owned(), window, cx))),
+            )
+        })
+    }
+
     fn apply_field(&mut self, id: &str, field: Field, text: String, window: &mut Window, cx: &mut Context<Self>) {
         // Submenu fields carry the "g:" prefix so they do not clash with those of commands.
         if let Some(group_id) = id.strip_prefix("g:") {
@@ -887,7 +909,7 @@ impl Explorer {
         let id = command.id.clone();
         let field_row = |label: &'static str, input: Div| div().flex().items_center().gap(px(10.0)).child(div().w(px(110.0)).flex_none().text_size(px(12.5)).text_color(rgb(p.dim)).child(label)).child(input);
         let name = self.input_box(&id, Field::Name, command.name.clone(), tr("Name shown in the menu", "Nombre que se ve en el menú"), window, cx, p);
-        let icon = self.input_box(&id, Field::Icon, command.icon.clone(), tr("Lucide icon name, e.g. terminal", "Nombre de icono de Lucide, p. ej. terminal"), window, cx, p);
+        let icon = self.icon_picker(&id, &command.icon, p, cx);
         let run = self.input_box(&id, Field::Run, command.run.clone(), tr("Program, e.g. code.cmd or C:\\path\\program.exe", "Programa, p. ej. code.cmd o C:\\ruta\\programa.exe"), window, cx, p);
         let args = self.input_box(&id, Field::Args, config::join_args(&command.args), tr("Arguments, e.g. {paths}", "Argumentos, p. ej. {paths}"), window, cx, p);
         let extensions = self.input_box(&id, Field::Extensions, command.extensions.join(", "), tr("Only these extensions (empty: all), e.g. rs, toml", "Solo estas extensiones (vacío: todas), p. ej. rs, toml"), window, cx, p);
@@ -986,4 +1008,14 @@ impl Explorer {
 /// The command shortcut, as text, or empty.
 fn c_shortcut_text(config: &Config, id: &str) -> String {
     config.command_shortcuts_of(id).first().map(config::Shortcut::label).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_offered_icon_exists() {
+        for name in super::ICONS {
+            assert!(super::Lucide::try_from(name).is_ok(), "{name}");
+        }
+    }
 }
