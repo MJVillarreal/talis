@@ -2149,6 +2149,8 @@ impl Explorer {
                 let icon = e.icon();
                 let hidden = e.hidden;
                 let mut line = div()
+                    // Without an id GPUI does not repaint when the mouse enters, and the hover never shows.
+                    .id("line")
                     .flex()
                     .items_center()
                     .size_full()
