@@ -129,7 +129,7 @@ impl Player {
         let exe = mpv()?;
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let pipe = format!(
-            r"\\.\pipe\lumifile-mpv-{}-{}",
+            r"\\.\pipe\talis-mpv-{}-{}",
             std::process::id(),
             COUNT.fetch_add(1, Relaxed)
         );
@@ -272,7 +272,7 @@ mod tests {
             return;
         }
         // Dos segundos de silencio.
-        let wav = std::env::temp_dir().join(format!("lumifile-silencio-{}.wav", std::process::id()));
+        let wav = std::env::temp_dir().join(format!("talis-silencio-{}.wav", std::process::id()));
         let mut data = b"RIFF\x24\x7d\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\x7d\0\0".to_vec();
         data.resize(data.len() + 32_000, 0);
         std::fs::write(&wav, data).unwrap();

@@ -211,7 +211,7 @@ struct Explorer {
 
 fn state_file() -> PathBuf {
     let base = std::env::var_os("APPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
-    base.join(r"Lumifile\estado.txt")
+    base.join(r"Talis Files\estado.txt")
 }
 
 /// Una ventana sacada de otra (`--solo`) se abre un poco corrida, para que no la tape del todo.
@@ -247,7 +247,7 @@ pub fn run() {
             })),
             // La barra de título va en la fila de pestañas.
             titlebar: Some(TitlebarOptions {
-                title: Some("Lumifile".into()),
+                title: Some("Talis Files".into()),
                 appears_transparent: true,
                 ..Default::default()
             }),

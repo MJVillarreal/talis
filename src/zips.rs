@@ -270,7 +270,7 @@ pub fn extract(archive: &Path, inner: &Path, dir: &Path) -> io::Result<PathBuf> 
     if target.exists() {
         return Err(io::Error::other("ya existe en el destino"));
     }
-    let scratch = dir.join(format!(".lumifile-{}", std::process::id()));
+    let scratch = dir.join(format!(".talis-{}", std::process::id()));
     fs::create_dir_all(&scratch)?;
     let done = unpack(archive, inner, &scratch, &Progress::default()).and_then(|()| fs::rename(scratch.join(inner), &target));
     let _ = fs::remove_dir_all(&scratch);
@@ -285,7 +285,7 @@ pub fn is_archive(path: &Path) -> bool {
 pub fn extract_all(archive: &Path, progress: &Progress) -> io::Result<PathBuf> {
     let dir = archive.parent().ok_or_else(|| io::Error::other("sin carpeta de destino"))?;
     let target = crate::ops::free_name(dir, &stem(archive), true);
-    let scratch = dir.join(format!(".lumifile-{}", std::process::id()));
+    let scratch = dir.join(format!(".talis-{}", std::process::id()));
     // Para la barra: un RAR no informa de lo que va extrayendo, así que su barra queda vacía.
     let all = entries(archive)?;
     let files = all.iter().filter(|e| !e.1).count() as u64;
@@ -428,7 +428,7 @@ pub fn compress(paths: &[PathBuf], target: &Path, progress: &Progress) -> io::Re
 }
 
 pub fn temp_root() -> PathBuf {
-    std::env::temp_dir().join(format!("lumifile-zip-{}", std::process::id()))
+    std::env::temp_dir().join(format!("talis-zip-{}", std::process::id()))
 }
 
 /// Extrae a una carpeta temporal nueva, para abrir, previsualizar o copiar.
@@ -447,7 +447,7 @@ mod tests {
 
     #[test]
     fn comprime_y_abre_tar_gz_y_7z() {
-        let root = std::env::temp_dir().join(format!("lumifile-formatos-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("talis-formatos-{}", std::process::id()));
         let source = root.join("fuente");
         fs::create_dir_all(source.join("sub/vacía")).unwrap();
         fs::write(source.join("sub/año.txt"), "hola".repeat(1000)).unwrap();
@@ -474,7 +474,7 @@ mod tests {
 
     #[test]
     fn lista_extrae_y_no_se_sale() {
-        let root = std::env::temp_dir().join(format!("lumifile-ziptest-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("talis-ziptest-{}", std::process::id()));
         fs::create_dir_all(root.join("salida")).unwrap();
         let zip_path = root.join("a.zip");
         let mut writer = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
@@ -531,7 +531,7 @@ mod tests {
 
     #[test]
     fn comprime_y_extrae_todo() {
-        let root = std::env::temp_dir().join(format!("lumifile-prueba-{}-{}", std::process::id(), nanos()));
+        let root = std::env::temp_dir().join(format!("talis-prueba-{}-{}", std::process::id(), nanos()));
         let folder = root.join("datos");
         fs::create_dir_all(folder.join("sub")).unwrap();
         fs::write(folder.join("a.txt"), "hola").unwrap();
@@ -554,7 +554,7 @@ mod tests {
     #[test]
     fn cancelar_no_deja_zip_a_medias() {
         // Nombre único por proceso: no se borra antes, porque Windows retrasa el borrado y falla al recrear.
-        let root = std::env::temp_dir().join(format!("lumifile-cancelar-{}-{}", std::process::id(), nanos()));
+        let root = std::env::temp_dir().join(format!("talis-cancelar-{}-{}", std::process::id(), nanos()));
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("a.txt"), "hola").unwrap();
         let progress = Progress::default();

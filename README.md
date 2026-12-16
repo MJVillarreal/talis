@@ -1,4 +1,4 @@
-# Lumifile
+# Talis Files
 
 Explorador de archivos para Windows escrito en Rust, pensado como reemplazo del Explorador de
 Windows. El objetivo es que abra mucho más rápido y gaste menos memoria, con una estética cuidada y
@@ -54,7 +54,7 @@ lado, sin pisar nada.
 
 ### Etiquetas
 Clic derecho → **Etiqueta** pone un punto de color (rojo, naranja, verde, azul o violeta). Las que estén en uso salen en el panel lateral; al pulsar una
-se ve todo lo que la lleva. Se guardan en `%APPDATA%\Lumifile\etiquetas.txt`; lo que se mueva fuera del
+se ve todo lo que la lleva. Se guardan en `%APPDATA%\Talis Files\etiquetas.txt`; lo que se mueva fuera del
 explorador la pierde.
 
 ### Git
@@ -64,7 +64,7 @@ Conflicto). Usa el `git` instalado, se ve en la vista de lista y en un repositor
 ### Búsqueda en todo el equipo
 - El selector **Aquí / Equipo** de la caja de búsqueda (o `Ctrl+Mayús+F`) busca en todos los discos fijos
   mientras escribes, con un índice de nombres en memoria. Se guarda en
-  `%LOCALAPPDATA%\Lumifile\indice.bin`, así la vez siguiente responde al momento. Se arma recién en la primera búsqueda en todo el
+  `%LOCALAPPDATA%\Talis Files\indice.bin`, así la vez siguiente responde al momento. Se arma recién en la primera búsqueda en todo el
   equipo (unos segundos; unos 55 MB por 1,3 millones de archivos), así que abrir el explorador no cuesta nada.
   Se refresca cada 15 minutos; lo creado o renombrado entre medias sale al momento.
 - Varias palabras: todas deben aparecer en el nombre, sin distinguir mayúsculas. Una palabra con `\` se
@@ -130,7 +130,7 @@ Visual Studio ni el SDK de Windows.
 4. Para vídeo y audio, poner `mpv.exe` en `mpv\mpv.exe`, en la raíz del proyecto o junto al
    ejecutable. No va en el repositorio (118 MB); se usa la compilación de
    [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases).
-5. `cargo build --release` (queda en `target\release\lumifile.exe`).
+5. `cargo build --release` (queda en `target\release\talis-files.exe`).
 
 Para abrir archivos RAR hace falta tener WinRAR instalado.
 
@@ -147,7 +147,7 @@ GPUI no compila tal cual con este toolchain; esta carpeta lo resuelve:
 ## Configuración
 
 Todo se puede cambiar desde la pantalla de Configuración (engranaje de la barra, o `Ctrl+,`) y se
-guarda en `%APPDATA%\Lumifile\config.toml`, un archivo de texto que también se puede editar a
+guarda en `%APPDATA%\Talis Files\config.toml`, un archivo de texto que también se puede editar a
 mano: se recarga solo al guardarlo y, si está mal escrito, avisa y conserva lo anterior.
 
 - **General:** tema, animaciones, vista inicial, archivos ocultos, tamaño de iconos y velocidad del doble clic.
@@ -179,15 +179,15 @@ items = ["open", "-", "cmd:terminal", "-", "copy", "delete", "windows"]
 
 ## Integración con Windows
 
-- **Una sola ventana.** Abrir el programa de nuevo (o `lumifile.exe D:\fotos`) reutiliza la ventana
+- **Una sola ventana.** Abrir el programa de nuevo (o `talis-files.exe D:\fotos`) reutiliza la ventana
   que ya está abierta y abre la carpeta en una pestaña nueva. `--nueva-ventana` fuerza una aparte.
-- **Instalar:** `lumifile.exe --instalar` lo copia a `%LOCALAPPDATA%\Programs\Lumifile`, lo añade al menú
+- **Instalar:** `talis-files.exe --instalar` lo copia a `%LOCALAPPDATA%\Programs\Talis Files`, lo añade al menú
   Inicio y lo deja por defecto. Para actualizar, repetirlo con el `.exe` nuevo. `--desinstalar` lo quita.
-- **"Abrir en Lumifile"** en el menú de carpetas, fondos de carpeta y discos de Windows. No se instala
+- **"Abrir en Talis Files"** en el menú de carpetas, fondos de carpeta y discos de Windows. No se instala
   solo; se pide, y se puede quitar:
-  - `lumifile.exe --registrar`: añade la entrada al menú.
-  - `lumifile.exe --predeterminado`: además la pone como acción por defecto de carpetas y discos, y hace que `Win+E` abra este programa.
-  - `lumifile.exe --quitar-registro`: lo deshace todo.
+  - `talis-files.exe --registrar`: añade la entrada al menú.
+  - `talis-files.exe --predeterminado`: además la pone como acción por defecto de carpetas y discos, y hace que `Win+E` abra este programa.
+  - `talis-files.exe --quitar-registro`: lo deshace todo.
 
   Solo escribe bajo `HKCU\Software\Classes` (el usuario actual, sin permisos de administrador).
   El registro guarda la ruta del `.exe`: si lo movés, hay que volver a registrarlo.
@@ -197,11 +197,11 @@ items = ["open", "-", "cmd:terminal", "-", "copy", "delete", "windows"]
 ## Versiones y actualizaciones
 
 La versión es la de `Cargo.toml`. `./publicar.sh 0.2.0` la sube, compila, prueba y publica una release en
-GitHub con `Lumifile-Setup.exe`. La aplicación instalada la consulta al abrirse y, si es mayor, muestra
+GitHub con `TalisFiles-Setup.exe`. La aplicación instalada la consulta al abrirse y, si es mayor, muestra
 **Actualizar** abajo a la izquierda: descarga, comprueba el SHA-256, instala y se reabre. Necesita que el
 repositorio sea público.
 
-`Lumifile-Setup.exe` es el mismo programa: abierto a mano, pregunta e instala. No va firmado, así que Windows
+`TalisFiles-Setup.exe` es el mismo programa: abierto a mano, pregunta e instala. No va firmado, así que Windows
 avisa la primera vez. No incluye mpv (sin él no hay vista previa de vídeo ni audio).
 
 ## Pruebas
@@ -236,7 +236,7 @@ pruebas que necesitan mpv o WinRAR se saltan si no están.
 | `src/system.rs`, `src/shellmenu.rs` | Una sola ventana, registro en Windows y órdenes del menú de Windows |
 
 Las pestañas, el orden, la vista y la posición de la ventana se guardan en
-`%APPDATA%\Lumifile\estado.txt`.
+`%APPDATA%\Talis Files\estado.txt`.
 
 ## Rendimiento
 

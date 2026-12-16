@@ -14,5 +14,5 @@ cargo test --release
 git diff --quiet || git commit -am "Versión $version"
 git tag "v$version"
 git push origin main "v$version"
-cp target/release/lumifile.exe target/release/Lumifile-Setup.exe
-gh release create "v$version" target/release/Lumifile-Setup.exe --title "Lumifile $version" --generate-notes
+cp target/release/talis-files.exe target/release/TalisFiles-Setup.exe
+gh release create "v$version" target/release/TalisFiles-Setup.exe --title "Talis Files $version" --generate-notes

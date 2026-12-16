@@ -905,7 +905,7 @@ mod tests {
 
     #[test]
     fn previsualiza_svg_animacion_y_texto_de_word() {
-        let root = std::env::temp_dir().join(format!("lumifile-tipos-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("talis-tipos-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let svg = root.join("a.svg");
         fs::write(&svg, "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'/>").unwrap();
@@ -932,7 +932,7 @@ mod tests {
 
     #[test]
     fn previsualiza_pdf() {
-        let root = std::env::temp_dir().join(format!("lumifile-vista-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("talis-vista-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let pdf = root.join("a.pdf");
         fs::write(&pdf, "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
@@ -952,7 +952,7 @@ mod tests {
 
     #[test]
     fn un_pdf_largo_abre_al_instante_y_solo_dibuja_lo_que_se_pide() {
-        let root = std::env::temp_dir().join(format!("lumifile-pdf-largo-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
+        let root = std::env::temp_dir().join(format!("talis-pdf-largo-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
         fs::create_dir_all(&root).unwrap();
         // 500 páginas: la 1 es el catálogo, la 2 el árbol, de la 3 en adelante las páginas.
         let pages = 500;
@@ -1010,7 +1010,7 @@ mod tests {
 
     #[test]
     fn un_texto_grande_se_lee_por_tramos_sin_perder_ni_cortar_nada() {
-        let root = std::env::temp_dir().join(format!("lumifile-texto-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
+        let root = std::env::temp_dir().join(format!("talis-texto-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
         fs::create_dir_all(&root).unwrap();
         // Unos 1,5 MB de líneas numeradas, con acentos y fin de línea de Windows en algunas.
         let original: String = (0..40_000).map(|i| format!("línea {i} con ñandú y acentos{}", if i % 3 == 0 { "\r\n" } else { "\n" })).collect();

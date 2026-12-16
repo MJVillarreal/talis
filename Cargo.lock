@@ -3519,36 +3519,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ca5d63b20b1d493fe7e0d5bfc291e408b0549c47ab7a87cad6cd4984584b125"
 
 [[package]]
-name = "lumifile"
-version = "0.1.0"
-dependencies = [
- "calamine",
- "clipboard-win",
- "flate2",
- "futures",
- "gpui",
- "gpui-component",
- "gpui-kit-assets",
- "gpui_platform",
- "hayro",
- "image",
- "jiff 1.1.1",
- "lucide-icons",
- "notify",
- "opener",
- "raw-window-handle",
- "resvg 0.51.0",
- "serde",
- "serde_json",
- "sevenz-rust2",
- "sha2",
- "tar",
- "toml 0.8.23",
- "trash",
- "zip",
-]
-
-[[package]]
 name = "lyon_geom"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6221,6 +6191,36 @@ dependencies = [
  "serde",
  "slotmap",
  "smallvec",
+]
+
+[[package]]
+name = "talis-files"
+version = "0.1.0"
+dependencies = [
+ "calamine",
+ "clipboard-win",
+ "flate2",
+ "futures",
+ "gpui",
+ "gpui-component",
+ "gpui-kit-assets",
+ "gpui_platform",
+ "hayro",
+ "image",
+ "jiff 1.1.1",
+ "lucide-icons",
+ "notify",
+ "opener",
+ "raw-window-handle",
+ "resvg 0.51.0",
+ "serde",
+ "serde_json",
+ "sevenz-rust2",
+ "sha2",
+ "tar",
+ "toml 0.8.23",
+ "trash",
+ "zip",
 ]
 
 [[package]]

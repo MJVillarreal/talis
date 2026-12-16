@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn las_etiquetas_se_guardan_y_siguen_a_lo_que_se_mueve() {
-        let root = std::env::temp_dir().join(format!("lumifile-etiquetas-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("talis-etiquetas-{}", std::process::id()));
         let file = root.join("etiquetas.txt");
         let paths = [r"C:\fotos", r"C:\fotos\a.jpg", r"C:\fotos2\b.jpg"].map(PathBuf::from);
         let mut tags = Tags::load(file.clone());

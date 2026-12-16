@@ -57,7 +57,7 @@ mod tests {
     /// Solo toca el archivo que él mismo manda a la papelera.
     #[test]
     fn lo_eliminado_se_lista_se_restaura_y_se_purga() {
-        let name = format!("lumifile-papelera-{}.txt", std::process::id());
+        let name = format!("talis-papelera-{}.txt", std::process::id());
         let file = std::env::temp_dir().join(&name);
         std::fs::write(&file, "x").unwrap();
         let find = || {

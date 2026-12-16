@@ -88,7 +88,7 @@ mod tests {
 
     #[test]
     fn en_un_repositorio_de_verdad() {
-        let root = std::env::temp_dir().join(format!("lumifile-git-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("talis-git-{}", std::process::id()));
         std::fs::create_dir_all(root.join("dentro")).unwrap();
         git(&root, &["init", "-q"]).expect("git instalado");
         std::fs::write(root.join("dentro").join("año.txt"), "x").unwrap();

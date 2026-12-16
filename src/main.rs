@@ -1105,7 +1105,7 @@ impl App {
         }
     }
 
-    /// Una carpeta pasada como argumento (`lumifile.exe C:\x`) se abre en una pestaña nueva.
+    /// Una carpeta pasada como argumento (`talis-files.exe C:\x`) se abre en una pestaña nueva.
     fn open_arg(&mut self) {
         let arg = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with("--"));
         let solo = std::env::args_os().any(|a| a == "--solo");
@@ -2328,7 +2328,7 @@ fn main() {
             std::process::exit(i32::from(result.is_err()));
         }
         Some("--lanzador") => return launcher::run(),
-        // Abierto a mano como Lumifile-Setup.exe: es el instalador.
+        // Abierto a mano como TalisFiles-Setup.exe: es el instalador.
         None if exe.to_lowercase().ends_with("setup.exe") => return system::setup(),
         _ => {}
     }

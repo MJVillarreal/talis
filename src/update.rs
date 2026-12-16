@@ -13,9 +13,9 @@ use std::{
 use sha2::{Digest as _, Sha256};
 
 /// El repositorio tiene que ser público: se consulta sin credenciales.
-const REPO: &str = "juanigarciadev/lumifile";
+const REPO: &str = "juanigarciadev/talis-files";
 /// El archivo de cada release que se descarga (y que, abierto a mano, instala).
-const ASSET: &str = "Lumifile-Setup.exe";
+const ASSET: &str = "TalisFiles-Setup.exe";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, PartialEq, Debug)]
@@ -40,7 +40,7 @@ pub enum State {
 fn curl() -> Command {
     let windows = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     let mut command = Command::new(windows.join(r"System32\curl.exe"));
-    command.creation_flags(0x0800_0000).args(["-fsSL", "--proto", "=https", "-H", "User-Agent: Lumifile"]);
+    command.creation_flags(0x0800_0000).args(["-fsSL", "--proto", "=https", "-H", "User-Agent: TalisFiles"]);
     command
 }
 
@@ -80,7 +80,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Descarga y comprueba la release, y deja que ella misma se instale sobre la actual.
 pub fn apply(release: &Release) -> io::Result<()> {
-    let dir = std::env::temp_dir().join(format!("lumifile-update-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("talis-update-{}", std::process::id()));
     fs::create_dir_all(&dir)?;
     let file = dir.join(ASSET);
     let done = (|| {

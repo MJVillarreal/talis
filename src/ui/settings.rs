@@ -891,7 +891,7 @@ impl Explorer {
             .items_center()
             .flex_wrap()
             .gap(px(8.0))
-            .child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(format!("Lumifile {}", crate::update::VERSION)))
+            .child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(format!("Talis Files {}", crate::update::VERSION)))
             .child(self.small_button("cfg-abrir", "Abrir config.toml", Some(Lucide::FileText), p).on_click(cx.listener(|this, _, window, cx| {
                 let file = config::file();
                 // El archivo puede no existir aún (solo se crea al cambiar algo): se escribe el actual.

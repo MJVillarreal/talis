@@ -576,7 +576,7 @@ mod tests {
             fn OleInitialize(reserved: *mut c_void) -> i32;
         }
         unsafe { OleInitialize(std::ptr::null_mut()) };
-        let file = std::env::temp_dir().join(format!("lumifile-menu-{}.txt", std::process::id()));
+        let file = std::env::temp_dir().join(format!("talis-menu-{}.txt", std::process::id()));
         std::fs::write(&file, "x").unwrap();
         let menu = ShellMenu::new(&[file.clone()]);
         let entries = menu.as_ref().map(ShellMenu::entries).unwrap_or_default();

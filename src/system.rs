@@ -18,10 +18,11 @@ use crate::extras::Wake;
 static INBOX: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static OWNER: AtomicBool = AtomicBool::new(false);
 
-const APP: &str = "Lumifile";
-const EXE: &str = "lumifile.exe";
+const APP: &str = "Talis Files";
+const EXE: &str = "talis-files.exe";
 /// El nombre que tuvo antes: al instalar se retira lo suyo y sus datos pasan a este.
-const OLD: &str = "Explorador";
+const OLD: &str = "Lumifile";
+const OLD_EXE: &str = "lumifile.exe";
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -132,7 +133,7 @@ const VERB: &str = APP;
 /// Lo que lanzan Win+E y el icono del Explorador: definirlo en HKCU tapa el de Windows solo para este usuario.
 const WIN_E: &str = r"HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow";
 
-/// Las órdenes de `reg.exe` que registran "Abrir en Lumifile" en carpetas, fondos de carpeta y
+/// Las órdenes de `reg.exe` que registran "Abrir en Talis Files" en carpetas, fondos de carpeta y
 /// discos. Con `default`, además lo hacen la acción por defecto de carpetas y discos, y de Win+E.
 pub fn register_commands(exe: &str, default: bool) -> Vec<Vec<String>> {
     let mut all = Vec::new();
@@ -197,9 +198,9 @@ pub fn installed() -> bool {
 
 /// Lo que arranca con la sesión del usuario.
 const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-const LAUNCHER: &str = "LumifileLanzador";
+const LAUNCHER: &str = "TalisFilesLanzador";
 /// La entrada de "Aplicaciones instaladas".
-const UNINSTALL: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Lumifile";
+const UNINSTALL: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Talis Files";
 
 fn words(args: &[&str]) -> Vec<String> {
     args.iter().map(|a| (*a).to_owned()).collect()
@@ -232,12 +233,13 @@ fn retire_old(dir: &Path) -> io::Result<()> {
     if !old.exists() {
         return Ok(());
     }
-    stop_launcher("explorador.exe");
+    stop_launcher(OLD_EXE);
     let mut commands: Vec<_> = ["Directory", "Directory\\Background", "Drive"]
         .iter()
         .map(|place| words(&["delete", &format!(r"{CLASSES}\{place}\shell\{OLD}"), "/f"]))
         .collect();
-    commands.push(words(&["delete", RUN, "/v", "ExploradorLanzador", "/f"]));
+    commands.push(words(&["delete", RUN, "/v", "LumifileLanzador", "/f"]));
+    commands.push(words(&["delete", &UNINSTALL.replace(APP, OLD), "/f"]));
     run_registry(commands, true)?;
     let _ = fs::remove_file(start_menu_link(OLD)?);
     if !dir.join("mpv").exists() {
@@ -257,7 +259,7 @@ pub fn update() -> io::Result<()> {
     stop_launcher(EXE);
     if source != target {
         // Uno en uso no se puede sobrescribir, pero sí apartar: así se actualiza con ventanas abiertas.
-        let old = dir.join("lumifile.viejo.exe");
+        let old = dir.join("talis-files.viejo.exe");
         let _ = fs::remove_file(&old);
         let _ = fs::rename(&target, &old);
         fs::copy(&source, &target)?;
@@ -277,6 +279,7 @@ pub fn install() -> io::Result<()> {
     fs::create_dir_all(&dir)?;
     // El lanzador vigila la carpeta de la configuración: se cierra antes de traer los datos.
     stop_launcher(EXE);
+    stop_launcher(OLD_EXE);
     migrate(&env_dir("APPDATA")?);
     migrate(&env_dir("LOCALAPPDATA")?);
     retire_old(&dir)?;
@@ -289,11 +292,11 @@ pub fn install() -> io::Result<()> {
     }
     update()?;
     // Las rutas van por variables de entorno: así no hay que escaparlas dentro de la orden.
-    let script = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LUMIFILE_LINK); $s.TargetPath = $env:LUMIFILE_EXE; $s.Save()";
+    let script = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:TALIS_LINK); $s.TargetPath = $env:TALIS_EXE; $s.Save()";
     let status = Command::new("powershell.exe")
         .args(["-NoProfile", "-Command", script])
-        .env("LUMIFILE_LINK", start_menu_link(APP)?)
-        .env("LUMIFILE_EXE", &target)
+        .env("TALIS_LINK", start_menu_link(APP)?)
+        .env("TALIS_EXE", &target)
         .creation_flags(0x0800_0000)
         .status()?;
     if !status.success() {
@@ -304,7 +307,7 @@ pub fn install() -> io::Result<()> {
     run_registry(vec![words(&["add", RUN, "/v", LAUNCHER, "/d", &autostart, "/f"])], false)
 }
 
-/// Lo que se ve al abrir a mano `Lumifile-Setup.exe`: pregunta, instala y abre el programa.
+/// Lo que se ve al abrir a mano `TalisFiles-Setup.exe`: pregunta, instala y abre el programa.
 pub fn setup() {
     const YESNO_QUESTION: u32 = 0x4 | 0x20;
     const ERROR: u32 = 0x10;
@@ -376,7 +379,7 @@ mod tests {
 
     #[test]
     fn los_datos_del_nombre_anterior_pasan_al_nuevo() {
-        let base = std::env::temp_dir().join(format!("lumifile-migrar-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("talis-migrar-{}", std::process::id()));
         fs::create_dir_all(base.join(OLD)).unwrap();
         fs::write(base.join(OLD).join("etiquetas.txt"), "a").unwrap();
         fs::create_dir_all(base.join(APP)).unwrap();
@@ -391,13 +394,13 @@ mod tests {
 
     #[test]
     fn el_registro_solo_toca_claves_propias_del_usuario() {
-        let add = register_commands(r"C:\x\lumifile.exe", true);
+        let add = register_commands(r"C:\x\talis-files.exe", true);
         for args in add.iter().chain(&unregister_commands()) {
             // Nunca en HKLM y siempre dentro de Classes del usuario.
             assert!(args[1].starts_with(r"HKCU\Software\Classes\"), "{args:?}");
         }
         // La orden de abrir lleva la ruta entre comillas y la carpeta como argumento.
-        let open = "\"C:\\x\\lumifile.exe\" \"%1\"".to_owned();
+        let open = "\"C:\\x\\talis-files.exe\" \"%1\"".to_owned();
         assert!(add.iter().any(|a| a.contains(&open)));
         // Sin `default` no se cambia la acción por defecto de carpetas ni discos.
         let plain = register_commands("x", false);
