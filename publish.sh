@@ -17,8 +17,10 @@ export PATH="$HOME/w64devkit/bin:$PATH"
 sed -i "0,/^version = \".*\"/s//version = \"$version\"/" "apps/$app/Cargo.toml"
 cargo build --release -p "talis-$app"
 cargo test --release
+# The Download links of the READMEs point at the newest installer.
+sed -i "s#releases/download/$app-v[0-9.]*/#releases/download/$app-v$version/#g" README.md "apps/$app/README.md"
 # Adding also settles the line endings sed rewrote, so the tree stays clean for the next release.
-git add "apps/$app/Cargo.toml" Cargo.lock
+git add "apps/$app/Cargo.toml" Cargo.lock README.md "apps/$app/README.md"
 git diff --cached --quiet || git commit -m "$name $version"
 git tag "$app-v$version"
 git push origin main "$app-v$version"

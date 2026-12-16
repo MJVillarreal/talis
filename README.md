@@ -6,13 +6,14 @@ Small, fast desktop programs written in Rust, with one calm look shared by all o
 
 | Program | What it is | Runs on | Get it |
 |---------|------------|---------|--------|
-| **[Talis Files](apps/files/README.md)** | A file explorer that replaces Windows Explorer, with tabs, previews, instant search and a launcher. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases?q=files-v&expanded=true)** |
+| **[Talis Files](apps/files/README.md)** | A file explorer that replaces Windows Explorer, with tabs, previews, instant search and a launcher. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.1.0/TalisFiles-Setup.exe)** |
 
 ## Installing
 
-1. Open the **Download** link of the program you want.
-2. Get the `...-Setup.exe` of the newest version and run it.
-3. Choose your options and press **Install**.
+1. Click **Download** next to the program you want: it gets the installer of its newest version.
+2. Run it, choose your options and press **Install**.
+
+Older versions are in [Releases](https://github.com/juanigarciadev/talis/releases).
 
 The installers are not signed yet, so Windows may warn you the first time: **More info → Run anyway**.
 Each program updates itself from then on, and is removed from *Installed apps* in Windows.
