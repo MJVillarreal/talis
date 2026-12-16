@@ -3,6 +3,7 @@
 mod cloud;
 mod config;
 mod extras;
+mod frame;
 mod git;
 mod index;
 mod launcher;
@@ -291,6 +292,8 @@ enum Step {
     Moved(Vec<(PathBuf, PathBuf)>),
     /// What went to the recycle bin, and when.
     Deleted(Vec<PathBuf>, SystemTime),
+    /// What an undone deletion brought back: redoing sends it to the bin again.
+    Restored(Vec<PathBuf>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -418,6 +421,9 @@ struct Done {
     moved: Vec<(PathBuf, PathBuf)>,
     /// What Ctrl+Z put back (from, to): their tags return with them.
     retag: Vec<(PathBuf, PathBuf)>,
+    /// How to take back what was just undone (or redone, then `redoing`).
+    reverse: Option<Step>,
+    redoing: bool,
     /// Extracted from a ZIP, to leave on the clipboard or to open.
     clipboard: Vec<PathBuf>,
     open: Vec<PathBuf>,
@@ -468,6 +474,7 @@ enum Action {
     Context(usize),
     Step(isize, Modifiers),
     Undo,
+    Redo,
     OpenInTab(PathBuf),
     OpenWith,
     CopyPath,
@@ -494,6 +501,7 @@ enum Action {
     SearchEverywhere,
     /// Switches between searching only here or the whole computer.
     ToggleSearchScope,
+    ToggleSearchContents,
     OpenInWindow(PathBuf),
     ExtractHere,
     Pin(PathBuf),
@@ -605,6 +613,7 @@ struct App {
     config: config::Config,
     config_stamp: Option<SystemTime>,
     config_watch: Option<extras::Watch>,
+    look_watch: Option<extras::Watch>,
     /// The settings changed and the interface must apply them (theme, animations...).
     config_applied: bool,
     /// The Windows commands for what was right-clicked, and the shell object that runs them
@@ -621,6 +630,7 @@ struct App {
     shell_new_for: Option<PathBuf>,
     job: Option<(mpsc::Receiver<Done>, Arc<ops::Progress>)>,
     undo: Vec<Step>,
+    redo: Vec<Step>,
     grid: bool,
     grid_cols: usize,
     thumbs: extras::Thumbs,
@@ -639,6 +649,8 @@ struct App {
     index_pending: bool,
     /// The search box searches the whole computer instead of this folder.
     search_everywhere: bool,
+    /// The search looks inside the files of this folder, not at their names.
+    search_contents: bool,
     focus_search: bool,
     /// When the running search started (to spin the icon in the box).
     search_since: Option<Instant>,
@@ -854,6 +866,7 @@ impl App {
             front: false,
             config_stamp: config_stamp(),
             config_watch: None,
+            look_watch: None,
             config_applied: false,
             shell: None,
             shell_items: Vec::new(),
@@ -869,6 +882,7 @@ impl App {
             leaving: None,
             restoring: false,
             undo: Vec::new(),
+            redo: Vec::new(),
             grid: config.general.default_view == config::View::Grid,
             grid_cols: 1,
             thumbs: extras::Thumbs::new(wake.clone()),
@@ -885,6 +899,7 @@ impl App {
             git: Arc::default(),
             index_pending: false,
             search_everywhere: false,
+            search_contents: false,
             focus_search: false,
             search_since: None,
             watch: None,
@@ -907,11 +922,22 @@ impl App {
             let _ = fs::create_dir_all(dir);
             app.config_watch = extras::watch(dir, app.wake.clone());
         }
+        theme::write_guides();
+        if let Some(text) = theme::load_look() {
+            app.dialog = Some(Dialog::Message(text));
+        }
+        app.look_watch = extras::watch(&theme::folder(), app.wake.clone());
         app
     }
 
     /// Reloads `config.toml` if it changed. If it is malformed, warns and keeps the previous one.
     fn reload_config_if_changed(&mut self) {
+        if self.look_watch.as_ref().is_some_and(|w| w.dirty.swap(false, Relaxed)) {
+            if let Some(text) = theme::load_look() {
+                self.dialog = Some(Dialog::Message(text));
+            }
+            self.config_applied = true;
+        }
         if !self.config_watch.as_ref().is_some_and(|w| w.dirty.swap(false, Relaxed)) {
             return;
         }
@@ -972,7 +998,7 @@ impl App {
         self.selected.clear();
         self.search.clear();
         self.clear_search = true;
-        self.search_everywhere = false;
+        (self.search_everywhere, self.search_contents) = (false, false);
         self.loading = None;
         let mut list = extras::Search::new(mpsc::channel().1);
         list.shown = Some(shown);
@@ -1047,6 +1073,7 @@ impl App {
             "folder_properties" => Action::FolderProperties,
             "new_folder" => Action::NewFolder,
             "undo" => Action::Undo,
+            "redo" => Action::Redo,
             "select_all" => Action::SelectAll,
             "reload" => Action::Reload,
             "back" => Action::Back,
@@ -1393,7 +1420,8 @@ impl App {
 
     /// Indices of `entries` that pass the filter, in screen order.
     fn visible(&self) -> Vec<usize> {
-        let needle = self.search.to_lowercase();
+        // Results of looking inside files need not have the text in their name.
+        let needle = if self.search_contents { String::new() } else { self.search.to_lowercase() };
         (0..self.entries.len())
             .filter(|&i| {
                 let e = &self.entries[i];
@@ -1555,7 +1583,14 @@ impl App {
         });
     }
 
-    fn undo(&mut self) {
+    /// Something new was done: what had been undone can no longer be redone.
+    fn record(&mut self, step: Step) {
+        self.redo.clear();
+        self.undo.push(step);
+    }
+
+    /// Takes back the last step, or with `redoing` the last one taken back.
+    fn undo(&mut self, redoing: bool) {
         // What is still leaving the list goes to the bin first: it is what gets undone.
         if !self.restoring {
             self.finish_delete();
@@ -1563,26 +1598,42 @@ impl App {
         if self.job.is_some() {
             return;
         }
-        let step = match self.undo.pop() {
-            Some(Step::Moved(step)) => step,
-            Some(Step::Deleted(paths, since)) => {
-                self.spawn_job(move |progress| {
-                    progress.say(tr("Undoing", "Deshaciendo"));
-                    Done { errors: recycle::undo_delete(&paths, since), ..Done::default() }
-                });
-                return;
-            }
-            None => return,
+        let stack = if redoing { &mut self.redo } else { &mut self.undo };
+        let Some(step) = stack.pop() else {
+            return;
         };
         self.spawn_job(move |progress| {
-            progress.say(tr("Undoing", "Deshaciendo"));
-            let mut done = Done::default();
-            for (now, original) in step.iter().rev() {
-                let errors = ops::move_back(now, original, progress);
-                if errors.is_empty() {
-                    done.retag.push((now.clone(), original.clone()));
+            progress.say(if redoing { tr("Redoing", "Rehaciendo") } else { tr("Undoing", "Deshaciendo") });
+            let mut done = Done { redoing, ..Done::default() };
+            match step {
+                Step::Moved(pairs) => {
+                    let mut back = Vec::new();
+                    for (now, original) in pairs.iter().rev() {
+                        let errors = ops::move_back(now, original, progress);
+                        if errors.is_empty() {
+                            done.retag.push((now.clone(), original.clone()));
+                            back.push((original.clone(), now.clone()));
+                        }
+                        done.errors.extend(errors);
+                    }
+                    done.reverse = (!back.is_empty()).then_some(Step::Moved(back));
                 }
-                done.errors.extend(errors);
+                Step::Deleted(paths, since) => {
+                    done.errors = recycle::undo_delete(&paths, since);
+                    // Only if all came back: otherwise redoing could bin something else found there.
+                    done.reverse = done.errors.is_empty().then_some(Step::Restored(paths));
+                }
+                Step::Restored(paths) => {
+                    let since = SystemTime::now();
+                    let mut binned = Vec::new();
+                    for path in paths {
+                        match trash::delete(&path) {
+                            Ok(()) => binned.push(path),
+                            Err(e) => done.errors.push(format!("{}: {e}", title(&path))),
+                        }
+                    }
+                    done.reverse = (!binned.is_empty()).then_some(Step::Deleted(binned, since));
+                }
             }
             done
         });
@@ -1711,6 +1762,7 @@ impl App {
             | Action::Rename
             | Action::NewFolder
             | Action::Undo
+            | Action::Redo
             | Action::Open
             | Action::Activate(_)
             | Action::OpenWith
@@ -1998,7 +2050,8 @@ impl App {
                 }
             }
             Action::Paste => self.paste(),
-            Action::Undo => self.undo(),
+            Action::Undo => self.undo(false),
+            Action::Redo => self.undo(true),
             Action::OpenInTab(path) => {
                 self.tabs.push(Tab { history: vec![path], pos: 0 });
                 self.current = self.tabs.len() - 1;
@@ -2061,8 +2114,16 @@ impl App {
                 self.focus_search = true;
                 self.global_search();
             }
+            Action::ToggleSearchContents => {
+                self.search_contents = !self.search_contents;
+                self.search_everywhere &= !self.search_contents;
+                if self.deep.is_some() {
+                    self.load();
+                }
+            }
             Action::ToggleSearchScope => {
                 self.search_everywhere = !self.search_everywhere;
+                self.search_contents &= !self.search_everywhere;
                 if self.search_everywhere {
                     self.global_search();
                 } else if self.deep.is_some() {
@@ -2076,7 +2137,7 @@ impl App {
                     self.selected.clear();
                     self.loading = None;
                     let search =
-                        extras::search(self.dir(), &self.search, self.show_hidden, self.wake.clone());
+                        extras::search(self.dir(), &self.search, self.search_contents, self.show_hidden, self.wake.clone());
                     self.deep = Some(search);
                     self.search_since = Some(Instant::now());
                 }
@@ -2202,7 +2263,7 @@ impl App {
         }
         self.report(result);
         // Also after an error: part of them may have gone.
-        self.undo.push(Step::Deleted(paths, since));
+        self.record(Step::Deleted(paths, since));
     }
 
     /// What was answered in a dialog. `accept` is "OK"; `policy`, the choice for repeated names.
@@ -2235,7 +2296,7 @@ impl App {
                 let result = ops::rename(&path, &name);
                 if result.is_ok() {
                     self.tags.moved(&path, &path.with_file_name(&name));
-                    self.undo.push(Step::Moved(vec![(path.with_file_name(&name), path)]));
+                    self.record(Step::Moved(vec![(path.with_file_name(&name), path)]));
                 }
                 self.report(result);
             }
@@ -2245,7 +2306,7 @@ impl App {
                     for (now, before) in &done {
                         self.tags.moved(before, now);
                     }
-                    self.undo.push(Step::Moved(done));
+                    self.record(Step::Moved(done));
                 }
                 if !errors.is_empty() {
                     self.dialog = Some(Dialog::Message(errors.join("\n")));
@@ -2285,6 +2346,9 @@ impl App {
         }
         if let Some(done) = self.job.as_ref().and_then(|(rx, _)| rx.try_recv().ok()) {
             self.job = None;
+            if let Some(step) = done.reverse {
+                if done.redoing { self.undo.push(step) } else { self.redo.push(step) }
+            }
             for (from, to) in &done.retag {
                 self.tags.moved(from, to);
             }
@@ -2292,7 +2356,7 @@ impl App {
                 for (now, before) in &done.moved {
                     self.tags.moved(before, now);
                 }
-                self.undo.push(Step::Moved(done.moved));
+                self.record(Step::Moved(done.moved));
             }
             if !done.clipboard.is_empty() {
                 if let Err(e) = extras::clipboard_set(&done.clipboard, false) {

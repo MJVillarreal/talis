@@ -5,6 +5,7 @@ resolver = "3"
 
 # Versions of what more than one crate uses.
 [workspace.dependencies]
+toml = "0.8"
 gpui = "0.3.0"
 gpui-component = "1.0.0"
 # The icons the library draws itself (the submenu chevron, etc.).

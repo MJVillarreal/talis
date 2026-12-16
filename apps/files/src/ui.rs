@@ -2,7 +2,7 @@
 
 use crate::i18n::{tr, trf};
 use std::{
-    rc::Rc,borrow::Cow, sync::atomic::Ordering::Relaxed};
+    rc::Rc, sync::atomic::Ordering::Relaxed};
 
 use futures::{StreamExt as _, channel::mpsc::unbounded};
 use gpui::{
@@ -12,7 +12,7 @@ use gpui::{
     UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowControlArea, WindowOptions,
     canvas, div, img, point, prelude::*, px, rgb, size, uniform_list,
 };
-use gpui_component::{
+use gpui_component::{Theme, 
     Root,
     input::{Escape, Input, InputEvent, InputState, SelectAll},
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
@@ -23,11 +23,11 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::*;
 
+mod picker;
 mod settings;
 mod usage;
 use theme::{Palette, lucide};
 
-const ROW: f32 = 34.0;
 /// Margin at the sides of the list. It also responds: the selection rectangle starts from there.
 const EDGE: f32 = 12.0;
 
@@ -46,7 +46,6 @@ fn line_at(headers: &[Header], line: usize) -> Result<usize, usize> {
 fn line_of(headers: &[Header], row: usize) -> usize {
     row + headers.partition_point(|h| h.row <= row)
 }
-const SIDEBAR: f32 = 216.0;
 
 /// A tab dragged to move it or to pull it out into another window.
 #[derive(Clone)]
@@ -68,7 +67,7 @@ fn cloud_mark(state: cloud::State, over: Option<u32>, p: &Palette) -> Div {
 
 /// The colored dot of a tag.
 fn tag_dot(tag: usize) -> Div {
-    div().flex_none().size(px(8.0)).rounded(px(4.0)).bg(rgb(tags::COLORS[tag].1))
+    div().flex_none().size(px(8.0)).rounded(px(theme::round(4.0))).bg(rgb(tags::COLORS[tag].1))
 }
 
 /// Selection rectangle: dragged from empty space in the list.
@@ -145,7 +144,7 @@ impl Render for Ghost {
             div()
                 .px(px(10.0))
                 .py(px(6.0))
-                .rounded(px(10.0))
+                .rounded(px(theme::round(10.0)))
                 .bg(rgb(p.chrome))
                 .border_1()
                 .border_color(rgb(p.line))
@@ -297,7 +296,7 @@ fn icon_button(id: impl Into<gpui::ElementId>, icon: Lucide, tip: impl Into<Shar
         .justify_center()
         .w(px(32.0))
         .h(px(30.0))
-        .rounded(px(8.0))
+        .rounded(px(theme::round(8.0)))
         .tooltip(move |window, cx| Tooltip::new(shown.clone()).build(window, cx))
         .map(|b| match enabled {
             true => b.hover(move |s| s.bg(hover)),
@@ -335,7 +334,7 @@ fn pill(id: &'static str, label: &'static str, fill: u32, color: u32) -> Statefu
         .items_center()
         .h(px(30.0))
         .px(px(16.0))
-        .rounded(px(8.0))
+        .rounded(px(theme::round(8.0)))
         .bg(rgb(fill))
         .text_color(rgb(color))
         .font_weight(FontWeight::MEDIUM)
@@ -439,6 +438,11 @@ fn icon_by_name(name: &str) -> Lucide {
     Lucide::try_from(name.trim()).unwrap_or(Lucide::Terminal)
 }
 
+/// The color of a bar: with the acrylic look, what is behind the window shows through it.
+fn bar_color(color: u32) -> gpui::Rgba {
+    gpui::rgba(color << 8 | if theme::acrylic() { 0xa6 } else { 0xff })
+}
+
 /// Icon and text of a built-in action, for the menu and the toolbar.
 fn builtin_meta(id: &str) -> Option<(Lucide, &'static str)> {
     use Lucide as L;
@@ -461,6 +465,7 @@ fn builtin_meta(id: &str) -> Option<(Lucide, &'static str)> {
         "verify_hash" => (L::ShieldCheck, tr("Verify SHA-256…", "Verificar SHA-256…")),
         "new_folder" => (L::FolderPlus, tr("New folder", "Nueva carpeta")),
         "undo" => (L::Undo2, tr("Undo", "Deshacer")),
+        "redo" => (L::Redo2, tr("Redo", "Rehacer")),
         "select_all" => (L::CopyCheck, tr("Select all", "Seleccionar todo")),
         "reload" => (L::RotateCw, tr("Refresh", "Actualizar")),
         "back" => (L::ChevronLeft, tr("Back", "Atrás")),
@@ -871,7 +876,7 @@ impl Explorer {
         self.app.search.clear();
         self.app.clear_search = true;
         self.app.address_stale = true;
-        self.app.search_everywhere = false;
+        (self.app.search_everywhere, self.app.search_contents) = (false, false);
         self.context = None;
         cx.notify();
     }
@@ -958,7 +963,7 @@ impl Explorer {
                     .on_drag(DragPane(slot), move |_, at, _, cx| cx.new(|_| Ghost { what: ghost.clone(), at, plain: true }))
                     .child(lucide(Lucide::Folder, 13.0).text_color(rgb(if active { p.accent_text } else { p.dim })))
                     .child(div().flex_1().min_w_0().truncate().child(title))
-                    .child(icon_button(format!("close-pane{slot}"), Lucide::X, tr("Close this pane", "Cerrar este panel"), true, p).size(px(22.0)).on_click(cx.listener(move |this, _, _, cx| this.close_pane(slot, cx)))),
+                    .child(icon_button(format!("close-pane{slot}"), Lucide::X, tr("Close this pane", "Cerrar este panel"), true, p).size(px(22.0)).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.close_pane(slot, cx)))),
             )
             .child(list)
     }
@@ -971,6 +976,21 @@ impl Explorer {
             config::Theme::Auto => matches!(window.appearance(), Dark | VibrantDark),
         };
         theme::apply(self.dark, window, cx);
+        let acrylic = theme::acrylic();
+        if acrylic {
+            // The window itself must not paint: each part does, and the bars only halfway.
+            Theme::update(cx, |theme| theme.colors.background = gpui::transparent_black());
+        }
+        // Only when it changes: this also runs on every movement in the color picker.
+        static APPLIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if APPLIED.swap(acrylic, Relaxed) != acrylic {
+            window.set_background_appearance(if acrylic { gpui::WindowBackgroundAppearance::Blurred } else { gpui::WindowBackgroundAppearance::Opaque });
+        }
+        if let Ok(RawWindowHandle::Win32(handle)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+            let hwnd = handle.hwnd.get();
+            // Outside the repaint: it resizes the window.
+            cx.spawn(async move |_, _| crate::frame::borderless(hwnd, acrylic)).detach();
+        }
         cx.notify();
     }
 
@@ -1208,7 +1228,7 @@ impl Explorer {
         // In the list a row is also touched from the margins; in icons only by its cells.
         let (cols, cell, gap, edge) = match self.app.grid {
             true => (self.app.grid_cols.max(1), (self.cell_width(), self.app.icon_size + 54.0), 4.0, 0.0),
-            false => (1, (f32::from(area.size.width) + 2.0 * EDGE, ROW), 0.0, EDGE),
+            false => (1, (f32::from(area.size.width) + 2.0 * EDGE, theme::row_height()), 0.0, EDGE),
         };
         let widened = |(x, y): (f32, f32)| (x + edge, y);
         // Group titles take a line but are not selected.
@@ -1436,13 +1456,14 @@ impl Explorer {
                 .items_center()
                 .justify_center()
                 .size(px(20.0))
-                .rounded(px(6.0))
+                .rounded(px(theme::round(6.0)))
                 // Over the current tab (already `selected`) the highlight must be another.
                 .hover({
                     let over = if active { p.field } else { p.selected };
                     move |s| s.bg(rgb(over))
                 })
                 .child(lucide(Lucide::X, 13.0))
+                .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.act(Action::CloseTab(i), cx);
@@ -1461,7 +1482,7 @@ impl Explorer {
                 .h(px(30.0))
                 .pl(px(12.0))
                 .pr(px(6.0))
-                .rounded(px(8.0))
+                .rounded(px(theme::round(8.0)))
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(if active { p.text } else { p.dim }))
@@ -1476,6 +1497,7 @@ impl Explorer {
                     true => close,
                     false => close.invisible().group_hover(group, |s| s.visible()),
                 })
+                .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.act(Action::SwitchTab(i), cx)))
                 .on_mouse_down(
                     MouseButton::Middle,
@@ -1502,6 +1524,7 @@ impl Explorer {
             tabs = tabs.child(self.droppable(tab, path, cx));
         }
         let plus = icon_button("new-tab", Lucide::Plus, tr("New tab (Ctrl+T)", "Nueva pestaña (Ctrl+T)"), true, p)
+            .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.act(Action::NewTab, cx)));
 
         let caption = |id: &'static str, icon: Lucide, size: f32, name: &'static str, area: WindowControlArea| {
@@ -1530,7 +1553,7 @@ impl Explorer {
             .flex_none()
             .h(px(44.0))
             .pl(px(10.0))
-            .bg(rgb(p.chrome))
+            .bg(bar_color(p.chrome))
             .child(tabs)
             .child(plus.ml(px(6.0)))
             // The free gap drags the window and, on double click, maximizes it.
@@ -1555,7 +1578,7 @@ impl Explorer {
             .gap(px(2.0))
             .h(px(32.0))
             .px(px(10.0))
-            .rounded(px(8.0))
+            .rounded(px(theme::round(8.0)))
             .bg(rgb(p.field))
             .overflow_hidden();
         if self.app.editing_address {
@@ -1587,12 +1610,13 @@ impl Explorer {
                 .h(px(26.0))
                 .flex()
                 .items_center()
-                .rounded(px(6.0))
+                .rounded(px(theme::round(6.0)))
                 .max_w(px(220.0))
                 // Only the current folder shrinks (with an ellipsis) if not even it fits.
                 .map(|c| if i + 1 == parts.len() { c.min_w_0() } else { c.flex_none() })
                 .hover(|s| s.bg(rgb(p.selected)))
                 .child(div().truncate().child(label))
+                .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Go(target.clone()), cx)));
             field = field.child(self.droppable(crumb, part.to_path_buf(), cx));
         }
@@ -1602,6 +1626,7 @@ impl Explorer {
                 .flex_1()
                 .h_full()
                 .tooltip(|window, cx| Tooltip::new(tr("Type a path (Ctrl+L)", "Escribir ruta (Ctrl+L)")).build(window, cx))
+                .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| this.act(Action::EditAddress, cx))),
         )
     }
@@ -1642,13 +1667,15 @@ impl Explorer {
                 );
             }
             match enabled {
-                true => b.on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx))),
+                true => b.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx))),
                 false => b,
             }
         };
         let mut first = div().flex().items_center().gap(px(4.0));
-        for spec in navigation {
-            first = first.child(button(spec, cx));
+        for id in &early.layout.navigation {
+            if let Some(spec) = navigation.iter().find(|spec| spec.0.as_ref() == id.as_str()) {
+                first = first.child(button(spec.clone(), cx));
+            }
         }
         // While searching, the magnifier is a spinning circle.
         let search_icon = if self.app.deep.as_ref().is_some_and(|s| !s.finished()) {
@@ -1684,7 +1711,7 @@ impl Explorer {
             .h(px(24.0))
             .px(px(8.0))
             .mr(px(4.0))
-            .rounded(px(6.0))
+            .rounded(px(theme::round(6.0)))
             .text_size(px(11.5))
             .font_weight(FontWeight::MEDIUM)
             .map(|d| match everywhere {
@@ -1694,29 +1721,52 @@ impl Explorer {
             .child(lucide(if everywhere { Lucide::HardDrive } else { Lucide::Folder }, 12.0))
             .child(if everywhere { tr("PC", "Equipo") } else { tr("Here", "Aquí") })
             .tooltip(move |window, cx| Tooltip::new(scope_tip.clone()).build(window, cx))
+            .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.act(Action::ToggleSearchScope, cx)));
+        let inside = self.app.search_contents;
+        let inside_tip = tr("Search inside files (in this folder and its subfolders). Press Enter", "Buscar dentro de los archivos (en esta carpeta y sus subcarpetas). Se busca con Enter");
+        let contents = div()
+            .id("search-contents")
+            .role(Role::Button)
+            .aria_label(inside_tip)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(24.0))
+            .rounded(px(theme::round(6.0)))
+            .map(|d| match inside {
+                true => d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)),
+                false => d.text_color(rgb(p.dim)).hover(|s| s.bg(rgb(p.hover))),
+            })
+            .child(lucide(Lucide::FileSearch, 13.0))
+            .tooltip(move |window, cx| Tooltip::new(inside_tip).build(window, cx))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.act(Action::ToggleSearchContents, cx)));
         let search = div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(2.0))
-            .w(px(250.0))
+            .w(px(276.0))
             .h(px(32.0))
             .pl(px(10.0))
-            .rounded(px(8.0))
+            .rounded(px(theme::round(8.0)))
             .bg(rgb(p.field))
             .child(search_icon)
             .child(div().flex_1().min_w_0().child(Input::new(&self.search).appearance(false)))
+            .child(contents)
             .child(scope);
         let first = first
             .child(div().w(px(4.0)))
-            .child(self.address_bar(width - 660.0, p, cx))
+            .child(self.address_bar(width - 686.0, p, cx))
             .child(div().w(px(2.0)))
             .child(search);
 
         let config = self.app.config.clone();
         let new_tip = hint(tr("New folder", "Nueva carpeta"), "new_folder");
         let new = icon_button("new-folder", Lucide::FolderPlus, new_tip, true, p)
+            .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.act(Action::NewFolder, cx)));
         let (eye, tip) = match self.app.show_hidden {
             true => (Lucide::Eye, tr("Hide hidden files", "Ocultar archivos ocultos")),
@@ -1724,7 +1774,7 @@ impl Explorer {
         };
         let hidden = button((SharedString::from("hidden"), true, eye, tip.into(), Action::ToggleHidden), cx);
         // Segmented view control, like on iOS.
-        let mut views = div().flex().gap(px(2.0)).p(px(2.0)).rounded(px(8.0)).bg(rgb(p.field));
+        let mut views = div().flex().gap(px(2.0)).p(px(2.0)).rounded(px(theme::round(8.0))).bg(rgb(p.field));
         for (id, grid, icon, tip) in [
             ("icons", true, Lucide::LayoutGrid, tr("Icons", "Iconos")),
             ("details", false, Lucide::List, tr("Details", "Detalles")),
@@ -1733,8 +1783,9 @@ impl Explorer {
             let segment = icon_button(id, icon, tip, true, p)
                 .w(px(34.0))
                 .h(px(26.0))
-                .rounded(px(6.0))
+                .rounded(px(theme::round(6.0)))
                 .when(on, |s| s.bg(rgb(p.selected)))
+                .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.app.grid != grid {
                         this.act(Action::ToggleGrid, cx);
@@ -1757,10 +1808,12 @@ impl Explorer {
                 let on = self.app.other.is_some();
                 icon_button("split", Lucide::Columns2, hint(if on { tr("Close split view", "Cerrar la vista dividida") } else { tr("Split view", "Vista dividida") }, "split_view"), true, p)
                     .when(on, |b| b.bg(rgb(p.selected)))
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.act(Action::ToggleSplit, cx)))
             })
             .child(
                 icon_button("settings", Lucide::Settings, hint(tr("Settings", "Configuración"), "settings"), true, p)
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.act(Action::OpenSettings, cx))),
             )
     }
@@ -1774,6 +1827,7 @@ impl Explorer {
                 pill(id, label, p.field, color)
                     .h(px(28.0))
                     .px(px(10.0))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx)))
             };
             return match selected {
@@ -1805,6 +1859,7 @@ impl Explorer {
                     icon_button(format!("cmd-{command_id}"), icon_by_name(&command.icon), tip, true, p)
                         .h(px(28.0))
                         .when(config.is_destructive(&format!("cmd:{command_id}")), |b| b.text_color(rgb(p.danger)))
+                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| this.act(Action::RunCommand(command_id.clone()), cx))),
                 );
                 continue;
@@ -1827,6 +1882,7 @@ impl Explorer {
                 icon_button(format!("tb-{id}"), icon, tip, true, p)
                     .h(px(28.0))
                     .when(config.is_destructive(id), |b| b.text_color(rgb(p.danger)))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx))),
             );
         }
@@ -1849,7 +1905,7 @@ impl Explorer {
             .gap(px(9.0))
             .h(px(30.0))
             .px(px(10.0))
-            .rounded(px(8.0))
+            .rounded(px(theme::round(8.0)))
             .map(|r| match (current, menu_open) {
                 (true, _) => r.bg(rgb(p.selected)),
                 (false, true) => r.bg(rgb(p.hover)),
@@ -1857,6 +1913,7 @@ impl Explorer {
             })
             .child(theme::icon(Icon::Symbol(Lucide::Clock), 17.0, p.accent_text))
             .child(tr("Recent", "Recientes"))
+            .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.act(Action::ShowRecent, cx)));
         div()
             .id("menu-recent")
@@ -1909,7 +1966,7 @@ impl Explorer {
             .flex_col()
             .flex_none()
             .gap(px(1.0))
-            .w(px(SIDEBAR))
+            .w(px(self.app.config.layout.sidebar_width))
             .flex_1()
             .min_h_0()
             .px(px(10.0))
@@ -1920,18 +1977,17 @@ impl Explorer {
                 for dir in files.0.iter().filter(|f| f.is_dir()) {
                     this.act(Action::Pin(dir.clone()), cx);
                 }
-            }))
-            .child(self.favorites_header(section(tr("Favorites", "Favoritos")), cx));
+            }));
+        // Each section is built on its own and they are put in the order chosen.
+        let mut favorite_rows = vec![self.favorites_header(section(tr("Favorites", "Favoritos")), cx)];
         if !self.app.hide_recent {
-            list = list.child(self.recent_row(p, cx));
+            favorite_rows.push(self.recent_row(p, cx).into_any_element());
         }
+        let mut drive_rows = vec![section(tr("Drives", "Unidades")).into_any_element()];
         let volumes = self.app.volumes.lock().map(|v| v.clone()).unwrap_or_default();
         let favorites = self.app.favorites.len();
         let accent = p.accent_text;
         for (i, (icon, label, path)) in self.app.places.clone().into_iter().enumerate() {
-            if i == favorites {
-                list = list.child(section(tr("Drives", "Unidades")));
-            }
             let current = dir == path;
             let target = path.clone();
             let pinned = i < favorites;
@@ -1966,7 +2022,7 @@ impl Explorer {
                 .gap(px(9.0))
                 .h(px(if used.is_some() { 40.0 } else { 30.0 }))
                 .px(px(10.0))
-                .rounded(px(8.0))
+                .rounded(px(theme::round(8.0)))
                 .map(|r| match (current, menu_open) {
                     (true, _) => r.bg(rgb(p.selected)),
                     // With its context menu open, the row stays highlighted even if the mouse is on the menu.
@@ -1976,10 +2032,11 @@ impl Explorer {
                 .child(theme::icon(icon, 17.0, p.accent_text))
                 .child(div().flex().flex_col().flex_1().min_w_0().gap(px(4.0)).child(div().truncate().child(label)).when_some(used, |d, ratio| {
                     // As in "This PC": red when less than 10 % is left.
-                    d.child(div().h(px(3.0)).w_full().rounded(px(2.0)).bg(rgb(p.track)).child(
-                        div().h_full().w(gpui::relative(ratio)).rounded(px(2.0)).bg(rgb(if ratio > 0.9 { p.danger } else { p.accent })),
+                    d.child(div().h(px(3.0)).w_full().rounded(px(theme::round(2.0))).bg(rgb(p.track)).child(
+                        div().h_full().w(gpui::relative(ratio)).rounded(px(theme::round(2.0))).bg(rgb(if ratio > 0.9 { p.danger } else { p.accent })),
                     ))
                 }))
+                .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Go(target.clone()), cx)));
             let row = self.droppable(row, path, cx);
             let row = match pinned {
@@ -2005,7 +2062,8 @@ impl Explorer {
                 false => row.into_any_element(),
             };
             let drive = !is_virtual(&open_path) && open_path.parent().is_none();
-            list = list.child(match drive || pinned {
+            let rows = if pinned { &mut favorite_rows } else { &mut drive_rows };
+            rows.push(match drive || pinned {
                 // Noted before the library opens the menu (its handler goes after this one).
                 true => div()
                     .id(("menu-place", i))
@@ -2026,17 +2084,18 @@ impl Explorer {
                         false => menu.min_w(px(210.0)).item(menu_item(&view, Lucide::PinOff, tr("Remove from favorites", "Quitar de favoritos"), "", Action::Unpin(menu_path.clone()))),
                     })
                     .into_any_element(),
-                false => row,
+                false => row.into_any_element(),
             });
         }
         // The tags in use, at the end.
         let used = self.app.tags.used();
+        let mut tag_rows = Vec::new();
         if !used.is_empty() {
-            list = list.child(section(tr("Tags", "Etiquetas")));
+            tag_rows.push(section(tr("Tags", "Etiquetas")).into_any_element());
         }
         let shown = self.app.shown();
         for tag in used {
-            list = list.child(
+            tag_rows.push(
                 div()
                     .id(("tag", tag))
                     .role(Role::Button)
@@ -2047,17 +2106,26 @@ impl Explorer {
                     .gap(px(9.0))
                     .h(px(30.0))
                     .px(px(10.0))
-                    .rounded(px(8.0))
+                    .rounded(px(theme::round(8.0)))
                     .map(|r| match shown == Some(extras::Shown::Tag(tag)) {
                         true => r.bg(rgb(p.selected)),
                         false => r.hover(|s| s.bg(rgb(p.hover))),
                     })
                     .child(div().flex().flex_none().justify_center().w(px(17.0)).child(tag_dot(tag)))
                     .child(tags::name(tag))
-                    .on_click(cx.listener(move |this, _, _, cx| this.act(Action::ShowTag(tag), cx))),
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.act(Action::ShowTag(tag), cx)))
+                    .into_any_element(),
             );
         }
-        div().flex().flex_col().flex_none().w(px(SIDEBAR)).h_full().bg(rgb(p.chrome)).child(list).children(self.update_button(p, cx))
+        for id in &self.app.config.layout.sidebar {
+            list = list.children(std::mem::take(match id.as_str() {
+                "favorites" => &mut favorite_rows,
+                "drives" => &mut drive_rows,
+                _ => &mut tag_rows,
+            }));
+        }
+        div().flex().flex_col().flex_none().w(px(self.app.config.layout.sidebar_width)).h_full().bg(bar_color(p.chrome)).child(list).children(self.update_button(p, cx))
     }
 
     /// Bottom left, only when there is a new version.
@@ -2085,7 +2153,7 @@ impl Explorer {
                 .mb(px(10.0))
                 .h(px(32.0))
                 .px(px(10.0))
-                .rounded(px(8.0))
+                .rounded(px(theme::round(8.0)))
                 .bg(rgb(p.accent))
                 .text_color(rgb(p.on_accent))
                 .font_weight(FontWeight::MEDIUM)
@@ -2093,7 +2161,7 @@ impl Explorer {
                 .child(div().min_w_0().truncate().child(label))
                 .when_some(why, |d, why| d.tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)))
                 .map(|d| match ready {
-                    true => d.hover(|s| s.opacity(0.85)).on_click(cx.listener(|this, _, _, cx| this.act(Action::Update, cx))),
+                    true => d.hover(|s| s.opacity(0.85)).cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.act(Action::Update, cx))),
                     false => d.opacity(0.6),
                 }),
         )
@@ -2169,6 +2237,7 @@ impl Explorer {
                 .when(current == by, |c| {
                     c.child(lucide(if ascending { Lucide::ChevronUp } else { Lucide::ChevronDown }, 12.0))
                 })
+                .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.act(Action::SortBy(by), cx)));
             if i == 3 {
                 header = header.child(cell);
@@ -2216,10 +2285,10 @@ impl Explorer {
                                 .flex()
                                 .items_end()
                                 .w_full()
-                                .h(px(ROW))
+                                .h(px(theme::row_height()))
                                 .px(px(10.0))
                                 .pb(px(6.0))
-                                .top(px(-ROW * closed * above))
+                                .top(px(-theme::row_height() * closed * above))
                                 .text_size(px(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.accent_text))
@@ -2254,7 +2323,7 @@ impl Explorer {
                     .flex()
                     .items_center()
                     .size_full()
-                    .rounded(px(8.0))
+                    .rounded(px(theme::round(8.0)))
                     .map(|l| match chosen {
                         true => l.bg(rgb(p.accent)).text_color(rgb(p.on_accent)),
                         false => l.hover(|s| s.bg(rgb(p.hover))),
@@ -2270,7 +2339,7 @@ impl Explorer {
                             .px(px(8.0))
                             .child(div().flex().flex_none().items_center().justify_center().size(px(22.0)).child(match thumb {
                                 Some(image) => {
-                                    img(image).opacity(if hidden { 0.5 } else { 1.0 }).max_w(px(22.0)).max_h(px(22.0)).rounded(px(3.0)).into_any_element()
+                                    img(image).opacity(if hidden { 0.5 } else { 1.0 }).max_w(px(22.0)).max_h(px(22.0)).rounded(px(theme::round(3.0))).into_any_element()
                                 }
                                 // Hidden ones look faded (the icon by mixing colors, not with opacity).
                                 None if hidden => theme::icon_faded(icon, 18.0, p.accent_text, if chosen { p.accent } else { p.surface }),
@@ -2312,11 +2381,11 @@ impl Explorer {
                     .id(("row", row))
                     .relative()
                     .w_full()
-                    .h(px(ROW))
+                    .h(px(theme::row_height()))
                     .px(px(2.0))
                     .py(px(1.0))
                     .when(gone, |c| c.left(px(dx)))
-                    .top(px(-ROW * closed * above))
+                    .top(px(-theme::row_height() * closed * above))
                     .child(line);
                 Some(self.item(cell, row, &targets, cx).into_any_element())
             })
@@ -2359,7 +2428,7 @@ impl Explorer {
                     .items_center()
                     .w(px(cell_w))
                     .h(px(icon + 54.0))
-                    .rounded(px(8.0))
+                    .rounded(px(theme::round(8.0)))
                     .map(|c| match selected {
                         true => c.bg(rgb(p.selected)),
                         false => c.hover(|s| s.bg(rgb(p.hover))),
@@ -2456,7 +2525,7 @@ impl Explorer {
                     .gap(px(10.0))
                     .w(px(280.0))
                     .p(px(14.0))
-                    .rounded(px(10.0))
+                    .rounded(px(theme::round(10.0)))
                     .bg(rgb(if menu_open { p.selected } else { p.field }))
                     .hover(|s| s.bg(rgb(p.selected)))
                     .child(
@@ -2467,11 +2536,12 @@ impl Explorer {
                             .child(theme::icon(Icon::Drive, 28.0, p.accent_text))
                             .child(div().truncate().font_weight(FontWeight::MEDIUM).child(v.name)),
                     )
-                    .child(div().h(px(8.0)).w_full().rounded(px(4.0)).bg(rgb(p.track)).child(
+                    .child(div().h(px(8.0)).w_full().rounded(px(theme::round(4.0))).bg(rgb(p.track)).child(
                         // Red when less than 10 % is left.
-                        div().h_full().w(gpui::relative(ratio)).rounded(px(4.0)).bg(rgb(if ratio > 0.9 { p.danger } else { p.accent })),
+                        div().h_full().w(gpui::relative(ratio)).rounded(px(theme::round(4.0))).bg(rgb(if ratio > 0.9 { p.danger } else { p.accent })),
                     ))
                     .child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(text))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Go(root.clone()), cx)));
             cards = cards.child(
                 div()
@@ -2591,7 +2661,7 @@ impl Explorer {
             }))
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 // A click on the empty space, below whatever there is, deselects.
-                let cell = if this.app.grid { this.app.icon_size + 58.0 } else { ROW };
+                let cell = if this.app.grid { this.app.icon_size + 58.0 } else { theme::row_height() };
                 let lines = if this.app.grid {
                     this.rows.len().div_ceil(this.app.grid_cols.max(1))
                 } else {
@@ -2629,7 +2699,7 @@ impl Explorer {
                 }))
                 // While something from outside is dragged over, the list is tinted and framed.
                 .drag_over::<ExternalPaths>(move |s, _, _, _| {
-                    s.bg(wash).border_2().border_color(rgb(frame)).rounded(px(10.0))
+                    s.bg(wash).border_2().border_color(rgb(frame)).rounded(px(theme::round(10.0)))
                 })
             }
         };
@@ -2672,6 +2742,8 @@ impl Explorer {
             tr("Loading…", "Cargando…").to_owned()
         } else if self.app.deep.as_ref().is_some_and(|s| !s.finished()) {
             counted(total, ("Searching… {} found", "Buscando… {} encontrado"), ("Searching… {} found", "Buscando… {} encontrados"))
+        } else if self.app.search_contents && self.app.deep.is_none() && !self.app.search.is_empty() {
+            tr("Press Enter to search inside the files", "Pulsa Enter para buscar dentro de los archivos").to_owned()
         } else if let (true, Some(index)) = (self.app.search_everywhere, &self.app.index) {
             match index.status() {
                 (false, n) => trf!("Indexing the computer… {} items (you can search when it finishes)", "Indexando el equipo… {} elementos (ya se puede buscar cuando termine)", thousands(n)),
@@ -2737,6 +2809,8 @@ impl Explorer {
             l if l.is_empty() => tr("Working", "Trabajando").to_owned(),
             l => l,
         };
+        let paused = progress.paused.load(Relaxed);
+        let label = if paused { tr("Paused", "En pausa").to_owned() } else { label };
         let title = if all > 0 { format!("{label} {}%", (fraction * 100.0) as u32) } else { format!("{label}…") };
         let button = |id: &'static str, icon: Lucide, name: &'static str| {
             div()
@@ -2747,18 +2821,28 @@ impl Explorer {
                 .items_center()
                 .justify_center()
                 .size(px(22.0))
-                .rounded(px(6.0))
+                .rounded(px(theme::round(6.0)))
                 .hover(|s| s.bg(rgb(p.hover)))
                 .child(lucide(icon, 13.0))
         };
         let collapsed = self.job_collapsed;
+        let pause = progress.copying.load(Relaxed).then(|| {
+            let progress = progress.clone();
+            let (icon, name) = if paused { (Lucide::Play, tr("Resume", "Reanudar")) } else { (Lucide::Pause, tr("Pause", "Pausar")) };
+            button("job-pause", icon, name).cursor_pointer().on_click(cx.listener(move |_, _, _, cx| {
+                progress.paused.store(!paused, Relaxed);
+                cx.notify();
+            }))
+        });
         let header = div()
             .flex()
             .items_center()
             .gap(px(4.0))
             .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(title))
+            .children(pause)
             .child(
                 button("job-collapse", if collapsed { Lucide::ChevronUp } else { Lucide::ChevronDown }, tr("Show or hide details", "Mostrar u ocultar detalles"))
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.job_collapsed = !this.job_collapsed;
                         cx.notify();
@@ -2766,14 +2850,15 @@ impl Explorer {
             )
             .child(
                 button("job-cancel", Lucide::X, tr("Cancel", "Cancelar"))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |_, _, _, _| progress.cancel.store(true, Relaxed))),
             );
         let track = div()
             .h(px(6.0))
             .w_full()
-            .rounded(px(3.0))
+            .rounded(px(theme::round(3.0)))
             .bg(rgb(p.track))
-            .child(div().h_full().w(gpui::relative(fraction)).rounded(px(3.0)).bg(rgb(p.accent)));
+            .child(div().h_full().w(gpui::relative(fraction)).rounded(px(theme::round(3.0))).bg(rgb(p.accent)));
         let details = div().text_size(px(11.5)).text_color(rgb(p.dim)).child(match all {
             0 => tr("Calculating…", "Calculando…").to_owned(),
             _ => {
@@ -2793,7 +2878,7 @@ impl Explorer {
                 .flex_col()
                 .gap(px(8.0))
                 .p(px(12.0))
-                .rounded(px(12.0))
+                .rounded(px(theme::round(12.0)))
                 .bg(rgb(p.chrome))
                 .border_1()
                 .border_color(rgb(p.line))
@@ -2832,7 +2917,7 @@ impl Explorer {
             .flex_col()
             .w(px(width))
             .p(px(18.0))
-            .rounded(px(14.0))
+            .rounded(px(theme::round(14.0)))
             .bg(rgb(p.chrome))
             .border_1()
             .border_color(rgb(p.line))
@@ -2885,7 +2970,7 @@ impl Explorer {
                 .items_center()
                 .h(px(34.0))
                 .px(px(4.0))
-                .rounded(px(8.0))
+                .rounded(px(theme::round(8.0)))
                 .bg(rgb(p.field))
                 .child(Input::new(&self.name).appearance(false))
         };
@@ -2923,7 +3008,7 @@ impl Explorer {
                     ("both", tr("Keep both", "Conservar ambos"), Policy::KeepBoth),
                     ("skip", tr("Skip", "Omitir"), Policy::Skip),
                 ] {
-                    choices = choices.child(pill(id, label, p.field, p.text).on_click(cx.listener(
+                    choices = choices.child(pill(id, label, p.field, p.text).cursor_pointer().on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.app.resolve(false, Some(policy));
                             cx.notify();
@@ -2998,7 +3083,7 @@ impl Explorer {
         // As Apple does: the main action, on the right.
         let mut buttons = div().flex().justify_end().gap(px(8.0)).pt(px(14.0));
         if !matches!(dialog, Dialog::Message(_) | Dialog::Properties(..) | Dialog::Phone(_) | Dialog::Hash(..)) {
-            buttons = buttons.child(pill("cancel", tr("Cancel", "Cancelar"), p.field, p.text).on_click(cx.listener(
+            buttons = buttons.child(pill("cancel", tr("Cancel", "Cancelar"), p.field, p.text).cursor_pointer().on_click(cx.listener(
                 |this, _, _, cx| {
                     this.app.resolve(false, None);
                     cx.notify();
@@ -3006,7 +3091,7 @@ impl Explorer {
             )));
         }
         if !matches!(dialog, Dialog::Conflict(..)) {
-            buttons = buttons.child(pill("accept", tr("OK", "Aceptar"), p.accent, p.on_accent).on_click(cx.listener(
+            buttons = buttons.child(pill("accept", tr("OK", "Aceptar"), p.accent, p.on_accent).cursor_pointer().on_click(cx.listener(
                 |this, _, _, cx| {
                     this.app.resolve(true, None);
                     cx.notify();
@@ -3074,7 +3159,7 @@ impl Explorer {
             .child(div().min_w_0().truncate().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(title(&path)));
         if web {
             let target = path.clone();
-            head = head.child(pill("browser", tr("Open in browser", "Abrir en el navegador"), p.field, p.text).flex_none().on_click(
+            head = head.child(pill("browser", tr("Open in browser", "Abrir en el navegador"), p.field, p.text).flex_none().cursor_pointer().on_click(
                 move |_, _, _| {
                     // If it fails, the preview stays open.
                     let _ = opener::open(&target);
@@ -3098,7 +3183,7 @@ impl Explorer {
             Shown::Nothing(why) => message(why),
             Shown::Frames(image) => fit(image, aw, content).id("animation").into_any_element(),
             Shown::Pages(pages) => match pages.as_slice() {
-                [one] => fit(one, aw, content).rounded(px(8.0)).into_any_element(),
+                [one] => fit(one, aw, content).rounded(px(theme::round(8.0))).into_any_element(),
                 many => {
                     let mut list = div()
                         .id(SharedString::from(path.display().to_string()))
@@ -3173,7 +3258,7 @@ impl Explorer {
                             .w(px(w))
                             .h(px(h))
                             .mb(px(GAP))
-                            .rounded(px(4.0))
+                            .rounded(px(theme::round(4.0)))
                             .bg(rgb(p.field))
                             .text_color(rgb(p.dim))
                             .child(trf!("Page {}", "Página {}", i + 1))
@@ -3205,12 +3290,13 @@ impl Explorer {
                                 .h(px(26.0))
                                 .flex()
                                 .items_center()
-                                .rounded(px(6.0))
+                                .rounded(px(theme::round(6.0)))
                                 .text_size(px(12.5))
                                 .cursor_pointer()
                                 .when(on, |d| d.bg(rgb(p.selected)))
                                 .when(!on, |d| d.text_color(rgb(p.dim)).hover(|s| s.bg(rgb(p.hover))))
                                 .child(name.clone())
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(Shown::Sheet(v)) = this.app.quick.as_mut().map(|q| &mut q.shown) {
                                         v.current = i;
@@ -3445,7 +3531,7 @@ fn media(
         })
         .on_click(cx.listener(|this, _, _, _| with_player(this, player::Player::toggle)));
     let line = |w: f32, color: u32| {
-        div().absolute().top(px(9.5)).left_0().w(px(w)).h(px(5.0)).rounded(px(2.5)).bg(rgb(color))
+        div().absolute().top(px(9.5)).left_0().w(px(w)).h(px(5.0)).rounded(px(theme::round(2.5))).bg(rgb(color))
     };
     let timeline = div()
         .id("timeline")
@@ -3463,7 +3549,7 @@ fn media(
                 .top(px(5.0))
                 .left(px(track * part - 7.0))
                 .size(px(14.0))
-                .rounded(px(7.0))
+                .rounded(px(theme::round(7.0)))
                 .bg(rgb(p.text)),
         )
         .on_mouse_down(
@@ -3490,6 +3576,7 @@ fn media(
                 .h(px(52.0))
                 .child(
                     round("play", play, tr("Play or pause", "Reproducir o pausar"))
+                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, _| with_player(this, player::Player::toggle))),
                 )
                 .child(time(now.time))
@@ -3497,6 +3584,7 @@ fn media(
                 .child(time(now.duration))
                 .child(
                     round("mute", sound, tr("Mute", "Silenciar"))
+                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, _| with_player(this, player::Player::mute))),
                 ),
         )
@@ -3662,7 +3750,7 @@ impl Render for Explorer {
         let sidebar = self.sidebar(&p, cx);
         let split = self.app.other.is_some();
         // Width split. When a pane closes, its own shrinks to 0 and the divider disappears.
-        let avail = width - SIDEBAR;
+        let avail = width - self.app.config.layout.sidebar_width;
         let mine = self.app.active;
         let mine_left = (mine == 0) != self.flipped;
         let shrink = self.closing.map_or(0.0, |t| {
@@ -3716,7 +3804,7 @@ impl Render for Explorer {
         } else {
             list.into_any_element()
         };
-        let status = self.status_bar(selected, &p, cx);
+        let status = self.app.config.layout.status_bar.then(|| self.status_bar(selected, &p, cx));
         let card = self.job_card(&p, cx);
         let quick = self.quick_view(window, &p, cx);
         let dialog = self.dialog_view(window, &p, cx);
@@ -3736,9 +3824,8 @@ impl Render for Explorer {
             .flex()
             .flex_col()
             .size_full()
-            .font_family(Cow::Borrowed("Inter"))
+            .font_family(theme::font())
             .text_size(px(13.5))
-            .bg(rgb(p.surface))
             .text_color(rgb(p.text))
             // Without a Windows frame the window blends into the background.
             .when(!window.is_maximized(), |d| d.border_1().border_color(rgb(p.line)))
@@ -3767,9 +3854,9 @@ impl Render for Explorer {
                 }
             }))
             .child(title_bar)
-            .child(top_bar)
+            .child(top_bar.bg(bar_color(p.surface)))
             .child(div().flex().flex_1().min_h_0().child(sidebar).child(
-                div().flex().flex_col().flex_1().min_w_0().child(content).child(status),
+                div().flex().flex_col().flex_1().min_w_0().bg(rgb(p.surface)).child(content).children(status),
             ))
             .children(card)
             .children(quick)

@@ -362,13 +362,15 @@ fn xml_text(xml: &str, out: &mut String) {
     }
 }
 
-/// Just the text: without the document layout.
-fn office_text(path: &Path) -> Option<String> {
+/// Just the text: without the document layout. Stops after `limit` bytes.
+fn office_text(path: &Path, limit: usize) -> Option<String> {
     let kind = kind(path);
     let mut zip = zip::ZipArchive::new(fs::File::open(path).ok()?).ok()?;
     let parts: Vec<String> = match kind.as_str() {
         "docx" => vec!["word/document.xml".into()],
         "pptx" => (1..=50).map(|n| format!("ppt/slides/slide{n}.xml")).collect(),
+        // The words of the cells: numbers are kept apart and are not searched.
+        "xlsx" | "xlsm" => vec!["xl/sharedStrings.xml".into()],
         _ => vec!["content.xml".into()],
     };
     let mut out = String::new();
@@ -380,7 +382,7 @@ fn office_text(path: &Path) -> Option<String> {
         std::io::Read::read_to_end(&mut std::io::Read::take(part, 4 << 20), &mut xml).ok()?;
         xml_text(&String::from_utf8_lossy(&xml), &mut out);
         out.push('\n');
-        if out.len() > TEXT_LIMIT {
+        if out.len() > limit {
             break;
         }
     }
@@ -702,7 +704,7 @@ fn read_preview(path: &Path, wake: &Wake) -> Preview {
             return open_pdf(path, wake.clone()).map_or(Preview::Nothing(tr("Could not read the PDF", "No se pudo leer el PDF")), Preview::Document);
         }
         "docx" | "pptx" | "odt" | "odp" => {
-            return office_text(path)
+            return office_text(path, TEXT_LIMIT)
                 .map_or(Preview::Nothing(tr("Could not read the document", "No se pudo leer el documento")), Preview::Text);
         }
         "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" => return Preview::Sheets(open_workbook(path, wake)),
@@ -820,10 +822,51 @@ impl Search {
     }
 }
 
+// shortcut: bigger files are not looked into, nor PDFs; an index of contents if that falls short.
+const CONTENT_LIMIT: u64 = 8 << 20;
+
+/// A text file (UTF-8 or UTF-16). What is not text is told by its start, without reading the rest.
+fn plain_text(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let mut file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::with_capacity(8193);
+    (&mut file).take(8192).read_to_end(&mut bytes).ok()?;
+    let utf16 = bytes.starts_with(&[0xff, 0xfe]);
+    // A zero byte means it is not text.
+    if !utf16 && bytes.contains(&0) {
+        return None;
+    }
+    // Most files are smaller than the start already read: nothing more to ask the disk.
+    if bytes.len() == 8192 {
+        file.read_to_end(&mut bytes).ok()?;
+    }
+    Some(if utf16 {
+        String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
+}
+
+/// Is `needle` (already lowercase) written inside the file? Office documents and plain text (UTF-8 or UTF-16).
+fn contains_text(path: &Path, needle: &str) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    let Ok(meta) = fs::metadata(path) else { return false };
+    // Reading what is only in the cloud would download it.
+    if meta.len() > CONTENT_LIMIT || crate::cloud::online_only(meta.file_attributes()) {
+        return false;
+    }
+    let text = match kind(path).as_str() {
+        "docx" | "pptx" | "xlsx" | "xlsm" | "odt" | "odp" | "ods" => office_text(path, CONTENT_LIMIT as usize),
+        _ => plain_text(path),
+    };
+    text.is_some_and(|t| t.to_lowercase().contains(needle))
+}
+
 // shortcut: cut at 5,000 results; paginate if more ever need to be seen.
 const MAX_RESULTS: usize = 5000;
 
-pub fn search(root: PathBuf, needle: &str, hidden: bool, wake: Wake) -> Search {
+/// Looks under `root` for names with `needle` or, with `contents`, for files that have it written inside.
+pub fn search(root: PathBuf, needle: &str, contents: bool, hidden: bool, wake: Wake) -> Search {
     let (send, found) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let done = Arc::new(AtomicBool::new(false));
@@ -848,7 +891,11 @@ pub fn search(root: PathBuf, needle: &str, hidden: bool, wake: Wake) -> Search {
                 if entry.is_dir && !entry.path.is_symlink() {
                     pending.push(entry.path.clone());
                 }
-                if entry.name.to_lowercase().contains(&needle) {
+                let found = match contents {
+                    true => !entry.is_dir && contains_text(&entry.path, &needle),
+                    false => entry.name.to_lowercase().contains(&needle),
+                };
+                if found {
                     count += 1;
                     if send.send(entry).is_err() {
                         return;
@@ -886,6 +933,22 @@ pub fn watch(path: &Path, wake: Wake) -> Option<Watch> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn looks_for_text_inside_files() {
+        let root = std::env::temp_dir().join(format!("talis-inside-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a.txt"), "The Invoice").unwrap();
+        fs::write(root.join("b.txt"), [0xff, 0xfe].into_iter().chain("Invoice".encode_utf16().flat_map(u16::to_le_bytes)).collect::<Vec<_>>()).unwrap();
+        fs::write(root.join("c.bin"), b"\0invoice").unwrap();
+        let mut docx = zip::ZipWriter::new(fs::File::create(root.join("d.docx")).unwrap());
+        docx.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut docx, b"<w:p><w:t>Invoice</w:t></w:p>").unwrap();
+        docx.finish().unwrap();
+        let found = ["a.txt", "b.txt", "c.bin", "d.docx", "missing"].map(|name| contains_text(&root.join(name), "invoice"));
+        assert_eq!(found, [true, true, false, true, false]);
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn a_program_has_its_icon() {

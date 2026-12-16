@@ -272,6 +272,7 @@ impl Launcher {
             config::Theme::Light => false,
             config::Theme::Auto => matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark),
         };
+        theme::load_look();
         theme::apply(dark, window, cx);
         // The window is transparent: only the bar and the results show. This process is the launcher's alone.
         Theme::update(cx, |theme| theme.colors.background = gpui::transparent_black());
@@ -429,6 +430,7 @@ impl Launcher {
                 .text_size(px(12.5))
                 .when(!on, |d| d.text_color(rgb(p.dim)))
                 .child(label)
+                .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| this.switch(mode, window, cx)))
         };
         let group = div()
@@ -437,14 +439,14 @@ impl Launcher {
             .flex_none()
             .h(px(TABS))
             .p(px(3.0))
-            .rounded(px(12.0))
+            .rounded(px(theme::round(12.0)))
             .bg(rgb(p.chrome))
             .border_1()
             .border_color(rgb(p.line))
             .shadow_lg()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().absolute().top(px(3.0)).bottom(px(3.0)).left(px(3.0 + TAB * at)).w(px(TAB)).rounded(px(9.0)).bg(rgb(p.selected)))
+            .child(div().absolute().top(px(3.0)).bottom(px(3.0)).left(px(3.0 + TAB * at)).w(px(TAB)).rounded(px(theme::round(9.0))).bg(rgb(p.selected)))
             .child(div().relative().flex().h_full().child(tab("programs", Mode::Programs, tr("Programs", "Programas"))).child(tab("files", Mode::Files, tr("Files", "Archivos"))));
         // The key that leads to the other tab, in a little square on that side. Both always take up their
         // space so the selector does not move; one comes out from behind it while the other goes away.
@@ -459,7 +461,7 @@ impl Launcher {
                 .items_center()
                 .justify_center()
                 .size(px(TABS))
-                .rounded(px(10.0))
+                .rounded(px(theme::round(10.0)))
                 .bg(rgb(p.chrome))
                 .border_1()
                 .border_color(rgb(p.line))
@@ -470,6 +472,7 @@ impl Launcher {
                     false => k
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, window, cx| this.switch(to, window, cx))),
                 })
         };
@@ -554,7 +557,7 @@ impl Render for Launcher {
             div()
                 .flex_none()
                 .w(px(WIDTH))
-                .rounded(px(16.0))
+                .rounded(px(theme::round(16.0)))
                 .overflow_hidden()
                 .bg(rgb(p.chrome))
                 .border_1()
@@ -590,7 +593,7 @@ impl Render for Launcher {
                     .gap(px(12.0))
                     .h(px(ROW))
                     .px(px(10.0))
-                    .rounded(px(10.0))
+                    .rounded(px(theme::round(10.0)))
                     .map(|r| match chosen {
                         true => r.bg(rgb(p.accent)).text_color(rgb(p.on_accent)),
                         false => r.hover(|s| s.bg(rgb(p.hover))),
@@ -607,6 +610,7 @@ impl Render for Launcher {
                                 d.child(div().truncate().text_size(px(11.0)).when(!chosen, |d| d.text_color(rgb(p.dim))).child(detail))
                             }),
                     )
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| this.launch(i, window, cx))),
             );
         }
@@ -620,7 +624,7 @@ impl Render for Launcher {
             .gap(px(GAP))
             .opacity(shown)
             .text_color(rgb(p.text))
-            .font_family("Inter")
+            .font_family(theme::font())
             // The window is bigger than what shows: a click on the transparent part closes too.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close(window, cx)))
             // The text field turns these keys into its own actions: they are intercepted before it.

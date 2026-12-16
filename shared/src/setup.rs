@@ -133,6 +133,7 @@ impl Setup {
             .text_color(rgb(p.accent_text))
             .hover(|s| s.bg(rgb(p.hover)))
             .child(tip.button.clone())
+            .cursor_pointer()
             .on_click(cx.listener(move |_, _, _, _| run()));
         Some(
             div()
@@ -187,6 +188,7 @@ impl Setup {
                     .child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(choice.detail.clone())),
             )
             .child(switch)
+            .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.product.choices[index].on = !this.product.choices[index].on;
                 cx.notify();
@@ -289,7 +291,7 @@ impl Render for Setup {
             .child(label)
             .map(|d| match working {
                 true => d.opacity(0.5),
-                false => d.hover(|s| s.opacity(0.85)).on_click(cx.listener(|this, _, _, cx| this.go(cx))),
+                false => d.hover(|s| s.opacity(0.85)).cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.go(cx))),
             });
 
         // Each step fades in.

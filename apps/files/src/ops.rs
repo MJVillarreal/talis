@@ -79,6 +79,9 @@ pub struct Progress {
     pub bytes: AtomicU64,
     pub total_bytes: AtomicU64,
     pub cancel: AtomicBool,
+    pub paused: AtomicBool,
+    /// Files are being copied: only then can it be paused.
+    pub copying: AtomicBool,
     /// What is being done ("Copying", "Compressing"…), to show it.
     label: std::sync::Mutex<String>,
 }
@@ -137,6 +140,10 @@ unsafe extern "system" fn on_progress(
     let copied = copied as u64;
     file.progress.bytes.fetch_add(copied.saturating_sub(file.seen), Relaxed);
     file.seen = copied;
+    // Holding this call holds the copy: it also comes at the start of each file.
+    while file.progress.paused.load(Relaxed) && !file.progress.cancel.load(Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     u32::from(file.progress.cancel.load(Relaxed)) // 0 continues, 1 cancels and deletes the partial file
 }
 
@@ -145,6 +152,7 @@ fn copy_file(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
     const FAIL_IF_EXISTS: u32 = 1;
     let (from, to) = (wide(src), wide(dst));
     let mut file = FileCopy { progress, seen: 0 };
+    progress.copying.store(true, Relaxed);
     let ok = unsafe {
         CopyFileExW(
             from.as_ptr(),
@@ -575,6 +583,21 @@ mod tests {
         assert!(root.join("trip (1).txt").exists() && root.join("trip (2).txt").exists());
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_paused_copy_waits_to_be_resumed() {
+        let root = scratch("pause");
+        fs::write(root.join("f"), b"data").unwrap();
+        let progress = std::sync::Arc::new(Progress::default());
+        progress.paused.store(true, Relaxed);
+        let (held, from, into) = (progress.clone(), root.join("f"), root.clone());
+        let copy = std::thread::spawn(move || transfer(&from, &into, false, &held).1);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!copy.is_finished() && progress.copying.load(Relaxed));
+        progress.paused.store(false, Relaxed);
+        assert!(copy.join().unwrap().is_empty());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

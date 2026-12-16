@@ -1,6 +1,8 @@
 //! Colors, font and icons. Everything ships inside the program: nothing depends on system fonts.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, path::PathBuf, sync::{Mutex, RwLock}};
+
+use crate::i18n::tr;
 
 use gpui::{
     AnyElement, App, FontWeight, IntoElement, PathBuilder, Rgba, HighlightStyle, StyledText, Window, canvas, div, point,
@@ -54,7 +56,276 @@ pub struct Palette {
     pub git_conflict: u32,
 }
 
+/// What the user changed in `theme.toml`.
+struct Look {
+    dark: Vec<(String, u32)>,
+    light: Vec<(String, u32)>,
+    font: Option<String>,
+    roundness: f32,
+    row_height: f32,
+    acrylic: bool,
+}
+
+impl Look {
+    const PLAIN: Look = Look { dark: Vec::new(), light: Vec::new(), font: None, roundness: 1.0, row_height: 34.0, acrylic: false };
+}
+
+static LOOK: RwLock<Look> = RwLock::new(Look::PLAIN);
+
+/// The colors of a theme, with the user's own over them.
 pub fn palette(dark: bool) -> Palette {
+    let mut palette = built_in(dark);
+    if let Ok(look) = LOOK.read() {
+        for (name, color) in if dark { &look.dark } else { &look.light } {
+            if let Some(token) = token(&mut palette, name) {
+                *token = *color;
+            }
+        }
+    }
+    palette
+}
+
+fn token<'a>(p: &'a mut Palette, name: &str) -> Option<&'a mut u32> {
+    Some(match name {
+        "chrome" => &mut p.chrome,
+        "surface" => &mut p.surface,
+        "field" => &mut p.field,
+        "track" => &mut p.track,
+        "hover" => &mut p.hover,
+        "selected" => &mut p.selected,
+        "line" => &mut p.line,
+        "text" => &mut p.text,
+        "dim" => &mut p.dim,
+        "accent" => &mut p.accent,
+        "accent_text" => &mut p.accent_text,
+        "on_accent" => &mut p.on_accent,
+        "danger" => &mut p.danger,
+        "danger_fill" => &mut p.danger_fill,
+        "git_staged" => &mut p.git_staged,
+        "git_new" => &mut p.git_new,
+        "git_modified" => &mut p.git_modified,
+        "git_conflict" => &mut p.git_conflict,
+        _ => return None,
+    })
+}
+
+/// An accent ready to pick: its shades keep text readable in both themes.
+pub struct Accent {
+    pub id: &'static str,
+    pub name: (&'static str, &'static str),
+    /// Fill, with white text on it.
+    pub fill: u32,
+    /// As text or icon, on the dark and on the light theme.
+    pub dark: u32,
+    pub light: u32,
+}
+
+/// The first one is the built-in look.
+pub const ACCENTS: [Accent; 7] = [
+    Accent { id: "blue", name: ("Blue", "Azul"), fill: 0x0a64c8, dark: 0x4aa3ff, light: 0x0a64c8 },
+    Accent { id: "indigo", name: ("Indigo", "Índigo"), fill: 0x4f5bd5, dark: 0xa3abff, light: 0x3f49b8 },
+    Accent { id: "purple", name: ("Purple", "Violeta"), fill: 0x8445c8, dark: 0xcc9cff, light: 0x7434b8 },
+    Accent { id: "pink", name: ("Pink", "Rosa"), fill: 0xb92572, dark: 0xff8cc6, light: 0xa81f68 },
+    Accent { id: "red", name: ("Red", "Rojo"), fill: 0xbb2b2d, dark: 0xff908a, light: 0xae2224 },
+    Accent { id: "orange", name: ("Orange", "Naranja"), fill: 0xac440a, dark: 0xff9d52, light: 0x963a04 },
+    Accent { id: "green", name: ("Green", "Verde"), fill: 0x167246, dark: 0x5fd39a, light: 0x0d6038 },
+];
+
+/// The shades (fill, text on dark, text on light) of any color: the same hue, moved only as far towards
+/// black or white as reading needs.
+fn shades(color: u32) -> (u32, u32, u32) {
+    let towards = |c: u32, end: u32| {
+        let channel = |shift: u32| {
+            let (from, to) = (c >> shift & 255, end >> shift & 255);
+            // Five parts in a hundred of the way, and at least one step.
+            let step = (from.abs_diff(to) / 20).max(u32::from(from != to));
+            if to > from { from + step } else { from - step }
+        };
+        channel(16) << 16 | channel(8) << 8 | channel(0)
+    };
+    let until = |mut c: u32, end: u32, ok: &dyn Fn(u32) -> bool| {
+        while !ok(c) && c != end {
+            c = towards(c, end);
+        }
+        c
+    };
+    let (dark, light) = (built_in(true), built_in(false));
+    let fill = until(color, 0x000000, &|c| contrast(0xffffff, c) >= 4.5 && contrast(c, light.track) >= 3.0);
+    let fill = until(fill, 0xffffff, &|c| contrast(c, dark.track) >= 3.0);
+    let readable = |p: &Palette, c: u32| [p.surface, p.chrome, p.field].iter().all(|&base| contrast(c, base) >= 4.5);
+    (fill, until(color, 0xffffff, &|c| readable(&dark, c)), until(color, 0x000000, &|c| readable(&light, c)))
+}
+
+/// A theme file with `key` set to `value` for the whole suite; the rest is left as it was.
+fn with_key(text: &str, key: &str, value: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    // Only what is before the first table is of the whole file.
+    let top = lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len());
+    let is_key = |l: &String| l.trim_start_matches(['#', ' ']).strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with('='));
+    let line = format!("{key} = {value}");
+    // A line in use wins over a commented example.
+    let used = lines[..top].iter().position(|l| is_key(l) && !l.trim_start().starts_with('#'));
+    match used.or_else(|| lines[..top].iter().position(is_key)) {
+        Some(at) => lines[at] = line,
+        None => lines.insert(0, line),
+    }
+    lines.join("\n") + "\n"
+}
+
+/// The theme file as it is going to be written.
+static PENDING: Mutex<Option<String>> = Mutex::new(None);
+
+/// Applies a change at once and writes it a moment later: dragging in the color picker changes it many times
+/// a second.
+// shortcut: a change made within that moment of closing the program is lost.
+fn save(key: &str, value: &str) -> std::io::Result<()> {
+    if !file().exists() {
+        write_guides();
+    }
+    let mut pending = PENDING.lock().map_err(|_| std::io::Error::other("theme"))?;
+    let current = match pending.take() {
+        Some(text) => (text, true),
+        None => (std::fs::read_to_string(file())?, false),
+    };
+    let text = with_key(&current.0, key, value);
+    if let Ok(mut look) = LOOK.write() {
+        *look = parse(&text).0;
+    }
+    *pending = Some(text);
+    if !current.1 {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            if let Ok(mut pending) = PENDING.lock()
+                && let Some(text) = pending.take()
+            {
+                let _ = std::fs::write(file(), text);
+            }
+        });
+    }
+    Ok(())
+}
+
+/// Saves the chosen accent in `theme.toml`: a name of the list or "#rrggbb".
+pub fn set_accent(accent: &str) -> std::io::Result<()> {
+    save("accent", &format!("\"{accent}\""))
+}
+
+pub fn set_acrylic(on: bool) -> std::io::Result<()> {
+    save("acrylic", if on { "true" } else { "false" })
+}
+
+/// Do the bars let what is behind the window show through, blurred?
+pub fn acrylic() -> bool {
+    LOOK.read().is_ok_and(|l| l.acrylic)
+}
+
+/// The accent in use, if it is one of the list.
+pub fn accent() -> Option<&'static str> {
+    let (dark, light) = (palette(true), palette(false));
+    ACCENTS.iter().find(|a| (a.fill, a.dark, a.light) == (dark.accent, dark.accent_text, light.accent_text)).map(|a| a.id)
+}
+
+/// "#rrggbb".
+fn color(value: &toml::Value) -> Option<u32> {
+    let hex = value.as_str()?.strip_prefix('#')?;
+    (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u32::from_str_radix(hex, 16).ok())?
+}
+
+/// Reads a theme file. What is wrong is skipped and named, so that whoever wrote it can fix it.
+fn parse(text: &str) -> (Look, Vec<String>) {
+    let mut look = Look::PLAIN;
+    let mut wrong = Vec::new();
+    let table: toml::Table = match text.parse() {
+        Ok(table) => table,
+        Err(e) => return (look, vec![e.to_string()]),
+    };
+    let number = |v: &toml::Value| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)).map(|n| n as f32);
+    let mut accent = None;
+    let mut themes = [Vec::new(), Vec::new()];
+    for (key, value) in &table {
+        let ok = match key.as_str() {
+            // A name of the list, or a color of one's own.
+            "accent" => {
+                let named = ACCENTS.iter().find(|a| value.as_str() == Some(a.id)).map(|a| (a.fill, a.dark, a.light));
+                named.or_else(|| color(value).map(shades)).map(|found| accent = Some(found)).is_some()
+            }
+            "acrylic" => value.as_bool().map(|on| look.acrylic = on).is_some(),
+            "font" => value.as_str().map(|f| look.font = Some(f.to_owned())).is_some(),
+            "roundness" => number(value).map(|n| look.roundness = n.clamp(0.0, 2.0)).is_some(),
+            "row_height" => number(value).map(|n| look.row_height = n.clamp(24.0, 56.0)).is_some(),
+            "dark" | "light" => value.as_table().map(|colors| {
+                for (name, value) in colors {
+                    match color(value).filter(|_| token(&mut built_in(true), name).is_some()) {
+                        Some(c) => themes[usize::from(key == "light")].push((name.clone(), c)),
+                        None => wrong.push(format!("{key}.{name}")),
+                    }
+                }
+            }).is_some(),
+            _ => false,
+        };
+        if !ok {
+            wrong.push(key.clone());
+        }
+    }
+    let [dark, light] = themes;
+    // The general accent goes first: a theme's own colors win over it.
+    let general = |fill: u32, text: u32| [("accent".to_owned(), fill), ("accent_text".to_owned(), text)];
+    look.dark = accent.map(|(fill, text, _)| general(fill, text)).into_iter().flatten().chain(dark).collect();
+    look.light = accent.map(|(fill, _, text)| general(fill, text)).into_iter().flatten().chain(light).collect();
+    (look, wrong)
+}
+
+/// Where the suite keeps what every program shares.
+pub fn folder() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
+    base.join("Talis")
+}
+
+pub fn file() -> PathBuf {
+    folder().join("theme.toml")
+}
+
+/// Reads `theme.toml` again; returns what to tell the user if something in it is wrong.
+pub fn load_look() -> Option<String> {
+    // What is waiting to be written is newer than the file.
+    let waiting = PENDING.lock().ok().and_then(|p| p.clone());
+    let (look, wrong) = parse(&waiting.unwrap_or_else(|| std::fs::read_to_string(file()).unwrap_or_default()));
+    if let Ok(mut current) = LOOK.write() {
+        *current = look;
+    }
+    (!wrong.is_empty()).then(|| format!("{}\n{}", tr("theme.toml has something that is not understood:", "theme.toml tiene algo que no se entiende:"), wrong.join("\n")))
+}
+
+/// Leaves in the folder a theme file to fill in and the guide for people and their agents.
+pub fn write_guides() {
+    const TEMPLATE: &str = "# The look of the Talis suite. Everything is explained in AGENTS.md, next to this file.\n\
+        # Remove the \"#\" at the start of a line to use it.\n\n\
+        # accent = \"blue\"\n# acrylic = true\n# font = \"Segoe UI\"\n# roundness = 1.0\n# row_height = 34\n\n\
+        # [dark]\n# surface = \"#1c1c1e\"\n# chrome = \"#252527\"\n# text = \"#f2f2f7\"\n\n\
+        # [light]\n# surface = \"#ffffff\"\n";
+    let _ = std::fs::create_dir_all(folder());
+    // The guide is ours and follows the version; the theme is the user's.
+    let _ = std::fs::write(folder().join("AGENTS.md"), include_str!("../assets/CUSTOMIZING.md"));
+    if !file().exists() {
+        let _ = std::fs::write(file(), TEMPLATE);
+    }
+}
+
+/// A corner radius of the design, as round as the user wants corners.
+pub fn round(radius: f32) -> f32 {
+    radius * LOOK.read().map_or(1.0, |l| l.roundness)
+}
+
+pub fn row_height() -> f32 {
+    LOOK.read().map_or(34.0, |l| l.row_height)
+}
+
+/// The font of the interface.
+pub fn font() -> gpui::SharedString {
+    LOOK.read().ok().and_then(|l| l.font.clone()).map_or_else(|| "Inter".into(), Into::into)
+}
+
+fn built_in(dark: bool) -> Palette {
     if dark {
         Palette {
             chrome: 0x252527,
@@ -156,10 +427,10 @@ pub fn apply(dark: bool, window: &mut Window, cx: &mut App) {
     // `update` (not `global_mut`) keeps in sync the "tokens" used by menus and lists;
     // with `global_mut` the menu highlight stayed with the default color.
     Theme::update(cx, |theme| {
-        theme.font_family = "Inter".into();
+        theme.font_family = font();
         theme.font_size = px(13.5);
-        theme.radius = px(8.0);
-        theme.radius_lg = px(12.0);
+        theme.radius = px(round(8.0));
+        theme.radius_lg = px(round(12.0));
         theme.shadow = false;
         let c = &mut theme.colors;
         let color = |v: u32| gpui::Hsla::from(rgb(v));
@@ -319,6 +590,52 @@ mod tests {
                 assert!(contrast(color, palette(dark).surface) >= 3.0, "{dark} {color:06x}");
             }
         }
+    }
+
+    #[test]
+    fn a_theme_file_changes_what_it_says_and_names_what_is_wrong() {
+        let (look, wrong) = parse("accent = \"#00ff00\"\nroundness = 9\nfont = \"Arial\"\n[dark]\ntext = \"#111111\"\nnope = \"#000000\"\ndim = \"red\"\n");
+        assert_eq!(wrong, ["dark.dim", "dark.nope"]);
+        assert_eq!((look.roundness, look.font.as_deref()), (2.0, Some("Arial")));
+        assert!(look.dark.contains(&("text".to_owned(), 0x111111)) && look.light.contains(&("accent".to_owned(), shades(0x00ff00).0)));
+        assert!(!parse("not a theme").1.is_empty());
+        assert!(parse("").1.is_empty());
+    }
+
+    #[test]
+    fn every_accent_keeps_text_readable() {
+        let mut failures = Vec::new();
+        for a in &ACCENTS {
+            for (dark, text) in [(true, a.dark), (false, a.light)] {
+                let p = built_in(dark);
+                let checks = [("white", 0xffffff, a.fill, 4.5), ("track", a.fill, p.track, 3.0), ("surface", text, p.surface, 4.5), ("chrome", text, p.chrome, 4.5), ("field", text, p.field, 4.5)];
+                for (on, color, base, min) in checks {
+                    if contrast(color, base) < min {
+                        failures.push(format!("{} {} {on}: {:.2} < {min}", a.id, if dark { "dark" } else { "light" }, contrast(color, base)));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn any_color_of_ones_own_stays_readable() {
+        for color in [0x000000, 0xffffff, 0xffff00, 0x00ff00, 0x0000ff, 0xff00ff, 0x808080, 0x101012] {
+            let (fill, dark, light) = shades(color);
+            assert!(contrast(0xffffff, fill) >= 4.5 && contrast(fill, built_in(false).track) >= 3.0 && contrast(fill, built_in(true).track) >= 3.0, "{color:06x} fill {fill:06x}");
+            for (theme, text) in [(true, dark), (false, light)] {
+                let p = built_in(theme);
+                assert!([p.surface, p.chrome, p.field].iter().all(|&base| contrast(text, base) >= 4.5), "{color:06x} text {text:06x}");
+            }
+        }
+    }
+
+    #[test]
+    fn choosing_an_accent_keeps_the_rest_of_the_file() {
+        assert_eq!(with_key("# accent = \"#000000\"\n# font = \"x\"\n", "accent", "\"red\""), "accent = \"red\"\n# font = \"x\"\n");
+        assert_eq!(with_key("# accent = \"a\"\naccent=\"b\"\n", "accent", "\"red\""), "# accent = \"a\"\naccent = \"red\"\n");
+        assert_eq!(with_key("[dark]\naccent = \"#111111\"\n", "accent", "\"red\""), "accent = \"red\"\n[dark]\naccent = \"#111111\"\n");
     }
 
     #[test]

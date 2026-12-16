@@ -245,12 +245,33 @@ impl Default for Toolbar {
     }
 }
 
+/// The sections of the sidebar and the buttons beside the address bar that exist.
+pub const SIDEBAR_SECTIONS: [&str; 3] = ["favorites", "drives", "tags"];
+pub const NAVIGATION: [&str; 4] = ["back", "forward", "up", "reload"];
+
+/// What shows in the window, and in what order.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Layout {
+    pub sidebar: Vec<String>,
+    pub sidebar_width: f32,
+    pub navigation: Vec<String>,
+    pub status_bar: bool,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Layout { sidebar: strings(&SIDEBAR_SECTIONS), sidebar_width: 216.0, navigation: strings(&NAVIGATION), status_bar: true }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
     pub general: General,
     pub menu: MenuConfig,
     pub toolbar: Toolbar,
+    pub layout: Layout,
     pub launcher: LauncherConfig,
     /// Shortcuts that change the built-in ones: `copy = "ctrl+c"`. Several separated by comma; empty removes it.
     pub shortcuts: BTreeMap<String, String>,
@@ -263,16 +284,16 @@ pub struct Config {
 }
 
 /// The built-in actions that can go in a menu or the toolbar, or have a shortcut.
-pub const BUILTINS: [&str; 36] = [
+pub const BUILTINS: [&str; 37] = [
     "disk_usage", "send_qr", "verify_hash",
     "open", "open_in_tab", "open_with", "pin", "unpin", "cut", "copy", "paste", "compress", "extract", "copy_path", "rename", "delete",
-    "properties", "new_folder", "undo", "select_all", "reload", "pin_here", "folder_properties", "back", "forward", "up", "edit_address",
+    "properties", "new_folder", "undo", "redo", "select_all", "reload", "pin_here", "folder_properties", "back", "forward", "up", "edit_address",
     "new_tab", "close_tab", "toggle_hidden", "toggle_view", "settings", "preview", "deep_search", "search_everywhere", "split_view",
 ];
 
 /// Built-in shortcuts. Several are separated by comma. Arrows, Esc and typing to jump to a name
 /// cannot be changed.
-pub const DEFAULT_SHORTCUTS: [(&str, &str); 22] = [
+pub const DEFAULT_SHORTCUTS: [(&str, &str); 23] = [
     ("open", "enter"),
     ("properties", "alt+enter"),
     ("cut", "ctrl+x"),
@@ -282,6 +303,7 @@ pub const DEFAULT_SHORTCUTS: [(&str, &str); 22] = [
     ("delete", "delete"),
     ("new_folder", "ctrl+shift+n"),
     ("undo", "ctrl+z"),
+    ("redo", "ctrl+y, ctrl+shift+z"),
     ("select_all", "ctrl+a"),
     ("reload", "f5"),
     ("back", "alt+left, backspace"),
@@ -451,6 +473,12 @@ impl Config {
             }
         }
         self.menu.revision = MENU_REVISION;
+        // Only what exists, once each.
+        for (list, known) in [(&mut self.layout.sidebar, &SIDEBAR_SECTIONS[..]), (&mut self.layout.navigation, &NAVIGATION[..])] {
+            let mut seen = std::collections::HashSet::new();
+            list.retain(|id| known.contains(&id.as_str()) && seen.insert(id.clone()));
+        }
+        self.layout.sidebar_width = self.layout.sidebar_width.clamp(160.0, 360.0);
         self.general.icon_size = self.general.icon_size.clamp(48.0, 192.0);
         self.general.double_click_ms = self.general.double_click_ms.clamp(150, 2000);
         let mut seen = std::collections::HashSet::new();
@@ -603,7 +631,7 @@ fn applies_builtin(id: &str, subject: Option<&Subject>) -> bool {
         ("extract", Some(s)) => s.is_archive,
         // Only valid in the item menu, or only in the empty space one.
         ("open" | "open_in_tab" | "open_with" | "pin" | "unpin" | "extract" | "copy_path" | "rename" | "delete" | "properties" | "send_qr" | "verify_hash", None) => false,
-        ("pin_here" | "folder_properties" | "new_folder" | "undo" | "select_all" | "reload" | "disk_usage", Some(_)) => false,
+        ("pin_here" | "folder_properties" | "new_folder" | "undo" | "redo" | "select_all" | "reload" | "disk_usage", Some(_)) => false,
         _ => true,
     }
 }
@@ -713,6 +741,14 @@ mod tests {
 
     fn cmd(id: &str, target: Target, extensions: &[&str]) -> Command {
         Command { id: id.into(), name: id.into(), run: "x.exe".into(), applies_to: target, extensions: strings(extensions), ..Command::default() }
+    }
+
+    #[test]
+    fn the_layout_keeps_only_what_exists() {
+        let mut config: Config = toml::from_str("[layout]\nsidebar = [\"tags\", \"nope\", \"tags\"]\nsidebar_width = 9000").unwrap();
+        config.sanitize();
+        assert_eq!((config.layout.sidebar, config.layout.sidebar_width), (strings(&["tags"]), 360.0));
+        assert_eq!(config.layout.navigation, strings(&NAVIGATION));
     }
 
     #[test]

@@ -130,6 +130,7 @@ pub fn capture(quits: bool) {
         return;
     }
     draw::start();
+    talis_shared::theme::load_look();
     unsafe {
         let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
         let (width, height) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));

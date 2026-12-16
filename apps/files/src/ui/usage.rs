@@ -50,7 +50,7 @@ impl Explorer {
         usage_of(&self.app.dir())?;
         self.app.usage.as_ref().filter(|s| !s.done() && !s.stopped())?;
         let button = pill("stop-scan", tr("Stop", "Detener"), p.field, p.text).h(px(24.0)).px(px(10.0));
-        Some(button.on_click(cx.listener(|this, _, _, cx| {
+        Some(button.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
             if let Some(scan) = &this.app.usage {
                 scan.stop();
             }
@@ -62,7 +62,7 @@ impl Explorer {
         let message = |text: String| div().flex().flex_col().flex_1().min_h_0().items_center().justify_center().gap(px(12.0)).text_color(rgb(p.dim)).child(text);
         let Some(scan) = self.app.usage.as_ref().filter(|s| target.starts_with(&s.root)) else {
             return message(tr("Not scanned yet", "Todavía sin analizar").to_owned()).child(
-                pill("scan", tr("Scan", "Analizar"), p.field, p.text).on_click(cx.listener(|this, _, _, cx| this.act(Action::Reload, cx))),
+                pill("scan", tr("Scan", "Analizar"), p.field, p.text).cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.act(Action::Reload, cx))),
             );
         };
         let done = scan.done();
@@ -71,7 +71,7 @@ impl Explorer {
             let tree = scan.tree();
             let Some(folder) = tree.find(&target) else {
                 return message(tr("This folder was not in the scan", "Esta carpeta no estaba en el análisis").to_owned())
-                    .child(pill("scan", tr("Scan again", "Volver a analizar"), p.field, p.text).on_click(cx.listener(|this, _, _, cx| this.act(Action::Reload, cx))));
+                    .child(pill("scan", tr("Scan again", "Volver a analizar"), p.field, p.text).cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.act(Action::Reload, cx))));
             };
             let found = slices(&tree, folder);
             let paths = found.iter().map(|s| s.item.as_ref().filter(|i| !matches!(i.kind, Kind::Rest(_))).map(|i| tree.path(s.parent).join(&i.name))).collect();
@@ -255,7 +255,7 @@ impl Explorer {
             .gap(px(10.0))
             .h(px(LINE))
             .px(px(8.0))
-            .rounded(px(8.0))
+            .rounded(px(theme::round(8.0)))
             .when(lit, |d| d.bg(rgb(p.hover)))
             .child(theme::icon(icon, 18.0, p.accent_text))
             .child(
@@ -273,7 +273,7 @@ impl Explorer {
                             .child(div().min_w_0().truncate().child(name.clone()))
                             .child(div().flex_none().text_size(px(11.5)).text_color(rgb(p.dim)).child(format_size(item.size))),
                     )
-                    .child(div().h(px(3.0)).w_full().rounded(px(2.0)).bg(rgb(p.track)).child(div().h_full().w(gpui::relative(share)).rounded(px(2.0)).bg(rgb(color)))),
+                    .child(div().h(px(3.0)).w_full().rounded(px(theme::round(2.0))).bg(rgb(p.track)).child(div().h_full().w(gpui::relative(share)).rounded(px(theme::round(2.0))).bg(rgb(color)))),
             );
         let Some(path) = path else {
             return row.into_any_element();
@@ -284,6 +284,7 @@ impl Explorer {
             .role(Role::Button)
             .aria_label(format!("{name}, {}", format_size(item.size)))
             .on_hover(cx.listener(move |this, over: &bool, _, cx| this.point_at(over.then(|| hover.clone()), cx)))
+            .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 let action = if folder { Action::ShowUsage(open.clone()) } else { Action::Reveal(open.clone()) };
                 this.act(action, cx);

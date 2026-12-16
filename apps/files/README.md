@@ -38,17 +38,20 @@ without it.
 - Images show as thumbnails, programs and shortcuts with their icon.
 - Detail list with sortable, resizable columns, or an icon view with thumbnails. `Ctrl` + wheel resizes icons.
 - Filter as you type in the search box; `Enter` also searches subfolders (up to 5,000 results).
+- **Search inside files:** the button next to the search box, then `Enter`. It reads text files and Office documents
+  of the folder and its subfolders (up to 8 MB each; not PDFs, nor what is only in OneDrive).
 - Typing in the list jumps to the name that starts like that.
 - The folder refreshes by itself when it changes.
 
 ### Files
 - Copy, cut and paste, compatible with the Windows Explorer clipboard.
-- Background copy with progress and cancel. The window cannot be closed halfway through a copy.
+- Background copy with progress, pause and cancel. The window cannot be closed halfway through a copy.
 - On repeated names you choose: replace, keep both or skip. Nothing is overwritten without asking, and what is
   replaced goes to the recycle bin.
 - Delete sends to the recycle bin. On drives without one (USB or network) it may be deleted permanently.
 - **Recycle Bin** in the sidebar: view, restore, delete permanently and empty.
-- `Ctrl+Z` undoes moves, renames and deletes (what is deleted comes back from the recycle bin).
+- `Ctrl+Z` undoes moves, renames and deletes (what is deleted comes back from the recycle bin), and `Ctrl+Y` redoes
+  them.
 - Rename several at once with `{n}` (number) and `{name}` (current name).
 - Drag and drop inside the explorer (`Ctrl` copies instead of moving). Waiting over a folder opens it. You can
   also drag from and to other programs.
@@ -136,7 +139,8 @@ Ideas for later, in no particular order:
 
 - [ ] **Rooms:** connect two computers with Talis Files by a code and send files between them.
 - [ ] **Duplicate finder**, to free space, next to Analyze space.
-- [ ] **Search inside files**, not only by name.
+- [ ] **Signed installers** (SignPath Foundation), so Windows trusts them.
+- [ ] **Scripting:** your own actions and panels written as code, for what settings cannot do.
 - [ ] **Compare folders** in split view: what is missing or changed.
 - [ ] **Join and split PDFs** from the right click menu.
 - [ ] **Command palette:** one shortcut and type any action.
@@ -157,7 +161,8 @@ Ideas for later, in no particular order:
 | `Ctrl+H` / `Ctrl+Shift+C` | Show hidden / copy path |
 | `Ctrl+,` | Settings |
 | `Ctrl+C` `Ctrl+X` `Ctrl+V` | Copy, cut, paste |
-| `Ctrl+A` / `Ctrl+Z` | Select all / undo |
+| `Ctrl+A` | Select all |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
 | `F2` / `F5` / `Del` | Rename / refresh / delete |
 
 ## Building
@@ -207,6 +212,15 @@ terminal = "ctrl+shift+t"
 [menu]
 items = ["open", "-", "cmd:terminal", "-", "copy", "delete", "windows"]
 ```
+
+### Make it yours
+
+- **Layout and look**, in Settings: which sidebar sections and navigation buttons show and in what order, and the
+  status bar.
+- **Theme and color**, in Settings: light, dark or system, an accent color (yours too) and acrylic bars.
+- **Theme file**, `%APPDATA%\Talis\theme.toml`, for the whole suite: colors, font, corners and row height.
+- Both folders are plain text and documented in [CUSTOMIZING.md](../../shared/assets/CUSTOMIZING.md) (copied next
+  to the theme as `AGENTS.md`), so you can ask an AI agent to change them.
 
 ## Windows integration
 

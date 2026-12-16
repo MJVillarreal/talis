@@ -14,6 +14,10 @@ pub(super) enum List {
     More,
     Background,
     Toolbar,
+    /// The sections of the sidebar.
+    Sidebar,
+    /// The buttons beside the address bar.
+    Navigation,
     /// The entries of a custom submenu (by its position in `groups`).
     Group(usize),
 }
@@ -93,6 +97,8 @@ pub(super) struct State {
     inputs: HashMap<(String, Field), Entity<InputState>>,
     subscriptions: Vec<Subscription>,
     confirm_reset: bool,
+    /// The picker of an accent color of one's own.
+    pub(super) picker: Option<super::picker::Picker>,
     /// What was read from the registry; queried when Settings opens.
     windows: Option<system::Options>,
 }
@@ -119,6 +125,8 @@ fn list_mut(config: &mut Config, list: List) -> Option<&mut Vec<String>> {
         List::More => &mut config.menu.more,
         List::Background => &mut config.menu.background,
         List::Toolbar => &mut config.toolbar.buttons,
+        List::Sidebar => &mut config.layout.sidebar,
+        List::Navigation => &mut config.layout.navigation,
         List::Group(i) => &mut config.groups.get_mut(i)?.items,
     })
 }
@@ -129,6 +137,8 @@ fn list_ref(config: &Config, list: List) -> Vec<String> {
         List::More => config.menu.more.clone(),
         List::Background => config.menu.background.clone(),
         List::Toolbar => config.toolbar.buttons.clone(),
+        List::Sidebar => config.layout.sidebar.clone(),
+        List::Navigation => config.layout.navigation.clone(),
         List::Group(i) => config.groups.get(i).map(|g| g.items.clone()).unwrap_or_default(),
     }
 }
@@ -139,6 +149,8 @@ fn list_key(list: List) -> String {
         List::More => "lo".to_owned(),
         List::Background => "lb".to_owned(),
         List::Toolbar => "lt".to_owned(),
+        List::Sidebar => "ls".to_owned(),
+        List::Navigation => "ln".to_owned(),
         List::Group(i) => format!("lg{i}"),
     }
 }
@@ -150,6 +162,8 @@ fn allowed(list: List) -> &'static [&'static str] {
             "open", "open_in_tab", "open_with", "pin", "unpin", "cut", "copy", "paste", "compress", "extract", "copy_path", "rename", "delete", "send_qr",
             "verify_hash", "properties",
         ],
+        List::Sidebar => &config::SIDEBAR_SECTIONS,
+        List::Navigation => &config::NAVIGATION,
         List::Background => &["new_folder", "paste", "undo", "select_all", "reload", "pin_here", "folder_properties"],
         List::Toolbar => &[
             "cut", "copy", "paste", "rename", "delete", "compress", "extract", "open", "properties", "copy_path", "undo", "back", "forward", "up", "reload", "new_tab",
@@ -173,6 +187,9 @@ const PRESET_CODE: &str = "preset:vscode";
 /// Icon and name of a list entry.
 fn entry_info(config: &Config, id: &str) -> (Lucide, String) {
     match id {
+        "favorites" => (Lucide::Star, tr("Favorites", "Favoritos").to_owned()),
+        "drives" => (Lucide::HardDrive, tr("Drives", "Unidades").to_owned()),
+        "tags" => (Lucide::Tag, tr("Tags (when any is in use)", "Etiquetas (cuando hay alguna en uso)").to_owned()),
         config::SEPARATOR => (Lucide::Minus, tr("Separator", "Separador").to_owned()),
         config::WINDOWS => (Lucide::Ellipsis, tr("More options ▸", "Más opciones ▸").to_owned()),
         config::NEW => (Lucide::FilePlus, tr("New ▸ (document, shortcut…)", "Nuevo ▸ (documento, acceso directo…)").to_owned()),
@@ -232,7 +249,7 @@ impl Explorer {
             .flex_col()
             .gap(px(12.0))
             .p(px(16.0))
-            .rounded(px(12.0))
+            .rounded(px(theme::round(12.0)))
             .bg(rgb(p.field))
             .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.0)).child(title.to_owned()))
             .when(!hint.is_empty(), |d| d.child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(hint.to_owned())))
@@ -278,7 +295,7 @@ impl Explorer {
         cx: &mut Context<Self>,
         on: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + Clone + 'static,
     ) -> Div {
-        let mut row = div().flex().flex_none().gap(px(2.0)).p(px(2.0)).rounded(px(8.0)).bg(rgb(background));
+        let mut row = div().flex().flex_none().gap(px(2.0)).p(px(2.0)).rounded(px(theme::round(8.0))).bg(rgb(background));
         for (i, label) in labels.iter().enumerate() {
             let on = on.clone();
             row = row.child(
@@ -290,7 +307,7 @@ impl Explorer {
                     .items_center()
                     .px(px(12.0))
                     .h(px(26.0))
-                    .rounded(px(6.0))
+                    .rounded(px(theme::round(6.0)))
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .map(|d| match i == active {
@@ -298,6 +315,7 @@ impl Explorer {
                         false => d.text_color(rgb(p.dim)).hover(|s| s.bg(rgb(p.hover))),
                     })
                     .child(*label)
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| on(this, i, window, cx))),
             );
         }
@@ -315,10 +333,11 @@ impl Explorer {
             .w(px(40.0))
             .h(px(22.0))
             .p(px(2.0))
-            .rounded(px(11.0))
+            .rounded(px(theme::round(11.0)))
             .bg(rgb(if on { p.accent } else { p.track }))
             .when(on, |d| d.justify_end())
-            .child(div().size(px(18.0)).rounded(px(9.0)).bg(rgb(p.on_accent)))
+            .child(div().size(px(18.0)).rounded(px(theme::round(9.0))).bg(rgb(p.on_accent)))
+            .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| change(this, window, cx)))
     }
 
@@ -334,6 +353,7 @@ impl Explorer {
         let step = |sign: &'static str, icon: Lucide, handler: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>, cx: &mut Context<Self>| {
             icon_button((id, usize::from(sign == "+")), icon, if sign == "+" { tr("More", "Más") } else { tr("Less", "Menos") }, true, p)
                 .w(px(30.0))
+                .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| handler(this, window, cx)))
         };
         div()
@@ -342,7 +362,7 @@ impl Explorer {
             .items_center()
             .gap(px(4.0))
             .p(px(2.0))
-            .rounded(px(8.0))
+            .rounded(px(theme::round(8.0)))
             .bg(rgb(p.surface))
             .child(step("-", Lucide::Minus, Box::new(less), cx))
             .child(div().min_w(px(64.0)).text_center().text_size(px(13.0)).child(text))
@@ -365,7 +385,7 @@ impl Explorer {
             .gap(px(6.0))
             .h(px(28.0))
             .px(px(10.0))
-            .rounded(px(8.0))
+            .rounded(px(theme::round(8.0)))
             .bg(rgb(p.surface))
             .hover(|s| s.bg(rgb(p.hover)))
             .text_size(px(12.5))
@@ -379,10 +399,12 @@ impl Explorer {
     pub(super) fn settings_view(&mut self, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
         let c = self.app.config.clone();
         let title = div().flex().items_center().gap(px(10.0)).pt(px(6.0)).child(lucide(Lucide::Settings, 20.0)).child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(20.0)).child(tr("Settings", "Configuración")));
+        let appearance = self.appearance_section(&c, window, p, cx);
         let general = self.general_section(&c, p, cx);
         let windows = self.windows_section(p, cx);
         let menus = self.menu_section(&c, window, p, cx);
         let toolbar = self.toolbar_section(&c, window, p, cx);
+        let layout = self.layout_section(&c, window, p, cx);
         let shortcuts = self.shortcuts_section(&c, p, cx);
         let footer = self.footer(p, cx);
         let column = || div().flex().flex_col().gap(px(14.0)).flex_1().min_w_0();
@@ -397,7 +419,7 @@ impl Explorer {
                 .max_w(px(1760.0))
                 .pb(px(40.0))
                 .child(title)
-                .child(div().flex().items_start().gap(px(14.0)).child(column().child(general).children(windows).child(toolbar)).child(column().child(shortcuts)))
+                .child(div().flex().items_start().gap(px(14.0)).child(column().child(appearance).child(general).children(windows).child(layout).child(toolbar)).child(column().child(shortcuts)))
                 .child(menus)
                 .child(footer)
         } else {
@@ -409,9 +431,11 @@ impl Explorer {
                 .max_w(px(900.0))
                 .pb(px(40.0))
                 .child(title)
+                .child(appearance)
                 .child(general)
                 .children(windows)
                 .child(menus)
+                .child(layout)
                 .child(toolbar)
                 .child(shortcuts)
                 .child(footer)
@@ -477,9 +501,6 @@ impl Explorer {
 
     fn general_section(&mut self, c: &Config, p: &Palette, cx: &mut Context<Self>) -> Div {
         let g = &c.general;
-        let theme = self.segmented("theme", &[tr("Automatic", "Automático"), tr("Dark", "Oscuro"), tr("Light", "Claro")], g.theme as usize, p, cx, |this, i, window, cx| {
-            this.edit_config(window, cx, |c| c.general.theme = [config::Theme::Auto, config::Theme::Dark, config::Theme::Light][i]);
-        });
         let animations = self.segmented("animations", &[tr("Automatic", "Automático"), tr("Yes", "Sí"), "No"], g.animations as usize, p, cx, |this, i, window, cx| {
             this.edit_config(window, cx, |c| c.general.animations = [config::Animations::Auto, config::Animations::On, config::Animations::Off][i]);
         });
@@ -509,7 +530,6 @@ impl Explorer {
             this.edit_config(window, cx, |c| c.general.search_index = !c.general.search_index);
         });
         self.card(tr("General", "General"), tr("Changes apply at once. View, hidden files and icon size are only the starting point: afterwards the program remembers what you last used.", "Cambia al instante. La vista, los archivos ocultos y el tamaño de iconos valen como punto de partida: después el programa recuerda lo último que usaste."), p)
-            .child(self.setting_row(tr("Theme", "Tema"), tr("Automatic follows Windows.", "Automático sigue al de Windows."), theme, p))
             .child(self.setting_row(tr("Animations", "Animaciones"), tr("Automatic follows the Windows \"Show animations\" setting.", "Automático sigue el ajuste «Mostrar animaciones» de Windows."), animations, p))
             .child(self.setting_row(tr("Initial view", "Vista inicial"), "", view, p))
             .child(self.setting_row(tr("Show hidden files", "Ver archivos ocultos"), "", hidden, p))
@@ -521,6 +541,103 @@ impl Explorer {
                 index,
                 p,
             ))
+    }
+
+    /// Saves a change of the theme file and applies it.
+    pub(super) fn edit_theme(&mut self, saved: std::io::Result<()>, window: &mut Window, cx: &mut Context<Self>) {
+        match saved {
+            Ok(()) => self.apply_config(window, cx),
+            Err(e) => self.app.dialog = Some(Dialog::Message(trf!("Could not save the theme: {e}", "No se pudo guardar el tema: {e}"))),
+        }
+        cx.notify();
+    }
+
+    /// The theme, as small drawings of the window, and the accent color, as dots.
+    fn appearance_section(&mut self, c: &Config, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let accent = theme::palette(self.dark).accent;
+        let acrylic = self.toggle("acrylic", theme::acrylic(), tr("Acrylic bars", "Barras acrílicas"), p, cx, |this, window, cx| {
+            let saved = theme::set_acrylic(!theme::acrylic());
+            this.edit_theme(saved, window, cx);
+        });
+        // Half a window drawn small: sidebar, content and a button.
+        let drawing = |dark: bool, width: f32| {
+            let colors = theme::palette(dark);
+            let bar = |w: f32, color: u32| div().w(px(w)).h(px(4.0)).rounded(px(theme::round(2.0))).bg(rgb(color));
+            div()
+                .flex()
+                .w(px(width))
+                .h_full()
+                .overflow_hidden()
+                .bg(rgb(colors.surface))
+                .child(div().flex().flex_col().flex_none().gap(px(5.0)).w(px(28.0)).h_full().px(px(5.0)).py(px(9.0)).bg(rgb(colors.chrome)).children([16.0, 12.0, 14.0].map(|w| bar(w, colors.dim))))
+                .child(div().flex().flex_col().flex_none().items_start().gap(px(6.0)).p(px(9.0)).child(bar(38.0, colors.text)).child(bar(30.0, colors.track)).child(bar(34.0, colors.track)).child(bar(22.0, accent).h(px(9.0))))
+        };
+        let mut cards = div().flex().flex_wrap().gap(px(10.0));
+        for (theme_of, name) in [(config::Theme::Light, tr("Light", "Claro")), (config::Theme::Dark, tr("Dark", "Oscuro")), (config::Theme::Auto, tr("System", "Sistema"))] {
+            let chosen = c.general.theme == theme_of;
+            let picture = match theme_of {
+                config::Theme::Light => div().flex().child(drawing(false, 100.0)),
+                config::Theme::Dark => div().flex().child(drawing(true, 100.0)),
+                // Half and half.
+                config::Theme::Auto => div().flex().child(drawing(false, 50.0)).child(div().flex().w(px(50.0)).h_full().overflow_hidden().child(drawing(true, 100.0).relative().left(px(-50.0)).flex_none())),
+            };
+            cards = cards.child(
+                div()
+                    .id(("theme-card", theme_of as usize))
+                    .role(Role::Button)
+                    .aria_label(name)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(6.0))
+                    .p(px(6.0))
+                    .rounded(px(theme::round(10.0)))
+                    .border_2()
+                    .border_color(rgb(if chosen { accent } else { p.line }))
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .child(picture.h(px(62.0)).rounded(px(theme::round(6.0))).overflow_hidden())
+                    .child(div().text_size(px(12.5)).when(chosen, |d| d.font_weight(FontWeight::SEMIBOLD)).child(name))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| this.edit_config(window, cx, |c| c.general.theme = theme_of))),
+            );
+        }
+        let using = theme::accent();
+        let mut dots = div().flex().flex_wrap().gap(px(10.0));
+        for a in &theme::ACCENTS {
+            let chosen = using == Some(a.id);
+            let (id, name) = (a.id, tr(a.name.0, a.name.1));
+            dots = dots.child(
+                div()
+                    .id(a.id)
+                    .role(Role::Button)
+                    .aria_label(name)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(34.0))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(if chosen { gpui::Hsla::from(rgb(p.text)) } else { gpui::transparent_black() })
+                    .child(div().size(px(24.0)).rounded_full().bg(rgb(a.fill)))
+                    .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let saved = theme::set_accent(id);
+                        this.edit_theme(saved, window, cx);
+                    })),
+            );
+        }
+        let own = self.custom_color(using.is_none(), window, p, cx);
+        dots = dots.child(own);
+        let color_name = theme::ACCENTS.iter().find(|a| using == Some(a.id)).map_or(tr("Your own color (adjusted so it can be read)", "Color propio (ajustado para que se lea)"), |a| tr(a.name.0, a.name.1));
+        let label = |title: &'static str, hint: &'static str| div().flex().flex_col().child(div().text_size(px(13.5)).child(title)).child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(hint));
+        self.card(tr("Theme and color", "Tema y color"), "", p)
+            .child(label(tr("Theme", "Tema"), tr("System follows Windows.", "Sistema sigue al de Windows.")))
+            .child(cards)
+            .child(label(tr("Accent color", "Color de acento"), tr("Buttons, focus and icons, in the whole suite.", "Botones, foco e iconos, en toda la suite.")))
+            .child(dots)
+            .child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(color_name))
+            .child(self.setting_row(tr("Acrylic bars", "Barras acrílicas"), tr("The top and side bars let what is behind the window show through, blurred. On Windows 10, moving or resizing the window can feel slow.", "Las barras de arriba y del costado dejan ver, borroso, lo que hay detrás de la ventana. En Windows 10, mover o agrandar la ventana puede ir a tirones."), acrylic, p))
     }
 
     fn menu_section(&mut self, c: &Config, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
@@ -537,7 +654,7 @@ impl Explorer {
         let accent = p.accent_text;
         let column = |title: &'static str| {
             let title = div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.0)).child(title);
-            div().flex().flex_col().flex_1().min_w(px(250.0)).gap(px(8.0)).p(px(8.0)).rounded(px(10.0)).border_1().border_color(rgb(p.line)).child(title)
+            div().flex().flex_col().flex_1().min_w(px(250.0)).gap(px(8.0)).p(px(8.0)).rounded(px(theme::round(10.0))).border_1().border_color(rgb(p.line)).child(title)
         };
         let mut board = div().flex().flex_wrap().items_stretch().gap(px(10.0));
         for (list, id, title) in [(List::Menu, "board-menu", tr("Main menu", "Menú principal")), (List::More, "board-more", tr("More options", "Más opciones"))] {
@@ -605,11 +722,12 @@ impl Explorer {
                     .gap(px(10.0))
                     .h(px(32.0))
                     .px(px(8.0))
-                    .rounded(px(8.0))
+                    .rounded(px(theme::round(8.0)))
                     .bg(rgb(p.surface))
                     .hover(|s| s.bg(rgb(p.hover)))
                     .on_drag(new, move |_, at, _, cx| cx.new(|_| Ghost { what: ghost.clone(), at, plain: true }))
                     // A click adds it too, without dragging.
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let to = add.only.unwrap_or(List::Menu);
                         this.edit_config(window, cx, |c| add_row(c, &add, to, usize::MAX));
@@ -667,7 +785,7 @@ impl Explorer {
             .gap(px(8.0))
             .p(px(12.0))
             .ml(px(26.0))
-            .rounded(px(8.0))
+            .rounded(px(theme::round(8.0)))
             .bg(rgb(p.surface))
             .child(field_row(tr("Name", "Nombre"), name))
             .child(field_row(tr("Icon", "Icono"), icon))
@@ -677,6 +795,7 @@ impl Explorer {
                 div().flex().justify_end().child(
                     self.small_button_colored(format!("group-delete-{index}"), tr("Delete this submenu", "Eliminar este desplegable"), Some(Lucide::Trash2), p.danger, p)
                         .text_color(rgb(p.danger))
+                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, window, cx| this.delete_group(&delete_id, window, cx))),
                 ),
             )
@@ -700,6 +819,30 @@ impl Explorer {
             .child(self.list_editor(List::Toolbar, c, window, p, cx))
     }
 
+    fn layout_section(&mut self, c: &Config, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let status = self.toggle("ly-status", c.layout.status_bar, tr("Status bar", "Barra de estado"), p, cx, |this, window, cx| {
+            this.edit_config(window, cx, |c| c.layout.status_bar = !c.layout.status_bar);
+        });
+        let heading = |text: &'static str| div().pt(px(6.0)).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child(text);
+        let folder = self
+            .small_button("ly-folder", tr("Open the theme folder", "Abrir la carpeta del tema"), Some(Lucide::Palette), p)
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                theme::write_guides();
+                if let Err(e) = opener::open(theme::folder()) {
+                    this.app.dialog = Some(Dialog::Message(trf!("Could not open {}: {e}", "No se pudo abrir {}: {e}", theme::folder().display())));
+                }
+                cx.notify();
+            }));
+        self.card(tr("Layout and look", "Disposición y aspecto"), tr("Drag to reorder; remove what you do not use. Colors, font and corners are in the theme file, and its folder has a guide to ask your AI agent for changes.", "Arrastrá para ordenar; quitá lo que no uses. Los colores, la fuente y los bordes están en el archivo de tema, y su carpeta trae una guía para pedirle cambios a tu agente de IA."), p)
+            .child(self.setting_row(tr("Status bar", "Barra de estado"), "", status, p))
+            .child(heading(tr("Sidebar sections", "Secciones de la barra lateral")))
+            .child(self.list_editor(List::Sidebar, c, window, p, cx))
+            .child(heading(tr("Buttons beside the address bar", "Botones junto a la barra de direcciones")))
+            .child(self.list_editor(List::Navigation, c, window, p, cx))
+            .child(div().flex().child(folder))
+    }
+
     /// List of entries reordered by dragging, with remove and add. A command or a submenu
     /// is edited right there, by clicking its name.
     fn list_editor(&mut self, list: List, c: &Config, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
@@ -715,7 +858,8 @@ impl Explorer {
             let separator = id == config::SEPARATOR;
             let destructive = c.is_destructive(id);
             // Only makes sense on actions and commands: not on a separator, a submenu or the Windows commands.
-            let can_flag = !separator && id != config::WINDOWS && id != config::NEW && !id.starts_with("group:");
+            let fixed = matches!(list, List::Sidebar | List::Navigation);
+            let can_flag = !fixed && !separator && id != config::WINDOWS && id != config::NEW && !id.starts_with("group:");
             let (tone_icon, tone_text) = (if destructive { p.danger } else { p.accent_text }, if separator { p.dim } else if destructive { p.danger } else { p.text });
             let flag_id = id.clone();
             let ghost = label.clone();
@@ -742,7 +886,7 @@ impl Explorer {
                 .child(lucide(icon, 15.0).text_color(rgb(tone_icon)))
                 .child(div().min_w_0().truncate().text_color(rgb(tone_text)).child(label))
                 .when(editable, |d| {
-                    d.child(lucide(if open { Lucide::ChevronUp } else { Lucide::ChevronDown }, 14.0).text_color(rgb(p.dim))).on_click(cx.listener(move |this, _, _, cx| {
+                    d.child(lucide(if open { Lucide::ChevronUp } else { Lucide::ChevronDown }, 14.0).text_color(rgb(p.dim))).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                         this.settings.open_row = if this.settings.open_row.as_deref() == Some(toggle_key.as_str()) { None } else { Some(toggle_key.clone()) };
                         cx.notify();
                     }))
@@ -754,19 +898,25 @@ impl Explorer {
                 .gap(px(10.0))
                 .h(px(32.0))
                 .px(px(8.0))
-                .rounded(px(8.0))
+                .rounded(px(theme::round(8.0)))
                 .bg(rgb(p.surface))
                 .on_drag(DragRow { list, from: i }, move |_, at, _, cx| cx.new(|_| Ghost { what: ghost.clone(), at, plain: true }))
                 .drag_over::<DragRow>(move |s, _, _, _| s.border_t_2().border_color(rgb(accent)))
                 .on_drop(cx.listener(move |this, d: &DragRow, window, cx| {
                     let from = (d.list, d.from);
                     this.settings.open_row = None;
+                    if from.0 != list && (fixed || matches!(from.0, List::Sidebar | List::Navigation)) {
+                        return;
+                    }
                     this.edit_config(window, cx, move |c| move_row(c, from, list, i));
                 }))
                 .drag_over::<DragNew>(move |s, _, _, _| s.border_t_2().border_color(rgb(accent)))
                 .on_drop(cx.listener(move |this, new: &DragNew, window, cx| {
                     let new = new.clone();
                     this.settings.open_row = None;
+                    if fixed {
+                        return;
+                    }
                     this.edit_config(window, cx, move |c| add_row(c, &new, list, i));
                 }))
                 .child(lucide(Lucide::GripVertical, 15.0).text_color(rgb(p.dim)))
@@ -782,6 +932,7 @@ impl Explorer {
                         )
                         .size(px(26.0))
                         .text_color(rgb(if destructive { p.danger } else { p.dim }))
+                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let id = flag_id.clone();
                             this.edit_config(window, cx, move |c| match c.menu.destructive.iter().position(|d| *d == id) {
@@ -793,7 +944,7 @@ impl Explorer {
                         })),
                     )
                 })
-                .child(icon_button(format!("{key}-x-{i}"), Lucide::X, tr("Remove", "Quitar"), true, p).size(px(26.0)).on_click(cx.listener(move |this, _, window, cx| {
+                .child(icon_button(format!("{key}-x-{i}"), Lucide::X, tr("Remove", "Quitar"), true, p).size(px(26.0)).cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                     this.edit_config(window, cx, move |c| {
                         if let Some(items) = list_mut(c, list).filter(|items| i < items.len()) {
                             items.remove(i);
@@ -803,7 +954,7 @@ impl Explorer {
             rows = rows.child(div().flex().flex_col().gap(px(4.0)).child(row).when_some(expanded, |d, editor| d.child(editor)));
         }
         let adding = self.settings.adding == Some(list);
-        let add_button = self.small_button(format!("{key}-open"), if adding { tr("Close", "Cerrar") } else { tr("Add…", "Añadir…") }, Some(if adding { Lucide::X } else { Lucide::Plus }), p).on_click(cx.listener(move |this, _, _, cx| {
+        let add_button = self.small_button(format!("{key}-open"), if adding { tr("Close", "Cerrar") } else { tr("Add…", "Añadir…") }, Some(if adding { Lucide::X } else { Lucide::Plus }), p).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
             this.settings.adding = if this.settings.adding == Some(list) { None } else { Some(list) };
             cx.notify();
         }));
@@ -836,13 +987,17 @@ impl Explorer {
                 let own = if let List::Group(i) = list { c.groups.get(i).map(|g| g.id.clone()) } else { None };
                 options.extend(c.groups.iter().filter(|g| Some(&g.id) != own.as_ref()).map(|g| format!("group:{}", g.id)).filter(|id| !entries.contains(id)));
             }
-            let mut chips = div().flex().flex_wrap().gap(px(6.0)).p(px(8.0)).rounded(px(8.0)).bg(rgb(p.surface));
+            if matches!(list, List::Sidebar | List::Navigation) {
+                options = allowed(list).iter().filter(|b| !entries.iter().any(|e| e == *b)).map(|b| (*b).to_owned()).collect();
+            }
+            let mut chips = div().flex().flex_wrap().gap(px(6.0)).p(px(8.0)).rounded(px(theme::round(8.0))).bg(rgb(p.surface));
             for (n, id) in options.into_iter().enumerate() {
                 let (icon, label) = entry_info(c, &id);
                 let creates = id.starts_with("new:") || id.starts_with("preset:");
                 chips = chips.child(
                     self.small_button(format!("{key}-add-{n}"), &label, Some(icon), p)
                         .bg(rgb(if creates { p.selected } else { p.field }))
+                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.settings.adding = None;
                             match id.as_str() {
@@ -905,6 +1060,7 @@ impl Explorer {
             .min_w(px(130.0))
             .justify_center()
             .when(recording, |d| d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)))
+            .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.settings.recording = Some(target.clone());
                 // The keys reach the window, not a text input.
@@ -932,10 +1088,10 @@ impl Explorer {
                     .child(div().flex_1().min_w_0().child(label))
                     .when(clash, |d| d.child(div().text_size(px(12.0)).text_color(rgb(p.danger)).child(tr("Duplicate shortcut", "Atajo repetido"))))
                     .child(self.shortcut_button(("shortcut", id.len() * 100 + SHORTCUT_ROWS.iter().position(|r| *r == id).unwrap_or(0)), target, current.join(" / "), p, cx))
-                    .child(icon_button(("shortcut-remove", SHORTCUT_ROWS.iter().position(|r| *r == id).unwrap_or(0)), Lucide::X, tr("Remove the shortcut", "Quitar el atajo"), !current.is_empty(), p).size(px(26.0)).on_click(
+                    .child(icon_button(("shortcut-remove", SHORTCUT_ROWS.iter().position(|r| *r == id).unwrap_or(0)), Lucide::X, tr("Remove the shortcut", "Quitar el atajo"), !current.is_empty(), p).size(px(26.0)).cursor_pointer().on_click(
                         cx.listener(move |this, _, window, cx| this.set_shortcut(window, cx, &clear, Some(String::new()))),
                     ))
-                    .child(icon_button(("shortcut-reset", SHORTCUT_ROWS.iter().position(|r| *r == id).unwrap_or(0)), Lucide::RotateCcw, tr("Restore the default", "Volver al de serie"), changed, p).size(px(26.0)).on_click(
+                    .child(icon_button(("shortcut-reset", SHORTCUT_ROWS.iter().position(|r| *r == id).unwrap_or(0)), Lucide::RotateCcw, tr("Restore the default", "Volver al de serie"), changed, p).size(px(26.0)).cursor_pointer().on_click(
                         cx.listener(move |this, _, window, cx| this.set_shortcut(window, cx, &reset, None)),
                     )),
             );
@@ -962,7 +1118,7 @@ impl Explorer {
                 state
             }
         };
-        div().flex().flex_1().min_w_0().items_center().h(px(32.0)).px(px(8.0)).rounded(px(8.0)).bg(rgb(p.field)).overflow_hidden().child(Input::new(&state).appearance(false))
+        div().flex().flex_1().min_w_0().items_center().h(px(32.0)).px(px(8.0)).rounded(px(theme::round(8.0))).bg(rgb(p.field)).overflow_hidden().child(Input::new(&state).appearance(false))
     }
 
     /// Every drawing at hand, to choose with a click.
@@ -974,6 +1130,7 @@ impl Explorer {
             grid.child(
                 icon_button((SharedString::from(format!("icon-{owner}")), i), icon_by_name(name), name, true, p)
                     .when(chosen, |b| b.bg(rgb(p.selected)))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| this.apply_field(&id, Field::Icon, name.to_owned(), window, cx))),
             )
         })
@@ -1077,7 +1234,7 @@ impl Explorer {
             .gap(px(8.0))
             .p(px(12.0))
             .ml(px(26.0))
-            .rounded(px(8.0))
+            .rounded(px(theme::round(8.0)))
             .bg(rgb(p.surface))
             .child(field_row(tr("Name", "Nombre"), name))
             .child(field_row(tr("Icon", "Icono"), icon))
@@ -1093,12 +1250,13 @@ impl Explorer {
                     .items_center()
                     .gap(px(8.0))
                     .child(self.shortcut_button(("shortcut-cmd", 0usize), target, shortcut.clone(), p, cx).bg(rgb(p.field)))
-                    .child(icon_button(("shortcut-cmd-x", 0usize), Lucide::X, tr("Remove the shortcut", "Quitar el atajo"), !shortcut.is_empty(), p).size(px(26.0)).on_click(cx.listener(move |this, _, window, cx| this.set_shortcut(window, cx, &clear, None)))),
+                    .child(icon_button(("shortcut-cmd-x", 0usize), Lucide::X, tr("Remove the shortcut", "Quitar el atajo"), !shortcut.is_empty(), p).size(px(26.0)).cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.set_shortcut(window, cx, &clear, None)))),
             ))
             .child(
                 div().flex().justify_end().child(
                     self.small_button_colored(("cmd-delete", 0usize), tr("Delete this command", "Eliminar este comando"), Some(Lucide::Trash2), p.danger, p)
                         .text_color(rgb(p.danger))
+                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, window, cx| this.delete_command(&delete_id, window, cx))),
                 ),
             )
@@ -1112,7 +1270,7 @@ impl Explorer {
             .flex_wrap()
             .gap(px(8.0))
             .child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(format!("Talis Files {}", crate::VERSION)))
-            .child(self.small_button("cfg-open", tr("Open config.toml", "Abrir config.toml"), Some(Lucide::FileText), p).on_click(cx.listener(|this, _, window, cx| {
+            .child(self.small_button("cfg-open", tr("Open config.toml", "Abrir config.toml"), Some(Lucide::FileText), p).cursor_pointer().on_click(cx.listener(|this, _, window, cx| {
                 let file = config::file();
                 // The file may not exist yet (it is only created on a change): the current one is written.
                 if !file.exists() {
@@ -1128,6 +1286,7 @@ impl Explorer {
             .child(
                 self.small_button_colored("cfg-reset", if confirm { tr("Sure? Click again to discard your changes", "¿Seguro? Pulsa otra vez para borrar tus cambios") } else { tr("Reset all settings", "Restablecer toda la configuración") }, Some(Lucide::RotateCcw), if confirm { p.on_accent } else { p.danger }, p)
                     .when(confirm, |d| d.bg(rgb(p.danger_fill)).text_color(rgb(p.on_accent)))
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.settings.confirm_reset {
                             this.settings = State::default();
