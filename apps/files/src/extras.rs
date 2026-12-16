@@ -33,26 +33,44 @@ impl Wake {
 const EFFECT_FORMAT: &str = "Preferred DropEffect";
 
 /// Puts the files on the clipboard the way Explorer does.
-/// Is there another window (or nothing of this application) under the cursor? Used to know when a
-/// drag leaves towards another program, also if that window overlaps ours.
-pub fn cursor_outside(hwnd: isize) -> bool {
-    #[repr(C)]
-    struct Point {
-        x: i32,
-        y: i32,
-    }
+#[repr(C)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn cursor() -> Option<Point> {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn GetCursorPos(point: *mut Point) -> i32;
+    }
+    let mut at = Point { x: 0, y: 0 };
+    (unsafe { GetCursorPos(&mut at) } != 0).then_some(at)
+}
+
+/// The handle of the screen the mouse pointer is on.
+pub fn cursor_monitor() -> Option<isize> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MonitorFromPoint(point: Point, flags: u32) -> isize;
+    }
+    const NEAREST: u32 = 2;
+    cursor().map(|at| unsafe { MonitorFromPoint(at, NEAREST) })
+}
+
+/// Is there another window (or nothing of this application) under the cursor? Used to know when a
+/// drag leaves towards another program, also if that window overlaps ours.
+pub fn cursor_outside(hwnd: isize) -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
         fn WindowFromPoint(point: Point) -> isize;
         fn GetAncestor(hwnd: isize, flags: u32) -> isize;
     }
     const GA_ROOT: u32 = 2;
-    let mut at = Point { x: 0, y: 0 };
+    let Some(at) = cursor() else {
+        return false;
+    };
     unsafe {
-        if GetCursorPos(&mut at) == 0 {
-            return false;
-        }
         // The video window is a child of ours: its root is still `hwnd`.
         GetAncestor(WindowFromPoint(at), GA_ROOT) != hwnd
     }

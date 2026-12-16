@@ -259,6 +259,8 @@ pub fn update() -> io::Result<()> {
 pub struct Options {
     pub default_explorer: bool,
     pub launcher: bool,
+    /// The launcher takes the Windows key.
+    pub windows_key: bool,
 }
 
 fn reg_query(key: &str, value: &[&str]) -> Option<String> {
@@ -270,13 +272,14 @@ pub fn options() -> Options {
     Options {
         default_explorer: reg_query(&format!(r"{CLASSES}\Directory\shell"), &["/ve"]).is_some_and(|out| out.contains(APP)),
         launcher: reg_query(RUN, &["/v", LAUNCHER]).is_some(),
+        windows_key: crate::config::Config::load(&crate::config::file()).0.launcher.windows_key,
     }
 }
 
 /// What is proposed when installing: what was already chosen or, from scratch, everything.
 pub fn proposed() -> Options {
     let fresh = !install_dir(APP).is_ok_and(|dir| dir.join(EXE).is_file());
-    if fresh { Options { default_explorer: true, launcher: true } } else { options() }
+    if fresh { Options { default_explorer: true, launcher: true, windows_key: false } } else { options() }
 }
 
 pub fn set_default_explorer(on: bool) -> io::Result<()> {
@@ -289,6 +292,19 @@ pub fn set_default_explorer(on: bool) -> io::Result<()> {
         // The default is another one: not touched.
         Ok(())
     }
+}
+
+/// Writes in the settings whether the launcher takes the Windows key; the running one is told.
+pub fn set_windows_key(on: bool) -> io::Result<()> {
+    let file = crate::config::file();
+    let (mut config, problem) = crate::config::Config::load(&file);
+    // A file with mistakes is not overwritten.
+    if problem.is_none() && config.launcher.windows_key != on {
+        config.launcher.windows_key = on;
+        config.save(&file)?;
+        crate::tray::reload_running();
+    }
+    Ok(())
 }
 
 /// Turns the launcher on or off: its start with Windows and the process that listens for the shortcut.
@@ -318,8 +334,9 @@ pub fn product() -> crate::setup::Product {
         choices: vec![
             setup::Choice { icon: Lucide::FolderOpen, title: tr("Default file explorer", "Explorador predeterminado").into(), detail: tr("Folders and Win+E open Talis Files.", "Las carpetas y Win+E abren Talis Files.").into(), on: now.default_explorer },
             setup::Choice { icon: Lucide::Search, title: LAUNCHER_NAME.into(), detail: trf!("{keys} to open programs and files. Starts with Windows.", "{keys} para abrir programas y archivos. Arranca con Windows.").into(), on: now.launcher },
+            setup::Choice { icon: Lucide::LayoutGrid, title: tr("Windows key", "Tecla Windows").into(), detail: tr("Opens the launcher instead of Start.", "Abre el launcher en vez de Inicio.").into(), on: now.windows_key },
         ],
-        install: |on| install(Options { default_explorer: on[0], launcher: on[1] }),
+        install: |on| install(Options { default_explorer: on[0], launcher: on[1], windows_key: on[2] }),
         open: || Command::new(install_dir(APP)?.join(EXE)).spawn().map(drop),
         tip: Some(setup::Tip {
             choice: 1,
@@ -343,6 +360,8 @@ pub fn install(chosen: Options) -> io::Result<()> {
     migrate(&env_dir("APPDATA")?);
     migrate(&env_dir("LOCALAPPDATA")?);
     retire_old(&dir)?;
+    // Before the launcher starts: it reads it then.
+    set_windows_key(chosen.windows_key)?;
     // mpv is next to the executable or at the project root (two levels above target\release).
     let mpv = source.ancestors().skip(1).take(3).map(|a| a.join(r"mpv\mpv.exe")).find(|p| p.is_file());
     let installed_mpv = dir.join(r"mpv\mpv.exe");
@@ -354,7 +373,8 @@ pub fn install(chosen: Options) -> io::Result<()> {
     start_menu_shortcut(APP, &target)?;
     run_registry(register_commands(&target.display().to_string(), false), false)?;
     set_default_explorer(chosen.default_explorer)?;
-    set_launcher(chosen.launcher)
+    // The Windows key needs the launcher running.
+    set_launcher(chosen.launcher || chosen.windows_key)
 }
 
 /// Waits (10 s at most) for process `pid` to end: the window that was updated.
@@ -379,7 +399,9 @@ pub fn wait_for(pid: u32) {
 pub fn uninstall() -> io::Result<()> {
     run_registry(unregister_commands(), true)?;
     run_registry(vec![words(&["delete", RUN, "/v", LAUNCHER, "/f"]), words(&["delete", UNINSTALL, "/f"])], true)?;
+    // The key goes back to Start with the process gone; a later install does not take it again by itself.
     stop_launcher(EXE);
+    let _ = set_windows_key(false);
     let _ = fs::remove_file(start_menu_link(APP)?);
     if let Some(index) = crate::index::cache_file() {
         let _ = fs::remove_file(index);

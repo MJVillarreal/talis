@@ -101,14 +101,23 @@ installed `git`, shows in list view, and a repository without changes shows noth
 - It can be turned off in Settings. No administrator permissions needed.
 
 ### Talis Launcher (`Win+Alt+Space`)
-- The shortcut can be changed in Settings (`Ctrl+Alt+Space`, `Alt+Shift+Space` or `Ctrl+Space`). There is also an
+- The shortcut can be changed in Settings (the Windows key, `Ctrl+Alt+Space`, `Alt+Shift+Space` or `Ctrl+Space`). There is also an
   icon next to the clock: click it to open the bar, right click to hide it.
 - A floating bar to find and open programs, Microsoft Store ones too. Arrows to choose, `Enter` to open,
   `Esc` or a click outside to close.
-- **Lock**, **Sleep**, **Restart** and **Shut down** too: type their name (in English or Spanish). Restart and shut
-  down ask for a second `Enter`.
+- **Lock**, **Sign out**, **Sleep**, **Hibernate**, **Restart** and **Shut down** too: type their name (in English or
+  Spanish). Signing out, restarting and shutting down ask for a second `Enter`.
+- **Windows settings pages** by name (`bluetooth`, `wifi`, `sound`, `resolution`...).
+- `Ctrl+Enter` runs what is typed, like `Win+R`: `cmd`, `regedit`, `%appdata%`, `shell:startup` or a command with its
+  arguments. With `Shift` too, as administrator. If nothing else matches, it shows as a result and `Enter` is enough.
+- With nothing typed: pinned and recently opened programs, and **All programs** (mouse wheel or arrows, `Esc` to go
+  back). It opens on the screen where the mouse is.
 - `→` switches to **Files** (whole computer) and `←` goes back. The file index is built the first time it is
   asked for and stays; what is created later shows at once.
+- Optionally, the **Windows key** pressed alone opens it instead of Start (off by default; installer or
+  Settings). Win+E and the other combinations stay as they are, as does the Start button of the taskbar.
+  While a window running as administrator has the focus, the key still opens Start.
+- `Tab` (or Shift+F10, or right click) on a program: open, pin, run as administrator, open its location or uninstall.
 - It stays in the background and starts with the session (`--launcher`). It is enabled when installing and can
   be changed in Settings.
 

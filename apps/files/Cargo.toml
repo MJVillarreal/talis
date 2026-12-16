@@ -31,5 +31,9 @@ talis-shared = { path = "../../shared" }
 trash = "5.4.2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
+[dev-dependencies]
+# A window that is never shown, to test key presses.
+gpui = { workspace = true, features = ["test-support"] }
+
 [build-dependencies]
 embed-resource = "3"

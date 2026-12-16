@@ -205,11 +205,13 @@ pub struct LauncherConfig {
     pub shortcut: Hotkey,
     /// The icon next to the clock.
     pub tray_icon: bool,
+    /// The Windows key, pressed alone, opens the launcher instead of Start.
+    pub windows_key: bool,
 }
 
 impl Default for LauncherConfig {
     fn default() -> Self {
-        LauncherConfig { shortcut: Hotkey::default(), tray_icon: true }
+        LauncherConfig { shortcut: Hotkey::default(), tray_icon: true, windows_key: false }
     }
 }
 

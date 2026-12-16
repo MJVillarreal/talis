@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use super::*;
 use crate::config::{self, Config};
+use gpui_component::{button::{Button, ButtonVariants as _}, menu::DropdownMenu as _};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum List {
@@ -456,18 +457,56 @@ impl Explorer {
             this.set_windows(cx, system::Options { launcher: !now.launcher, ..now }, move || system::set_launcher(!now.launcher));
         });
         let (shortcut, tray_icon) = (self.app.config.launcher.shortcut, self.app.config.launcher.tray_icon);
-        let labels = config::Hotkey::ALL.map(config::Hotkey::label);
-        let picked = config::Hotkey::ALL.iter().position(|h| *h == shortcut).unwrap_or(0);
-        let keys = self.segmented("launcher-shortcut", &labels, picked, p, cx, move |this, i, window, cx| {
-            let wanted = config::Hotkey::ALL[i];
+        // The Windows key is one more choice; the combination chosen before keeps working with it.
+        let takes = self.app.config.launcher.windows_key;
+        let labels: Vec<&'static str> = ["Windows"].into_iter().chain(config::Hotkey::ALL.map(config::Hotkey::label)).collect();
+        let picked = if takes { 0 } else { 1 + config::Hotkey::ALL.iter().position(|h| *h == shortcut).unwrap_or(0) };
+        // A drop-down: the five do not fit side by side.
+        let choose = move |this: &mut Self, i: usize, window: &mut Window, cx: &mut Context<Self>| {
+            let Some(wanted) = i.checked_sub(1).map(|i| config::Hotkey::ALL[i]) else {
+                return this.edit_config(window, cx, |c| c.launcher.windows_key = true);
+            };
             if wanted != shortcut && !tray::available(wanted) {
                 let keys = wanted.label();
                 this.app.dialog = Some(Dialog::Message(trf!("Another program already uses {keys}.", "Otro programa ya usa {keys}.")));
                 cx.notify();
                 return;
             }
-            this.edit_config(window, cx, |c| c.launcher.shortcut = wanted);
+            this.edit_config(window, cx, |c| (c.launcher.shortcut, c.launcher.windows_key) = (wanted, false));
+        };
+        let view = self.me.clone();
+        // The library only hangs menus from its own button: it is left bare and dressed like the rows of the
+        // menu editor.
+        let face = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.0))
+            .h(px(32.0))
+            .px(px(10.0))
+            .rounded(px(theme::round(8.0)))
+            .bg(rgb(p.surface))
+            .hover(|s| s.bg(rgb(p.hover)))
+            .text_size(px(13.0))
+            .text_color(rgb(p.text))
+            .child(lucide(Lucide::Keyboard, 15.0).text_color(rgb(p.accent_text)))
+            .child(labels[picked])
+            .child(lucide(Lucide::ChevronDown, 14.0).text_color(rgb(p.dim)));
+        let keys = Button::new("launcher-shortcut").text().child(face).cursor_pointer().dropdown_menu(move |menu, _, _| {
+            labels.iter().enumerate().fold(menu.min_w(px(190.0)), |menu, (i, label)| {
+                let view = view.clone();
+                menu.item(PopupMenuItem::new(*label).checked(i == picked).on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| choose(this, i, window, cx));
+                }))
+            })
         });
+        let also = match takes {
+            true => {
+                let keys = shortcut.label();
+                trf!("The key alone, instead of Start. {keys} still works.", "La tecla sola, en vez de Inicio. {keys} sigue funcionando.")
+            }
+            false => String::new(),
+        };
         let icon = self.toggle("launcher-tray", tray_icon, tr("Icon next to the clock", "Icono junto al reloj"), p, cx, move |this, window, cx| {
             this.edit_config(window, cx, |c| c.launcher.tray_icon = !tray_icon);
         });
@@ -476,7 +515,7 @@ impl Explorer {
                 .child(self.setting_row(tr("Default file explorer", "Explorador predeterminado"), tr("Folders and Win+E open Talis Files.", "Las carpetas y Win+E abren Talis Files."), default, p))
                 .child(self.setting_row(system::LAUNCHER_NAME, tr("Opens programs and files from anywhere. Starts with Windows.", "Abre programas y archivos desde cualquier lado. Arranca con Windows."), launcher, p))
                 .when(now.launcher, |card| {
-                    card.child(self.setting_row(tr("Launcher shortcut", "Atajo del launcher"), "", keys, p))
+                    card.child(self.setting_row(tr("Launcher shortcut", "Atajo del launcher"), &also, keys, p))
                         .child(self.setting_row(tr("Icon next to the clock", "Icono junto al reloj"), tr("Click it to open the launcher.", "Haz clic para abrir el launcher."), icon, p))
                 }),
         )

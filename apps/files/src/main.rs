@@ -1209,9 +1209,13 @@ impl App {
     fn open_arg(&mut self) {
         let arg = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with("--"));
         let solo = std::env::args_os().any(|a| a == "--solo");
-        let Some(path) = arg.map(PathBuf::from).filter(|p| p.is_dir() || (solo && is_virtual(p))) else {
+        let Some(mut path) = arg.map(PathBuf::from).filter(|p| p.exists() || (solo && is_virtual(p))) else {
             return;
         };
+        // A file: its folder, with it selected.
+        if path.is_file() && let Some(folder) = path.parent().map(Path::to_owned) {
+            self.reveal = Some(std::mem::replace(&mut path, folder));
+        }
         if solo {
             (self.tabs, self.solo) = (Vec::new(), true);
         }
@@ -1294,11 +1298,16 @@ impl App {
     fn receive_opened(&mut self) {
         for text in system::take_inbox() {
             self.front = true;
-            let path = PathBuf::from(text.trim().trim_matches('"'));
+            let mut path = PathBuf::from(text.trim().trim_matches('"'));
+            let file = path.is_file().then(|| path.clone());
+            if file.is_some() {
+                path.pop();
+            }
             if path.is_dir() {
                 self.tabs.push(Tab { history: vec![path], pos: 0 });
                 self.current = self.tabs.len() - 1;
                 self.reset_view();
+                self.reveal = file;
             }
         }
     }

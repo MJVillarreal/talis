@@ -6,7 +6,7 @@ use std::{
     process::Command,
     sync::{
         OnceLock,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering},
     },
 };
 
@@ -28,6 +28,8 @@ const WM_TRAY: u32 = 0x8000 + 2;
 const WM_RELOAD: u32 = 0x8000 + 3;
 const NOREPEAT: u32 = 0x4000;
 const SPACE: u32 = 0x20;
+/// A key code that means nothing. Sent while Win is held, Windows no longer takes its release as "open Start".
+const NOTHING: u32 = 0xE8;
 
 #[repr(C)]
 struct WindowClass {
@@ -100,6 +102,11 @@ unsafe extern "system" {
     fn GetSystemMetrics(index: i32) -> i32;
     fn RegisterHotKey(window: isize, id: i32, modifiers: u32, key: u32) -> i32;
     fn UnregisterHotKey(window: isize, id: i32) -> i32;
+    fn SetWindowsHookExW(kind: i32, procedure: unsafe extern "system" fn(i32, usize, isize) -> isize, instance: isize, thread: u32) -> isize;
+    fn UnhookWindowsHookEx(hook: isize) -> i32;
+    fn CallNextHookEx(hook: isize, code: i32, wparam: usize, lparam: isize) -> isize;
+    fn GetAsyncKeyState(key: i32) -> i16;
+    fn keybd_event(key: u8, scan: u8, flags: u32, extra: usize);
 }
 
 #[link(name = "shell32")]
@@ -191,6 +198,75 @@ fn show_icon(window: isize, show: bool, tip: &str) {
     }
 }
 
+/// The keyboard hook, while the Windows key opens the launcher.
+static HOOK: AtomicIsize = AtomicIsize::new(0);
+/// The Windows key went down and nothing else has been pressed since.
+static ALONE: AtomicBool = AtomicBool::new(false);
+
+/// What to do with a key seen by the hook: (send the meaningless key, open the launcher). `repeat`: it was
+/// already down; `modified`: Ctrl, Shift or Alt are held.
+fn windows_key(alone: &mut bool, key: u32, down: bool, repeat: bool, modified: bool) -> (bool, bool) {
+    let win = key == 0x5B || key == 0x5C;
+    match (win, down) {
+        (true, true) if !repeat => {
+            *alone = !modified;
+            (*alone, false)
+        }
+        (true, false) => {
+            let open = std::mem::take(alone);
+            // Again on release: having just sent input lets this process take the focus.
+            (open, open)
+        }
+        (false, true) => {
+            *alone = false;
+            (false, false)
+        }
+        _ => (false, false),
+    }
+}
+
+/// Runs on the thread of the hidden window for every key of the system: it only looks and lets it through.
+unsafe extern "system" fn keyboard(code: i32, wparam: usize, lparam: isize) -> isize {
+    const KEY_DOWN: usize = 0x100;
+    const SYSTEM_KEY_DOWN: usize = 0x104;
+    if code == 0 {
+        // The first field of `KBDLLHOOKSTRUCT`.
+        let key = unsafe { *(lparam as *const u32) };
+        if key != NOTHING {
+            let down = wparam == KEY_DOWN || wparam == SYSTEM_KEY_DOWN;
+            // The hook runs before the state changes: "held" means this is a repetition.
+            let held = |key: u32| unsafe { GetAsyncKeyState(key as i32) } < 0;
+            let mut alone = ALONE.load(Ordering::Relaxed);
+            let (mask, open) = windows_key(&mut alone, key, down, held(key), [0x10, 0x11, 0x12].into_iter().any(held));
+            ALONE.store(alone, Ordering::Relaxed);
+            if mask {
+                unsafe {
+                    keybd_event(NOTHING as u8, 0, 0, 0);
+                    keybd_event(NOTHING as u8, 0, 2, 0);
+                }
+            }
+            if open {
+                let _ = PRESSED.get().map(|p| p.unbounded_send(()));
+            }
+        }
+    }
+    unsafe { CallNextHookEx(0, code, wparam, lparam) }
+}
+
+/// Puts or removes the hook. `true` if it is in place.
+fn hook_windows_key(on: bool) -> bool {
+    let now = HOOK.load(Ordering::Relaxed);
+    if on && now == 0 {
+        const KEYBOARD_LOW_LEVEL: i32 = 13;
+        let hook = unsafe { SetWindowsHookExW(KEYBOARD_LOW_LEVEL, keyboard, GetModuleHandleW(std::ptr::null()), 0) };
+        HOOK.store(hook, Ordering::Relaxed);
+    } else if !on && now != 0 {
+        unsafe { UnhookWindowsHookEx(now) };
+        HOOK.store(0, Ordering::Relaxed);
+    }
+    HOOK.load(Ordering::Relaxed) != 0
+}
+
 /// Registers the shortcut and shows the icon as the settings say. False if there is no way left to open it.
 fn apply(window: isize) -> bool {
     let now = settings();
@@ -204,7 +280,8 @@ fn apply(window: isize) -> bool {
         false => trf!("Talis Launcher — {keys} is taken by another program", "Talis Launcher — otro programa usa {keys}"),
     };
     show_icon(window, now.tray_icon, &tip);
-    registered || now.tray_icon
+    let hooked = hook_windows_key(now.windows_key);
+    registered || now.tray_icon || hooked
 }
 
 fn menu(window: isize) {
@@ -296,6 +373,23 @@ pub fn listen(pressed: UnboundedSender<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_windows_key_alone_opens() {
+        let mut alone = false;
+        let mut press = |key, down| windows_key(&mut alone, key, down, false, false);
+        assert_eq!((press(0x5B, true), press(0x5B, false)), ((true, false), (true, true)));
+        // Win+E is still Windows'.
+        press(0x5B, true);
+        press(0x45, true);
+        press(0x45, false);
+        assert_eq!(press(0x5B, false), (false, false));
+        // Held down it repeats without starting over, and with Ctrl it is another shortcut.
+        let mut alone = false;
+        assert_eq!(windows_key(&mut alone, 0x5C, true, false, true), (false, false));
+        assert_eq!(windows_key(&mut alone, 0x5C, true, true, false), (false, false));
+        assert_eq!(windows_key(&mut alone, 0x5C, false, true, false), (false, false));
+    }
 
     #[test]
     fn the_icon_structure_has_the_size_windows_expects() {

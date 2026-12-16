@@ -2,18 +2,21 @@
 //! bar to find programs and open them. The right arrow switches to searching files.
 
 use crate::i18n::{tr, trf};
-use std::{cell::RefCell, os::windows::process::CommandExt as _, path::PathBuf, process::Command, rc::Rc, sync::{Arc, Mutex}, time::{Duration, Instant}};
+use std::{cell::RefCell, os::windows::process::CommandExt as _, path::{Path, PathBuf}, process::Command, rc::Rc, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 use futures::{StreamExt as _, channel::mpsc::unbounded};
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Entity, MouseButton, QuitMode, Subscription, Window,
+    AnyWindowHandle, App, Bounds, Context, DismissEvent, Entity, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, QuitMode, ScrollEvent, Subscription, Window,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img, point, prelude::*, px, rgb, size,
 };
 use gpui_component::{
     Root, Sizable as _, Theme,
-    input::{Escape, Input, InputEvent, InputState, MoveDown, MoveLeft, MoveRight, MoveUp},
+    input::{Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveLeft, MoveRight, MoveUp},
+    menu::{PopupMenu, PopupMenuItem, ShowContextMenu},
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+mod more;
 
 use crate::{config, extras::{self, Wake}, index::Index, system, tray, theme::{self, Icon, Lucide, lucide}};
 
@@ -31,7 +34,9 @@ const TAB: f32 = 134.0;
 /// Window height: fixed and transparent, so results grow without jumps.
 /// What the results panel adds to its rows: 6 of margin and 1 of border, top and bottom.
 const FRAME: f32 = 14.0;
-const HEIGHT: f32 = MARGIN * 2.0 + TABS + GAP + BAR + GAP + SHOWN as f32 * ROW + FRAME;
+/// The line under the results that says which key opens the options.
+const HINT: f32 = 32.0;
+const HEIGHT: f32 = MARGIN * 2.0 + TABS + GAP + BAR + GAP + SHOWN as f32 * ROW + FRAME + HINT;
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Programs,
@@ -45,19 +50,23 @@ type Files = Rc<RefCell<Option<Index>>>;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Power {
     Lock,
+    SignOut,
     Sleep,
+    Hibernate,
     Restart,
     ShutDown,
 }
 
 impl Power {
-    const ALL: [Power; 4] = [Power::Lock, Power::Sleep, Power::Restart, Power::ShutDown];
+    const ALL: [Power; 6] = [Power::Lock, Power::SignOut, Power::Sleep, Power::Hibernate, Power::Restart, Power::ShutDown];
 
     /// What can be typed to find it, in both languages.
     fn names(self) -> &'static [&'static str] {
         match self {
             Power::Lock => &["lock", "bloquear"],
+            Power::SignOut => &["sign out", "log off", "logout", "cerrar sesión"],
             Power::Sleep => &["sleep", "suspender", "dormir"],
+            Power::Hibernate => &["hibernate", "hibernar"],
             Power::Restart => &["restart", "reboot", "reiniciar"],
             Power::ShutDown => &["shutdown", "shut down", "apagar"],
         }
@@ -66,7 +75,9 @@ impl Power {
     fn label(self) -> &'static str {
         match self {
             Power::Lock => tr("Lock", "Bloquear"),
+            Power::SignOut => tr("Sign out", "Cerrar sesión"),
             Power::Sleep => tr("Sleep", "Suspender"),
+            Power::Hibernate => tr("Hibernate", "Hibernar"),
             Power::Restart => tr("Restart", "Reiniciar"),
             Power::ShutDown => tr("Shut down", "Apagar"),
         }
@@ -75,7 +86,9 @@ impl Power {
     fn icon(self) -> Lucide {
         match self {
             Power::Lock => Lucide::Lock,
+            Power::SignOut => Lucide::LogOut,
             Power::Sleep => Lucide::Moon,
+            Power::Hibernate => Lucide::Snowflake,
             Power::Restart => Lucide::RotateCw,
             Power::ShutDown => Lucide::Power,
         }
@@ -84,7 +97,8 @@ impl Power {
     fn badge(self) -> (u32, u32) {
         match self {
             Power::Lock => theme::BADGE_BLUE,
-            Power::Sleep => theme::BADGE_MOON,
+            Power::SignOut => theme::BADGE_YELLOW,
+            Power::Sleep | Power::Hibernate => theme::BADGE_MOON,
             Power::Restart => theme::BADGE_YELLOW,
             Power::ShutDown => theme::BADGE_RED,
         }
@@ -93,7 +107,8 @@ impl Power {
     /// What closes the session is asked twice.
     fn warning(self) -> Option<&'static str> {
         match self {
-            Power::Lock | Power::Sleep => None,
+            Power::Lock | Power::Sleep | Power::Hibernate => None,
+            Power::SignOut => Some(tr("Press Enter again to sign out", "Pulsa Intro otra vez para cerrar sesión")),
             Power::Restart => Some(tr("Press Enter again to restart", "Pulsa Intro otra vez para reiniciar")),
             Power::ShutDown => Some(tr("Press Enter again to shut down", "Pulsa Intro otra vez para apagar")),
         }
@@ -109,8 +124,8 @@ impl Power {
             fn SetSuspendState(hibernate: u8, force: u8, no_wake_events: u8) -> u8;
         }
         // Without /f: a program with unsaved work can still ask.
-        let shutdown = |option| {
-            let _ = Command::new("shutdown.exe").args([option, "/t", "0"]).creation_flags(0x0800_0000).spawn();
+        let shutdown = |options: &[&str]| {
+            let _ = Command::new("shutdown.exe").args(options).creation_flags(0x0800_0000).spawn();
         };
         match self {
             Power::Lock => unsafe {
@@ -120,8 +135,10 @@ impl Power {
             Power::Sleep => {
                 std::thread::spawn(|| unsafe { SetSuspendState(0, 0, 0) });
             }
-            Power::Restart => shutdown("/r"),
-            Power::ShutDown => shutdown("/s"),
+            Power::SignOut => shutdown(&["/l"]),
+            Power::Hibernate => shutdown(&["/h"]),
+            Power::Restart => shutdown(&["/r", "/t", "0"]),
+            Power::ShutDown => shutdown(&["/s", "/t", "0"]),
         }
     }
 }
@@ -129,10 +146,24 @@ impl Power {
 enum Found {
     Program(Program),
     Power(Power),
+    /// Its place in `more::SETTINGS`.
+    Setting(usize),
+}
+
+/// What a row is, besides a file or a command of the computer.
+#[derive(Clone, PartialEq, Debug)]
+enum Extra {
+    /// Its Start menu id.
+    Program(String),
+    Setting(&'static str),
+    /// The row that lists every program.
+    All,
+    /// What is typed, offered to be run when nothing else was found.
+    Run,
 }
 
 /// A result row.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Hit {
     name: String,
     /// The folder it is in, for files.
@@ -141,6 +172,11 @@ struct Hit {
     /// Drawing if there is no thumbnail (programs always have their own).
     icon: Option<Icon>,
     power: Option<Power>,
+    /// The executable of a program, when Windows says which it is.
+    target: Option<PathBuf>,
+    extra: Option<Extra>,
+    /// Why it is offered without having been asked for.
+    tag: Option<&'static str>,
 }
 
 /// A program as the Start menu lists it (Microsoft Store ones too).
@@ -148,6 +184,8 @@ struct Hit {
 struct Program {
     name: String,
     id: String,
+    /// The program file it stands for; empty for the Store ones.
+    target: String,
 }
 
 impl Program {
@@ -160,14 +198,17 @@ impl Program {
 type Programs = Arc<Mutex<Vec<Program>>>;
 
 fn installed() -> Vec<Program> {
-    let script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-StartApps | ForEach-Object { $_.Name + \"`t\" + $_.AppID }";
+    // The folder behind the Start menu's list: also says where each program is.
+    let script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; (New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder').Items() | ForEach-Object { $_.Name + \"`t\" + $_.Path + \"`t\" + $_.ExtendedProperty('System.Link.TargetParsingPath') }";
     let Ok(out) = Command::new("powershell.exe").args(["-NoProfile", "-Command", script]).creation_flags(0x0800_0000).output() else {
         return Vec::new();
     };
     String::from_utf8_lossy(&out.stdout)
         .lines()
-        .filter_map(|line| line.split_once('\t'))
-        .map(|(name, id)| Program { name: name.trim().to_owned(), id: id.trim().to_owned() })
+        .filter_map(|line| {
+            let mut parts = line.split('\t').map(str::trim);
+            Some(Program { name: parts.next()?.to_owned(), id: parts.next()?.to_owned(), target: parts.next().unwrap_or_default().to_owned() })
+        })
         .collect()
 }
 
@@ -214,22 +255,94 @@ fn rank(name: &str, query: &str) -> Option<u8> {
     }
 }
 
-/// The best `SHOWN` for what was typed. With no text nothing is shown: just the bar.
+/// The row behind a command: its color, faded into the panel's so the drawing stands out on it.
+fn tint(color: u32, over: u32) -> u32 {
+    let part = |shift: u32| ((color >> shift & 0xff) * 40 + (over >> shift & 0xff) * 60) / 100;
+    part(16) << 16 | part(8) << 8 | part(0)
+}
+
+/// Like `rank`, also by the name of the program's file: "cmd" finds the Command Prompt.
+fn rank_program(program: &Program, query: &str) -> Option<u8> {
+    let file = Path::new(&program.target).file_stem().map(|s| fold(&s.to_string_lossy())).unwrap_or_default();
+    let in_file = (query.chars().count() > 1 && file.starts_with(&fold(query))).then(|| u8::from(file != fold(query)));
+    rank(&program.name, query).into_iter().chain(in_file).min()
+}
+
+/// The best `SHOWN` for what was typed.
 fn matching(programs: &[Program], query: &str) -> Vec<Found> {
     let query = query.trim();
     if query.is_empty() {
         return Vec::new();
     }
-    let programs = programs.iter().filter_map(|p| Some(((rank(&p.name, query)?, false, p.name.len()), Found::Program(p.clone()))));
-    // On a tie a program goes first: Enter must not reach for the power button by surprise.
-    // Only from two letters, and only if a name or one of its words starts like that.
-    let power = Power::ALL.into_iter().filter(|_| query.chars().count() > 1).filter_map(|c| {
-        let score = c.names().iter().filter_map(|name| rank(name, query)).filter(|r| *r < 2).min()?;
-        Some(((score, true, c.label().len()), Found::Power(c)))
+    let letters = query.chars().count();
+    // The key is (how close, what it is, how long): on a tie a program goes first, so Enter does not reach
+    // for the power button by surprise.
+    let programs = programs.iter().filter_map(|p| Some(((rank_program(p, query)?, 0, p.name.len()), Found::Program(p.clone()))));
+    // Commands and settings only from two and three letters, and only if a name or one of its words starts so.
+    let close = |names: &mut dyn Iterator<Item = &str>| names.filter_map(|name| rank(name, query)).filter(|r| *r < 2).min();
+    let power = Power::ALL.into_iter().filter(|_| letters > 1).filter_map(|c| {
+        Some(((close(&mut c.names().iter().copied())?, 1, c.label().len()), Found::Power(c)))
     });
-    let mut found: Vec<_> = programs.chain(power).collect();
+    let settings = more::SETTINGS.iter().enumerate().filter(|_| letters > 2).filter_map(|(i, (en, es, words, _))| {
+        Some(((close(&mut [*en, *es].into_iter().chain(words.iter().copied()))?, 2, en.len()), Found::Setting(i)))
+    });
+    let mut found: Vec<_> = programs.chain(power).chain(settings).collect();
     found.sort_by_key(|(key, _)| *key);
     found.into_iter().take(SHOWN).map(|(_, found)| found).collect()
+}
+
+fn program_hit(program: &Program, tag: Option<&'static str>) -> Hit {
+    Hit {
+        name: program.name.clone(),
+        path: program.shell_path(),
+        target: Some(PathBuf::from(&program.target)).filter(|t| t.is_file()),
+        extra: Some(Extra::Program(program.id.clone())),
+        tag,
+        ..Default::default()
+    }
+}
+
+fn hit(found: Found) -> Hit {
+    match found {
+        Found::Program(p) => program_hit(&p, None),
+        Found::Power(c) => Hit { name: c.label().to_owned(), icon: Some(Icon::Badge(c.icon(), c.badge())), power: Some(c), ..Default::default() },
+        Found::Setting(i) => {
+            let (en, es, _, page) = more::SETTINGS[i];
+            Hit {
+                name: tr(en, es).to_owned(),
+                detail: Some(tr("Windows settings", "Configuración de Windows").to_owned()),
+                icon: Some(Icon::Badge(Lucide::Settings, theme::BADGE_MOON)),
+                extra: Some(Extra::Setting(page)),
+                ..Default::default()
+            }
+        }
+    }
+}
+
+/// With nothing typed: what is pinned, what was opened last and the way to everything else.
+fn home(programs: &[Program], history: &more::History) -> Vec<Hit> {
+    if programs.is_empty() {
+        return Vec::new();
+    }
+    let recent = history.recent.iter().filter(|id| !history.pinned.contains(id));
+    let listed = history.pinned.iter().map(|id| (id, tr("Pinned", "Anclado"))).chain(recent.map(|id| (id, tr("Recent", "Reciente"))));
+    let mut hits: Vec<Hit> = listed.filter_map(|(id, tag)| Some(program_hit(programs.iter().find(|p| &p.id == id)?, Some(tag)))).take(SHOWN - 1).collect();
+    hits.push(Hit { name: tr("All programs", "Todos los programas").to_owned(), icon: Some(Icon::Badge(Lucide::LayoutGrid, theme::BADGE_MOON)), extra: Some(Extra::All), ..Default::default() });
+    hits
+}
+
+/// Every program, by name.
+fn every(programs: &[Program]) -> Vec<Hit> {
+    let mut hits: Vec<Hit> = programs.iter().map(|p| program_hit(p, None)).collect();
+    hits.sort_by_cached_key(|h| fold(&h.name));
+    hits
+}
+
+/// Through the Start menu entry, so its arguments go along; if Windows cannot, the file itself.
+fn run_as_admin(entry: &Path, file: &Path) {
+    if !more::shell_execute("runas", entry.as_os_str(), "") {
+        more::shell_execute("runas", file.as_os_str(), "");
+    }
 }
 
 struct Launcher {
@@ -255,6 +368,17 @@ struct Launcher {
     query_waiting: bool,
     /// The last file search ended with nothing.
     none: bool,
+    /// The first row in sight, when there are more than fit.
+    first: usize,
+    /// Listing every program.
+    all: bool,
+    /// What `Ctrl+Enter` would run with what is typed.
+    run: Option<more::Run>,
+    history: more::History,
+    /// What the mouse wheel has moved and did not add up to a row yet.
+    wheel: f32,
+    /// The open menu of a program, where, and what closes it.
+    menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -278,7 +402,34 @@ impl Launcher {
         Theme::update(cx, |theme| theme.colors.background = gpui::transparent_black());
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search programs", "Buscar programas")));
         input.update(cx, |input, cx| input.focus(window, cx));
+        let view = cx.entity().downgrade();
+        let runner = view.clone();
         let subscriptions = vec![
+            // Ctrl+Enter runs what is typed, like Win+R; with Shift too, as administrator.
+            cx.intercept_keystrokes(move |event, window, cx| {
+                if event.keystroke.key == "enter" && event.keystroke.modifiers.control {
+                    let admin = event.keystroke.modifiers.shift;
+                    let _ = runner.update(cx, |this, cx| {
+                        if this.menu.is_none() && this.run.is_some() {
+                            this.run_typed(admin, window, cx);
+                            cx.stop_propagation();
+                        }
+                    });
+                }
+            }),
+            // With the options open, Tab and Esc close only them. Taken before any other binding: the menu
+            // does not have Tab, and whoever had it moved the focus and the next Esc closed the launcher.
+            cx.intercept_keystrokes(move |event, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "tab" | "escape") {
+                    let _ = view.update(cx, |this, cx| {
+                        if this.menu.take().is_some() {
+                            this.input.update(cx, |input, cx| input.focus(window, cx));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    });
+                }
+            }),
             cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let query = input.read(cx).value().to_string();
@@ -297,7 +448,9 @@ impl Launcher {
         ];
         let now = Instant::now();
         let animation = if animate { 0.18 } else { 0.0 };
-        Launcher { programs, thumbs, input, mode: Mode::Programs, switched: now - Duration::from_secs(1), files, search: None, wake, results: Vec::new(), selected: 0, dark, animation, opened: now, closing: None, grow: (0.0, now), query_waiting: false, none: false, _subscriptions: subscriptions }
+        let mut launcher = Launcher { programs, thumbs, input, mode: Mode::Programs, switched: now - Duration::from_secs(1), files, search: None, wake, results: Vec::new(), selected: 0, dark, animation, opened: now, closing: None, grow: (0.0, now), query_waiting: false, none: false, first: 0, all: false, run: None, history: more::History::load(), wheel: 0.0, menu: None, _subscriptions: subscriptions };
+        launcher.find("");
+        launcher
     }
 
     /// From 0 to 1 since `since`, easing out.
@@ -308,10 +461,39 @@ impl Launcher {
 
     /// Height of the results box right now.
     fn card_height(&self) -> f32 {
-        let rows = self.results.len() + usize::from(self.indexing() || self.none);
-        let target = if rows == 0 { 0.0 } else { rows as f32 * ROW + FRAME };
+        let rows = self.results.len().min(SHOWN) + usize::from(self.indexing() || self.none);
+        let hint = if self.has_hint() { HINT } else { 0.0 };
+        let target = if rows == 0 && hint == 0.0 { 0.0 } else { rows as f32 * ROW + FRAME + hint };
         let (from, since) = self.grow;
         from + (target - from) * self.progress(since)
+    }
+
+    /// Some result is a program: it has a menu.
+    fn has_options(&self) -> bool {
+        self.mode == Mode::Programs && self.results.iter().any(|h| matches!(h.extra, Some(Extra::Program(_))))
+    }
+
+    /// Whether there is a line of keys under the results.
+    fn has_hint(&self) -> bool {
+        self.has_options() || self.run.is_some()
+    }
+
+    /// Every program in place of the suggestions.
+    fn show_all(&mut self, cx: &mut Context<Self>) {
+        let from = self.card_height();
+        self.results = every(&self.programs.lock().unwrap());
+        (self.all, self.first, self.selected) = (true, 0, 0);
+        self.grow = (from, Instant::now());
+        cx.notify();
+    }
+
+    /// Runs what is typed, as Win+R would.
+    fn run_typed(&mut self, admin: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(run) = &self.run else {
+            return;
+        };
+        more::shell_execute(if admin { "runas" } else { "open" }, run.file.as_ref(), &run.args);
+        self.close(window, cx);
     }
 
     /// Something was typed in Files and the index is still being built.
@@ -324,17 +506,20 @@ impl Launcher {
         let from = self.card_height();
         self.search = None;
         self.query_waiting = false;
+        (self.all, self.first, self.selected, self.run) = (false, 0, 0, None);
         match self.mode {
             Mode::Programs => {
-                self.results = matching(&self.programs.lock().unwrap(), query)
-                    .into_iter()
-                    .map(|found| match found {
-                        Found::Program(p) => Hit { path: p.shell_path(), name: p.name, detail: None, icon: None, power: None },
-                        Found::Power(c) => Hit { path: PathBuf::new(), name: c.label().to_owned(), detail: None, icon: Some(Icon::Badge(c.icon(), c.badge())), power: Some(c) },
-                    })
-                    .collect();
+                self.results = match query.trim().is_empty() {
+                    true => home(&self.programs.lock().unwrap(), &self.history),
+                    false => matching(&self.programs.lock().unwrap(), query).into_iter().map(hit).collect(),
+                };
+                self.run = more::command(query);
+                // Nothing found but it can be run: it shows as the result, so it is seen and `Enter` runs it.
+                if let Some(run) = self.run.as_ref().filter(|_| self.results.is_empty()) {
+                    let icon = if Path::new(&run.file).is_dir() { Lucide::FolderOpen } else { Lucide::SquareTerminal };
+                    self.results.push(Hit { name: query.trim().to_owned(), detail: Some(tr("Run", "Ejecutar").to_owned()), icon: Some(Icon::Badge(icon, theme::BADGE_MOON)), extra: Some(Extra::Run), ..Default::default() });
+                }
                 self.none = false;
-                self.selected = 0;
             }
             Mode::Files => match self.files.borrow().as_ref().filter(|i| i.status().0 && !query.trim().is_empty()) {
                 // What was there stays until the answer arrives: emptying it would make the box jump on each letter.
@@ -356,6 +541,10 @@ impl Launcher {
             let query = self.input.read(cx).value().to_string();
             self.find(&query);
         }
+        // The list of programs arrived after opening.
+        if self.mode == Mode::Programs && self.results.is_empty() && self.input.read(cx).value().is_empty() && !self.programs.lock().unwrap().is_empty() {
+            self.find("");
+        }
         // Results are swapped all at once, at the end.
         if !self.search.as_ref().is_some_and(extras::Search::finished) {
             return;
@@ -373,7 +562,7 @@ impl Launcher {
                 icon: Some(e.icon()),
                 name: e.name,
                 path: e.path,
-                power: None,
+                ..Default::default()
             })
             .collect();
         self.none = self.results.is_empty();
@@ -492,6 +681,18 @@ impl Launcher {
             hit.detail = None;
         }
         self.selected = index;
+        self.first = self.first.clamp((index + 1).saturating_sub(SHOWN), index);
+        cx.notify();
+    }
+
+    /// The mouse wheel moves what is in sight; the chosen one stays inside it.
+    fn scroll(&mut self, by: f32, cx: &mut Context<Self>) {
+        self.wheel -= by;
+        let rows = (self.wheel / ROW).trunc();
+        self.wheel -= rows * ROW;
+        let last = self.results.len().saturating_sub(SHOWN);
+        self.first = self.first.saturating_add_signed(rows as isize).min(last);
+        self.selected = self.selected.clamp(self.first, self.first + SHOWN - 1);
         cx.notify();
     }
 
@@ -508,6 +709,99 @@ impl Launcher {
             let _ = cx.update(|window, _| window.remove_window());
         })
         .detach();
+    }
+
+    /// What the Start menu offers on a right click on a program.
+    fn open_menu(&mut self, index: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hit) = self.results.get(index).filter(|_| self.mode == Mode::Programs).cloned() else {
+            return;
+        };
+        let Some(Extra::Program(id)) = hit.extra.clone() else {
+            return;
+        };
+        self.select(index, cx);
+        let view = cx.entity().downgrade();
+        let danger = theme::palette(self.dark).danger;
+        let pinned = self.history.pinned.contains(&id);
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            type Choose = Box<dyn Fn(&mut Launcher, &mut Window, &mut Context<Launcher>)>;
+            let item = |icon: Lucide, label: &'static str, color: Option<u32>, run: Choose| {
+                let view = view.clone();
+                PopupMenuItem::element(move |_, _| {
+                    let row = div().flex().items_center().w_full().gap(px(12.0)).py(px(3.0));
+                    row.when_some(color, |d, c| d.text_color(rgb(c))).child(lucide(icon, 15.0)).child(label)
+                })
+                .on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| run(this, window, cx));
+                })
+            };
+            let (shell, opened, pin) = (hit.path.clone(), id.clone(), id.clone());
+            let (pin_icon, pin_label) = match pinned {
+                true => (Lucide::PinOff, tr("Unpin", "Desanclar")),
+                false => (Lucide::Pin, tr("Pin", "Anclar")),
+            };
+            let mut menu = menu
+                .min_w(px(230.0))
+                .item(item(Lucide::ExternalLink, tr("Open", "Abrir"), None, Box::new(move |this, window, cx| {
+                    this.history.opened(&opened);
+                    this.history.save();
+                    let _ = Command::new("explorer.exe").arg(&shell).spawn();
+                    this.close(window, cx);
+                })))
+                .item(item(pin_icon, pin_label, None, Box::new(move |this, window, cx| {
+                    this.history.toggle_pin(&pin);
+                    this.history.save();
+                    if this.input.read(cx).value().is_empty() {
+                        this.find("");
+                    }
+                    this.input.update(cx, |input, cx| input.focus(window, cx));
+                    cx.notify();
+                })));
+            // Only for programs with a file of their own: the Store ones offer neither.
+            if let Some(target) = hit.target.clone() {
+                let (shell, file) = (hit.path.clone(), target.clone());
+                menu = menu
+                    .item(item(Lucide::Shield, tr("Run as administrator", "Ejecutar como administrador"), None, Box::new(move |this, window, cx| {
+                        run_as_admin(&shell, &file);
+                        this.close(window, cx);
+                    })))
+                    .item(item(Lucide::FolderOpen, tr("Open file location", "Abrir ubicación del archivo"), None, Box::new(move |this, window, cx| {
+                        let _ = std::env::current_exe().and_then(|exe| Command::new(exe).arg(&target).spawn());
+                        this.close(window, cx);
+                    })));
+            }
+            // Windows' own list: guessing each program's uninstaller could remove the wrong one.
+            menu.item(item(Lucide::Trash2, tr("Uninstall", "Desinstalar"), Some(danger), Box::new(|this, window, cx| {
+                more::shell_execute("open", "ms-settings:appsfeatures".as_ref(), "");
+                this.close(window, cx);
+            })))
+        });
+        let closed = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
+            this.menu = None;
+            this.input.update(cx, |input, cx| input.focus(window, cx));
+            cx.notify();
+        });
+        gpui::Focusable::focus_handle(&menu, cx).focus(window, cx);
+        self.menu = Some((menu, at, closed));
+        cx.notify();
+    }
+
+    /// The menu of the chosen program, from the keyboard: beside its row and with the first entry chosen,
+    /// so `Enter` works right away.
+    fn open_chosen_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let row = MARGIN + TABS + GAP + BAR + GAP + 6.0 + (self.selected.saturating_sub(self.first) as f32 + 0.5) * ROW;
+        let at = point(window.viewport_size().width / 2.0, px(row));
+        self.open_menu(self.selected, at, window, cx);
+        if self.menu.is_some() {
+            // Once the menu has been drawn, it gets the key.
+            window.on_next_frame(|window, _| {
+                window.on_next_frame(|window, cx| {
+                    if let Ok(down) = Keystroke::parse("down") {
+                        window.dispatch_keystroke(down, cx);
+                    }
+                });
+            });
+        }
     }
 
     fn launch(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -527,12 +821,24 @@ impl Launcher {
                 return;
             }
             power.run();
+        } else if hit.extra == Some(Extra::Run) {
+            self.run_typed(false, window, cx);
+            return;
+        } else if hit.extra == Some(Extra::All) {
+            self.show_all(cx);
+            return;
+        } else if let Some(Extra::Setting(page)) = hit.extra {
+            more::shell_execute("open", page.as_ref(), "");
         } else if self.mode == Mode::Files {
             if opener::open(&hit.path).is_ok() {
                 crate::recent::note(&hit.path);
             }
         } else {
             let _ = Command::new("explorer.exe").arg(&hit.path).spawn();
+            if let Some(Extra::Program(id)) = &hit.extra {
+                self.history.opened(id);
+                self.history.save();
+            }
         }
         self.close(window, cx);
     }
@@ -576,9 +882,11 @@ impl Render for Launcher {
         if self.none {
             list = list.child(div().flex().flex_none().items_center().h(px(ROW)).px(px(10.0)).text_color(rgb(p.dim)).child(tr("No results", "Sin resultados")));
         }
-        for (i, hit) in self.results.clone().into_iter().enumerate() {
+        for (i, hit) in self.results.clone().into_iter().enumerate().skip(self.first).take(SHOWN) {
             let chosen = i == self.selected;
             let thumb = extras::has_thumbnail(&hit.path).then(|| self.thumbs.borrow_mut().get(&hit.path)).flatten();
+            // The computer commands are chosen in the color of their own drawing, not in the accent.
+            let command = hit.power.filter(|_| chosen).map(|c| c.badge().0);
             let picture = match (thumb, hit.icon) {
                 (Some(image), _) => img(image).max_w(px(28.0)).max_h(px(28.0)).into_any_element(),
                 (None, Some(icon)) => theme::icon(icon, 24.0, if chosen { p.on_accent } else { p.accent_text }),
@@ -594,9 +902,10 @@ impl Render for Launcher {
                     .h(px(ROW))
                     .px(px(10.0))
                     .rounded(px(theme::round(10.0)))
-                    .map(|r| match chosen {
-                        true => r.bg(rgb(p.accent)).text_color(rgb(p.on_accent)),
-                        false => r.hover(|s| s.bg(rgb(p.hover))),
+                    .map(|r| match (chosen, command) {
+                        (true, Some(color)) => r.bg(rgb(tint(color, p.chrome))),
+                        (true, None) => r.bg(rgb(p.accent)).text_color(rgb(p.on_accent)),
+                        (false, _) => r.hover(|s| s.bg(rgb(p.hover))),
                     })
                     .child(div().flex().flex_none().items_center().justify_center().size(px(28.0)).child(picture))
                     .child(
@@ -610,8 +919,34 @@ impl Render for Launcher {
                                 d.child(div().truncate().text_size(px(11.0)).when(!chosen, |d| d.text_color(rgb(p.dim))).child(detail))
                             }),
                     )
+                    .when_some(hit.tag, |r, tag| r.child(div().flex_none().text_size(px(11.0)).opacity(0.65).child(tag)))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| this.launch(i, window, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| this.launch(i, window, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| this.open_menu(i, event.position, window, cx))),
+            );
+        }
+        if self.has_hint() {
+            // Drawn as keys of the keyboard.
+            let key = |name: &'static str| div().px(px(6.0)).py(px(1.0)).rounded(px(theme::round(5.0))).bg(rgb(p.field)).border_1().border_color(rgb(p.line)).child(name);
+            let hint = |keys: &[&'static str], what: &'static str| div().flex().items_center().gap(px(5.0)).children(keys.iter().map(|k| key(k))).child(what);
+            let count = self.all.then(|| format!("{} / {}", self.selected + 1, self.results.len()));
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(14.0))
+                    .h(px(HINT))
+                    .px(px(10.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(p.dim))
+                    .child(div().flex_1().children(count))
+                    .when(self.run.is_some(), |d| {
+                        // Alone on the list, `Enter` is enough.
+                        let alone = self.results.first().is_some_and(|h| h.extra == Some(Extra::Run));
+                        d.child(hint(if alone { &["Enter"] } else { &["Ctrl", "Enter"] }, tr("Run", "Ejecutar")))
+                    })
+                    .when(self.has_options(), |d| d.child(hint(&["Tab"], tr("Options", "Opciones")))),
             );
         }
         let height = self.card_height();
@@ -638,7 +973,24 @@ impl Render for Launcher {
             }))
             .capture_action(cx.listener(|this, _: &MoveRight, window, cx| this.arrow(Mode::Files, window, cx)))
             .capture_action(cx.listener(|this, _: &MoveLeft, window, cx| this.arrow(Mode::Programs, window, cx)))
-            .capture_action(cx.listener(|this, _: &Escape, window, cx| this.close(window, cx)))
+            // Out of the list of every program first; then the launcher.
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| match this.all {
+                true => {
+                    let query = this.input.read(cx).value().to_string();
+                    this.find(&query);
+                    cx.notify();
+                }
+                false => this.close(window, cx),
+            }))
+            // Tab (which the text field calls indent) or Shift+F10: the options of the chosen program.
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                this.open_chosen_menu(window, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                this.open_chosen_menu(window, cx);
+                cx.stop_propagation();
+            }))
             .child(self.tabs(&p, cx))
             .child(
                 panel()
@@ -650,7 +1002,14 @@ impl Render for Launcher {
                     .child(lucide(Lucide::Search, 20.0).text_color(rgb(p.dim)))
                     .child(div().flex_1().child(Input::new(&self.input).appearance(false).large())),
             )
-            .when(height > 1.0, |d| d.child(panel().h(px(height)).child(list)))
+            .when(height > 1.0, |d| {
+                let scroll = cx.listener(|this, event: &ScrollEvent, _, cx| this.scroll(f32::from(event.delta.pixel_delta(px(ROW)).y), cx));
+                d.child(panel().h(px(height)).on_scroll(scroll).child(list))
+            })
+            .children(self.menu.as_ref().map(|(menu, at, _)| {
+                let menu = div().occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(menu.clone());
+                gpui::deferred(gpui::anchored().position(*at).snap_to_window_with_margin(px(8.0)).child(menu)).with_priority(1)
+            }))
     }
 }
 
@@ -666,6 +1025,13 @@ struct Shared {
 /// The open window, if any.
 type Open = Rc<RefCell<Option<AnyWindowHandle>>>;
 
+/// The screen the mouse pointer is on.
+fn cursor_display(cx: &App) -> Option<Rc<dyn gpui::PlatformDisplay>> {
+    let monitor = extras::cursor_monitor()?;
+    // On Windows GPUI names each display by its handle.
+    cx.displays().into_iter().find(|d| u64::from(d.id()) == monitor as u64)
+}
+
 /// Opens the bar; if it was already open, closes it.
 fn toggle(open: &Open, shared: &Shared, cx: &mut App) {
     let previous = open.borrow_mut().take();
@@ -675,11 +1041,13 @@ fn toggle(open: &Open, shared: &Shared, cx: &mut App) {
     {
         return;
     }
-    let screen = cx.primary_display().map_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0))), |d| d.bounds());
+    let display = cursor_display(cx).or_else(|| cx.primary_display());
+    let screen = display.as_ref().map_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0))), |d| d.bounds());
     let window_size = size(px(WIDTH + MARGIN * 2.0), px(HEIGHT));
     let origin = point(screen.origin.x + (screen.size.width - window_size.width) / 2.0, screen.origin.y + screen.size.height * 0.22 - px(MARGIN));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, window_size))),
+        display_id: display.map(|d| d.id()),
         window_background: WindowBackgroundAppearance::Transparent,
         // On the way out it no longer has focus, and GPUI would limit the animation to 30 fps.
         inactive_frame_interval: None,
@@ -754,18 +1122,20 @@ mod tests {
 
     #[test]
     fn what_starts_like_that_comes_first() {
-        let programs: Vec<Program> = ["Sticky notes", "Cámara", "Notion", "Visual Studio Code"].map(|n| Program { name: n.into(), id: n.into() }).into();
+        let programs: Vec<Program> = ["Sticky notes", "Cámara", "Notion", "Visual Studio Code"].map(|n| Program { name: n.into(), id: n.into(), target: String::new() }).into();
         let names = |q| {
             matching(&programs, q)
                 .into_iter()
                 .map(|found| match found {
                     Found::Program(p) => p.name,
                     Found::Power(c) => format!("{c:?}"),
+                    Found::Setting(i) => more::SETTINGS[i].0.to_owned(),
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names("not"), ["Notion", "Sticky notes"]);
-        assert_eq!(names("camara"), ["Cámara"]);
+        // A program goes before a setting that starts the same.
+        assert_eq!(names("not"), ["Notion", "Notifications", "Sticky notes"]);
+        assert_eq!(names("camara"), ["Cámara", "Privacy and security"]);
         assert_eq!(names("vsc"), ["Visual Studio Code"]);
         assert!(names("  ").is_empty() && names("zzz").is_empty());
         // Both languages find the computer commands, and a program that matches as well goes first.
@@ -773,8 +1143,95 @@ mod tests {
             assert_eq!(names(query), [command], "{query}");
         }
         assert_eq!(names("s"), ["Sticky notes", "Visual Studio Code"]);
-        let locks = [Program { name: "Lockdown".into(), id: "l".into() }];
+        let locks = [Program { name: "Lockdown".into(), id: "l".into(), target: String::new() }];
         assert!(matches!(&matching(&locks, "lock")[..], [Found::Program(_), Found::Power(Power::Lock)]));
+        for (query, expected) in [("wifi", "Wi-Fi"), ("resolucion", "Display"), ("sonido", "Sound"), ("cerrar ses", "SignOut"), ("hibern", "Hibernate")] {
+            assert_eq!(names(query), [expected], "{query}");
+        }
+        // The name of the file finds the program, whatever it is called.
+        let prompt = [Program { name: "Símbolo del sistema".into(), id: "p".into(), target: r"C:\Windows\System32\cmd.exe".into() }];
+        assert!(matches!(&matching(&prompt, "cmd")[..], [Found::Program(_)]));
+    }
+
+    #[test]
+    fn with_nothing_typed_pinned_and_recent_are_offered() {
+        let programs: Vec<Program> = ["a", "b", "c"].map(|n| Program { name: n.into(), id: n.into(), target: String::new() }).into();
+        let history = more::History { pinned: vec!["c".into()], recent: vec!["a".into(), "c".into(), "gone".into()] };
+        let hits = home(&programs, &history);
+        assert_eq!(hits.iter().map(|h| h.name.as_str()).take(2).collect::<Vec<_>>(), ["c", "a"]);
+        assert_eq!((hits.len(), &hits[2].extra), (3, &Some(Extra::All)));
+    }
+
+    /// In a window that is never shown; nothing is really run.
+    #[gpui::test]
+    fn what_is_typed_runs_with_ctrl_enter(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (wake, _woken) = unbounded();
+        let shared = Shared { programs: Programs::default(), thumbs: Rc::new(RefCell::new(extras::Thumbs::new(Wake(wake.clone())))), files: Files::default(), wake: Wake(wake) };
+        let launcher = Rc::new(RefCell::new(None));
+        let made = launcher.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Launcher::new(shared, window, cx));
+            *made.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view = launcher.borrow().clone().unwrap();
+        for (keys, verb) in [("ctrl-enter", "open"), ("ctrl-shift-enter", "runas"), ("enter", "open")] {
+            view.update(cx, |this, cx| {
+                this.closing = None;
+                this.find("regedit");
+                cx.notify();
+            });
+            cx.run_until_parked();
+            // With no program found, what was typed is the result.
+            assert_eq!(view.read_with(cx, |this, _| this.results[0].extra.clone()), Some(Extra::Run));
+            cx.simulate_keystrokes(keys);
+            let asked = more::ASKED.take();
+            assert_eq!(asked.len(), 1, "{keys}: {asked:?}");
+            assert!(asked[0].starts_with(verb) && asked[0].to_lowercase().contains("regedit.exe"), "{keys}: {asked:?}");
+        }
+    }
+
+    #[test]
+    fn a_chosen_command_reads_well_in_both_themes() {
+        for dark in [true, false] {
+            let p = theme::palette(dark);
+            for command in Power::ALL {
+                let row = tint(command.badge().0, p.chrome);
+                assert!(theme::contrast(p.text, row) >= 4.5, "{command:?} dark={dark}");
+            }
+        }
+    }
+
+    /// In a window that is never shown.
+    #[gpui::test]
+    fn tab_and_esc_close_only_the_options(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (wake, _woken) = unbounded();
+        let shared = Shared { programs: Programs::default(), thumbs: Rc::new(RefCell::new(extras::Thumbs::new(Wake(wake.clone())))), files: Files::default(), wake: Wake(wake) };
+        let launcher = Rc::new(RefCell::new(None));
+        let made = launcher.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Launcher::new(shared, window, cx));
+            *made.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view = launcher.borrow().clone().unwrap();
+        view.update(cx, |this, cx| {
+            this.results = vec![Hit { name: "Notes".into(), extra: Some(Extra::Program("notes".into())), ..Default::default() }];
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |this, _| (this.menu.is_some(), this.closing.is_some()));
+        for close in ["tab", "escape"] {
+            cx.simulate_keystrokes("tab");
+            assert_eq!(state(cx), (true, false), "tab opens");
+            cx.simulate_keystrokes(close);
+            assert_eq!(state(cx), (false, false), "{close} closes the options only");
+        }
+        // And with nothing open Esc closes the launcher, as always.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(state(cx), (false, true));
     }
 
     #[test]
