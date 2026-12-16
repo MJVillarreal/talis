@@ -4,7 +4,7 @@
 
 ### Changes
 
-- The program's properties say its name, version and publisher, which lowers antivirus false alarms.
+- The program's properties say its name, version and publisher.
 
 ## 0.1.4
 
