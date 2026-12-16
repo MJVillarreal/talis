@@ -17,7 +17,7 @@ comes from the Arabic for "the third".
 
 | Program | What it is | Runs on | Get it |
 |---------|------------|---------|--------|
-| **[Talis Shot](apps/shot/README.md)** | Screenshots you can draw on: arrows, boxes, text and covering what must not be seen. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.1/TalisShot-Setup.exe)** |
+| **[Talis Shot](apps/shot/README.md)** | Screenshots you can draw on: arrows, boxes, text and covering what must not be seen. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.2/TalisShot-Setup.exe)** |
 | **[Talis Files](apps/files/README.md)** | A file explorer that replaces Windows Explorer, with tabs, previews, instant search and a launcher. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.1.5/TalisFiles-Setup.exe)** |
 
 ## Installing
