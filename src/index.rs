@@ -1,7 +1,8 @@
 //! Índice de nombres de todo el equipo para buscar al instante.
 //!
-//! Se recorren los discos fijos en segundo plano (varios hilos, con prioridad baja de CPU y de disco) y
-//! se guardan solo los nombres, en dos bloques de texto: el original y otro en minúsculas. Buscar es
+//! Se recorren los discos fijos en segundo plano (varios hilos) y se guardan solo los nombres, cada uno
+//! una sola vez, en dos bloques de texto: el original y otro en minúsculas. El índice se guarda en disco:
+//! la vez siguiente está listo al momento mientras se vuelve a recorrer. Buscar es
 //! recorrer ese segundo bloque en paralelo, sin tocar el disco. Lo que se muestra se vuelve a mirar en
 //! el disco, así que un archivo borrado desde el último recorrido no sale en los resultados.
 //!
@@ -9,8 +10,9 @@
 //! creado o renombrado sale al momento. No hacen falta permisos de administrador.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
+    io::{self, Write as _},
     os::windows::fs::MetadataExt as _,
     path::{Path, PathBuf},
     sync::{
@@ -18,7 +20,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use notify::Watcher as _;
@@ -47,7 +49,14 @@ pub struct Data {
     items: Vec<Item>,
     names: String,
     lower: String,
+    /// Solo mientras se construye: dónde está ya cada nombre.
+    seen: HashMap<Box<str>, (u32, u32, u16)>,
 }
+
+/// Cabecera del índice guardado; cambia si cambia el formato.
+const MAGIC: &[u8; 8] = b"EXPIDX01";
+/// Lo que ocupa cada elemento en el archivo.
+const RECORD: usize = 17;
 
 fn lowered(name: &str) -> String {
     if name.is_ascii() { name.to_ascii_lowercase() } else { name.to_lowercase() }
@@ -55,23 +64,90 @@ fn lowered(name: &str) -> String {
 
 impl Data {
     fn push(&mut self, name: &str, parent: u32, flags: u8) -> u32 {
-        let lower = lowered(name);
         let id = self.items.len() as u32;
-        // Si ya está en minúsculas, no se guarda dos veces (`lower_len` 0 quiere decir "es el mismo").
-        let same = lower == name;
-        self.items.push(Item {
-            parent,
-            name: self.names.len() as u32,
-            lower: self.lower.len() as u32,
-            name_len: name.len().min(u16::MAX as usize) as u16,
-            lower_len: if same { 0 } else { lower.len().min(u16::MAX as usize) as u16 },
-            flags,
-        });
-        self.names.push_str(name);
-        if !same {
-            self.lower.push_str(&lower);
-        }
+        let name_len = name.len().min(u16::MAX as usize) as u16;
+        let (at, lower_at, lower_len) = match self.seen.get(name) {
+            Some(&found) => found,
+            None => {
+                let at = (self.names.len() as u32, self.lower.len() as u32);
+                self.names.push_str(name);
+                let lower = lowered(name);
+                // Si ya está en minúsculas, no se guarda dos veces (`lower_len` 0 quiere decir "es el mismo").
+                let lower_len = if lower == name { 0 } else { lower.len().min(u16::MAX as usize) as u16 };
+                if lower_len > 0 {
+                    self.lower.push_str(&lower);
+                }
+                self.seen.insert(name.into(), (at.0, at.1, lower_len));
+                (at.0, at.1, lower_len)
+            }
+        };
+        self.items.push(Item { parent, name: at, lower: lower_at, name_len, lower_len, flags });
         id
+    }
+
+    /// Al terminar de construirlo: se suelta lo que solo hacía falta para ello.
+    fn compact(&mut self) {
+        self.seen = HashMap::new();
+        self.items.shrink_to_fit();
+        self.names.shrink_to_fit();
+        self.lower.shrink_to_fit();
+    }
+
+    /// Lo escribe en `path`, primero aparte para no dejar nunca un archivo a medias.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let part = path.with_extension(format!("{}.parte", std::process::id()));
+        let mut out = io::BufWriter::new(fs::File::create(&part)?);
+        out.write_all(MAGIC)?;
+        for size in [self.items.len(), self.names.len(), self.lower.len()] {
+            out.write_all(&(size as u64).to_le_bytes())?;
+        }
+        for item in &self.items {
+            for n in [item.parent, item.name, item.lower] {
+                out.write_all(&n.to_le_bytes())?;
+            }
+            for n in [item.name_len, item.lower_len] {
+                out.write_all(&n.to_le_bytes())?;
+            }
+            out.write_all(&[item.flags])?;
+        }
+        out.write_all(self.names.as_bytes())?;
+        out.write_all(self.lower.as_bytes())?;
+        out.into_inner()?.sync_all()?;
+        fs::rename(part, path)
+    }
+
+    /// Lee un índice guardado. `None` si no está o no es coherente: el archivo podría estar dañado.
+    pub fn load(path: &Path) -> Option<Data> {
+        let bytes = fs::read(path).ok()?;
+        let rest = bytes.strip_prefix(MAGIC.as_slice())?;
+        let (sizes, rest) = rest.split_at_checked(24)?;
+        let size = |i: usize| usize::try_from(u64::from_le_bytes(sizes[i * 8..i * 8 + 8].try_into().unwrap())).ok();
+        let (count, names_len, lower_len) = (size(0)?, size(1)?, size(2)?);
+        let (table, rest) = rest.split_at_checked(count.checked_mul(RECORD)?)?;
+        let (names, lower) = rest.split_at_checked(names_len)?;
+        if lower.len() != lower_len {
+            return None;
+        }
+        let names = String::from_utf8(names.to_vec()).ok()?;
+        let lower = String::from_utf8(lower.to_vec()).ok()?;
+        let mut items = Vec::with_capacity(count);
+        for (i, r) in table.chunks_exact(RECORD).enumerate() {
+            let long = |at: usize| u32::from_le_bytes(r[at..at + 4].try_into().unwrap());
+            let short = |at: usize| u16::from_le_bytes(r[at..at + 2].try_into().unwrap());
+            let item = Item { parent: long(0), name: long(4), lower: long(8), name_len: short(12), lower_len: short(14), flags: r[16] };
+            // El padre va siempre antes (así no hay vueltas) y los nombres caen dentro de su texto.
+            let parent = item.parent == NO_PARENT || (item.parent as usize) < i;
+            let name = names.get(item.name as usize..item.name as usize + item.name_len as usize);
+            let low = item.lower_len == 0 || lower.get(item.lower as usize..item.lower as usize + item.lower_len as usize).is_some();
+            if !parent || name.is_none() || !low {
+                return None;
+            }
+            items.push(item);
+        }
+        Some(Data { items, names, lower, seen: HashMap::new() })
     }
 
     pub fn len(&self) -> usize {
@@ -331,8 +407,17 @@ pub fn build(roots: &[PathBuf], progress: &AtomicU64, stop: &AtomicBool, backgro
     for handle in handles {
         let _ = handle.join();
     }
+    data.compact();
     data
 }
+
+/// Dónde se guarda el índice entre una vez y otra.
+pub fn cache_file() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join(r"Explorador\indice.bin"))
+}
+
+/// Cada cuánto se vuelve a escribir en disco, como mucho.
+const SAVE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// Que recorrer todo el disco no moleste a lo demás: prioridad baja de CPU y de disco para este hilo.
 fn low_priority() {
@@ -398,17 +483,28 @@ impl Index {
         let watcher = watch_new(&fixed_drives(), &fresh);
         let new = fresh.clone();
         std::thread::spawn(move || {
+            let cache = cache_file();
+            // Lo guardado la vez anterior sirve mientras se recorre de nuevo.
+            if let Some(data) = cache.as_deref().and_then(Data::load) {
+                if let Ok(mut slot) = worker.data.write() {
+                    *slot = Arc::new(data);
+                }
+                worker.ready.store(true, Relaxed);
+                wake.ping();
+            }
+            let (mut first, mut saved) = (true, None::<Instant>);
             while !worker.stop.load(Relaxed) {
                 // Lo apuntado hasta ahora ya lo verá este recorrido.
                 let seen: Vec<PathBuf> = new.lock().map_or_else(|_| Vec::new(), |n| n.iter().cloned().collect());
-                // El primero se está esperando: va sin frenos. Los demás, sin molestar.
-                let background = worker.ready.load(Relaxed);
+                // El primero va sin frenos (falta o está atrasado). Los demás, sin molestar.
+                let background = !std::mem::take(&mut first);
                 let data = build(&fixed_drives(), &worker.progress, &worker.stop, background);
                 if worker.stop.load(Relaxed) {
                     return;
                 }
+                let data = Arc::new(data);
                 if let Ok(mut slot) = worker.data.write() {
-                    *slot = Arc::new(data);
+                    *slot = data.clone();
                 }
                 worker.ready.store(true, Relaxed);
                 if let Ok(mut new) = new.lock() {
@@ -417,6 +513,10 @@ impl Index {
                     }
                 }
                 wake.ping();
+                if let Some(cache) = cache.as_deref().filter(|_| saved.is_none_or(|at| at.elapsed() >= SAVE_EVERY)) {
+                    // Si falla (disco lleno, otro proceso leyéndolo), se intenta tras el siguiente recorrido.
+                    saved = data.save(cache).ok().map(|()| Instant::now());
+                }
                 // Se espera mirando cada segundo si hay que parar.
                 for _ in 0..REFRESH.as_secs() {
                     if worker.stop.load(Relaxed) {
@@ -545,8 +645,7 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(data.path(hits[0]), root.join("oculta").join("secreto.txt"));
         // La raíz de una unidad conserva su barra.
-        let drive = Data { items: Vec::new(), names: String::new(), lower: String::new() };
-        let mut drive = drive;
+        let mut drive = Data::default();
         let id = drive.push("C:", NO_PARENT, DIR);
         assert_eq!(drive.path(id), PathBuf::from("C:\\"));
         let _ = fs::remove_dir_all(root);
@@ -559,6 +658,38 @@ mod tests {
         // Con un límite de 1, el mejor: el que empieza por la palabra y es más corto.
         let best = names(&data, data.query("inf", false, 1, &stop));
         assert_eq!(best, ["informes"]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn los_nombres_repetidos_se_guardan_una_vez() {
+        let mut data = Data::default();
+        let root = data.push("C:", NO_PARENT, DIR);
+        let first = data.push("Index.js", root, 0);
+        let again = data.push("Index.js", first, 0);
+        assert_eq!((data.names.as_str(), data.lower.as_str()), ("C:Index.js", "c:index.js"));
+        assert_eq!(data.path(again), PathBuf::from("C:\\Index.js\\Index.js"));
+    }
+
+    #[test]
+    fn se_guarda_y_se_vuelve_a_leer_y_lo_danado_se_rechaza() {
+        let (root, data) = tree();
+        let file = root.join("indice.bin");
+        data.save(&file).unwrap();
+        let back = Data::load(&file).expect("se lee");
+        let stop = AtomicBool::new(false);
+        for text in ["informe", "año", "cena"] {
+            let paths = |d: &Data| d.query(text, false, 50, &stop).into_iter().map(|id| d.path(id)).collect::<Vec<_>>();
+            assert_eq!(paths(&data), paths(&back));
+        }
+        // Cortado, con otra cabecera o con un padre imposible: no se usa.
+        let good = fs::read(&file).unwrap();
+        let mut bad_parent = good.clone();
+        bad_parent[32..36].copy_from_slice(&7u32.to_le_bytes());
+        for broken in [good[..good.len() - 1].to_vec(), [b"X", &good[1..]].concat(), bad_parent] {
+            fs::write(&file, broken).unwrap();
+            assert!(Data::load(&file).is_none());
+        }
         let _ = fs::remove_dir_all(root);
     }
 
@@ -613,6 +744,14 @@ mod medicion {
         let data = build(&fixed_drives(), &progress, &AtomicBool::new(false), false);
         println!("indexados {} elementos de {:?} en {:?}", data.len(), fixed_drives(), started.elapsed());
         println!("memoria de los nombres: {:.1} MB (original) + {:.1} MB (minúsculas) + {:.1} MB (tabla)", data.names.len() as f64 / 1e6, data.lower.len() as f64 / 1e6, (data.items.len() * std::mem::size_of::<Item>()) as f64 / 1e6);
+        let file = std::env::temp_dir().join("explorador-medicion.bin");
+        let started = std::time::Instant::now();
+        data.save(&file).unwrap();
+        println!("guardado en {:?}: {:.1} MB", started.elapsed(), fs::metadata(&file).unwrap().len() as f64 / 1e6);
+        let started = std::time::Instant::now();
+        assert!(Data::load(&file).is_some());
+        println!("leído en {:?}", started.elapsed());
+        let _ = fs::remove_file(file);
         for text in ["windows", "informe", "dll", "a", "users appdata json", "program files\\micro"] {
             let started = std::time::Instant::now();
             let hits = data.query(text, false, MAX_RESULTS, &AtomicBool::new(false));

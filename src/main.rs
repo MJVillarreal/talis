@@ -777,7 +777,14 @@ impl App {
     /// Suelta el índice de búsqueda si se ha apagado en la configuración. Encenderlo no lo construye:
     /// eso pasa en la primera búsqueda en todo el equipo.
     fn sync_index(&mut self) {
-        if !self.config.general.search_index && self.index.take().is_some() && self.search_everywhere && self.deep.is_some() {
+        if self.config.general.search_index {
+            return;
+        }
+        // Apagado, tampoco queda en disco la lista de nombres.
+        if let Some(file) = index::cache_file() {
+            let _ = fs::remove_file(file);
+        }
+        if self.index.take().is_some() && self.search_everywhere && self.deep.is_some() {
             self.load();
         }
     }

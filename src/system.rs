@@ -239,6 +239,9 @@ pub fn uninstall() -> io::Result<()> {
     run_registry(vec![["delete", RUN, "/v", LAUNCHER, "/f"].map(String::from).to_vec()], true)?;
     stop_launcher();
     let _ = fs::remove_file(start_menu_link()?);
+    if let Some(index) = crate::index::cache_file() {
+        let _ = fs::remove_file(index);
+    }
     let dir = install_dir()?;
     if std::env::current_exe()?.starts_with(&dir) {
         println!("Borra a mano la carpeta {}", dir.display());
