@@ -214,7 +214,13 @@ fn stop_launcher(exe: &str) {
 /// Los datos (configuración, pestañas, etiquetas e índice) pasan de la carpeta con el nombre anterior a la nueva.
 fn migrate(base: &Path) {
     let (old, new) = (base.join(OLD), base.join(APP));
-    if old.is_dir() && !new.exists() {
+    if !old.is_dir() {
+        return;
+    }
+    // Una carpeta nueva vacía (basta con haber abierto el programa sin instalar) no debe impedirlo; solo se
+    // borra si de verdad no tiene nada.
+    let _ = fs::remove_dir(&new);
+    if !new.exists() {
         // Si algo la tiene abierta se queda donde está, sin perder nada.
         let _ = fs::rename(old, new);
     }
@@ -227,8 +233,6 @@ fn retire_old(dir: &Path) -> io::Result<()> {
         return Ok(());
     }
     stop_launcher("explorador.exe");
-    migrate(&env_dir("APPDATA")?);
-    migrate(&env_dir("LOCALAPPDATA")?);
     let mut commands: Vec<_> = ["Directory", "Directory\\Background", "Drive"]
         .iter()
         .map(|place| words(&["delete", &format!(r"{CLASSES}\{place}\shell\{OLD}"), "/f"]))
@@ -271,6 +275,10 @@ pub fn install() -> io::Result<()> {
     let dir = install_dir(APP)?;
     let target = dir.join(EXE);
     fs::create_dir_all(&dir)?;
+    // El lanzador vigila la carpeta de la configuración: se cierra antes de traer los datos.
+    stop_launcher(EXE);
+    migrate(&env_dir("APPDATA")?);
+    migrate(&env_dir("LOCALAPPDATA")?);
     retire_old(&dir)?;
     // mpv está junto al ejecutable o en la raíz del proyecto (dos niveles sobre target\release).
     let mpv = source.ancestors().skip(1).take(3).map(|a| a.join(r"mpv\mpv.exe")).find(|p| p.is_file());
@@ -371,6 +379,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("lumifile-migrar-{}", std::process::id()));
         fs::create_dir_all(base.join(OLD)).unwrap();
         fs::write(base.join(OLD).join("etiquetas.txt"), "a").unwrap();
+        fs::create_dir_all(base.join(APP)).unwrap();
         migrate(&base);
         assert_eq!(fs::read_to_string(base.join(APP).join("etiquetas.txt")).unwrap(), "a");
         // Lo que ya hay con el nombre nuevo no se pisa.
