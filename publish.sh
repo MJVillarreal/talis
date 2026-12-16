@@ -15,6 +15,10 @@ echo "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "invalid version
 cd "$(dirname "$0")"
 [ -z "$(git status --porcelain)" ] || { echo "there are uncommitted changes"; exit 1; }
 [ "$(git branch --show-current)" = main ] || { echo "you are not on main"; exit 1; }
+# The release notes are the version's section of its changelog, written by hand.
+changes=$(awk -v title="## $version" '{ sub(/\r$/, "") } $0 == title { on = 1; next } /^## / { on = 0 } on' "apps/$app/CHANGELOG.md")
+[ -n "$(echo "$changes" | tr -d '[:space:]')" ] || { echo "write the '## $version' section of apps/$app/CHANGELOG.md and commit it"; exit 1; }
+previous=$(git tag --list "$app-v*" --sort=-v:refname | head -1)
 export PATH="$HOME/w64devkit/bin:$PATH"
 # Only the [package] line starts like this. The check is there because a sed that does nothing publishes the old version.
 sed -i "s/^version = \"[^\"]*\"/version = \"$version\"/" "apps/$app/Cargo.toml"
@@ -31,7 +35,9 @@ git push origin main "$app-v$version"
 cp "target/release/talis-$app.exe" "target/release/$setup"
 # The hash people compare their download with: see "Checking your installer" in the README.
 hash=$(sha256sum "target/release/$setup" | cut -d' ' -f1)
-notes="SHA-256 of $setup: \`$hash\`"
+notes="$changes
+
+SHA-256 of $setup: \`$hash\`"
 # Uploads the installer to VirusTotal; over 32 MB it needs an upload address of its own.
 scan() {
     url=$(curl -fsS -H "x-apikey: $VT_API_KEY" https://www.virustotal.com/api/v3/files/upload_url |
@@ -52,5 +58,18 @@ fi
 # The repository's "Latest release" is always the one that gets every program.
 latest=false
 [ "$app" = hub ] && latest=true
-gh release create "$app-v$version" "target/release/$setup" --title "$name $version" --latest="$latest" \
-    --notes "$notes" --generate-notes
+[ -z "$previous" ] || notes="$notes
+
+**Full Changelog**: https://github.com/juanigarciadev/talis/compare/$previous...$app-v$version"
+gh release create "$app-v$version" "target/release/$setup" --title "$name $version" --latest="$latest" --notes "$notes"
+# The "VirusTotal" entry under Deployments in the repository's page, linking to this scan.
+case "$notes" in
+    *virustotal.com/gui/file/*)
+        scanned="https://www.virustotal.com/gui/file/$hash"
+        id=$(gh api "repos/{owner}/{repo}/deployments" -f ref="$app-v$version" -f environment=VirusTotal \
+            -f description="$name $version" -F auto_merge=false -F "required_contexts[]" --jq .id) &&
+            gh api "repos/{owner}/{repo}/deployments/$id/statuses" -f state=success -F auto_inactive=false \
+                -f log_url="$scanned" -f environment_url="$scanned" >/dev/null ||
+            echo "could not record the VirusTotal deployment"
+        ;;
+esac

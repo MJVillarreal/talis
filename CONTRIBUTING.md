@@ -33,6 +33,8 @@ cargo test --release
 - System changes stay in the current user (`HKCU`, `%LOCALAPPDATA%`, `%APPDATA%`), are turned on by the user and are
   removed on uninstall. Update the [security policy](SECURITY.md) when a program starts doing something new with
   the system or the network.
+- A change someone will notice goes in the program's `CHANGELOG.md`, under its next version and in `### Features`,
+  `### Fixes`, `### Changes` or `### Security`.
 - Logic that can break has a test. Tests only touch files they create.
 
 ## License

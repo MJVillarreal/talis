@@ -1,0 +1,99 @@
+# Talis Files
+
+## 0.2.2
+
+### Security
+
+- Opening a folder that holds a Git repository can no longer run programs set in that repository's configuration.
+  Update if you use earlier versions, above all with downloaded folders.
+
+## 0.2.1
+
+### Features
+
+- Talis Launcher shows icons for pinned and recent programs.
+- The recent programs can be turned off.
+
+## 0.2.0
+
+### Features
+
+- Talis Launcher can open with the Windows key alone (off by default).
+- Run what you type like `Win+R`, open Windows settings pages, sign out and hibernate.
+- Pinned, recent and all programs; the launcher opens on the screen where the mouse is.
+- `Tab` on a program: open, pin, run as administrator, open its location or uninstall.
+- Choose which computer commands appear, each with its own color.
+
+## 0.1.7
+
+### Fixes
+
+- The window no longer freezes while sending files to the Recycle Bin.
+
+## 0.1.6
+
+### Features
+
+- Theme and color in Settings: light, dark or system, accent colors (yours too) and acrylic bars.
+- A theme file for the whole suite, `%APPDATA%\Talis\theme.toml`.
+- Choose the sidebar sections, the navigation buttons and the status bar.
+- Redo (`Ctrl+Y`), pause a copy and search inside text and Office files.
+
+### Fixes
+
+- Everything clickable shows the hand cursor.
+
+## 0.1.5
+
+### Features
+
+- Transfer by QR: download files on your phone.
+- Undo deletes.
+- A shorter context menu that you can edit.
+
+### Fixes
+
+- The context menu opens at once: Windows' commands are only asked for under **More options**.
+- Right clicking a file that was not selected shows its own entries.
+- Counts of one are written in singular.
+
+### Security
+
+- Releases publish the SHA-256 of the installer, and updates check it.
+
+## 0.1.4
+
+### Changes
+
+- Sorting by date mixes folders with files, and it is the default order.
+
+### Fixes
+
+- Hover on the rows of the details list.
+- The installer no longer points to Settings in programs that have none.
+
+## 0.1.3
+
+### Features
+
+- Disk usage view.
+- Pick the icons of commands and submenus from a grid.
+
+### Fixes
+
+- The program's own "Open in Talis Files" entry is hidden inside it.
+
+## 0.1.2
+
+No changes in the program.
+
+## 0.1.1
+
+### Features
+
+- Talis Launcher: lock, sleep, restart and shut down.
+- A removable tray icon and a choice of shortcut, which the installer shows with a button to try it.
+
+## 0.1.0
+
+First release: a file explorer with tabs, previews, instant search and a launcher, in English and Spanish.
