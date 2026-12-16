@@ -14,6 +14,7 @@ mod shellmenu;
 mod system;
 mod tags;
 mod theme;
+mod update;
 mod ui;
 mod zips;
 
@@ -392,6 +393,8 @@ struct Done {
 /// Lo que pide la interfaz.
 #[derive(Clone)]
 enum Action {
+    /// Descargar e instalar la versión nueva, y reabrir.
+    Update,
     /// Ver todo lo que lleva la etiqueta de este color.
     ShowTag(usize),
     /// Ver los archivos abiertos hace poco.
@@ -582,6 +585,7 @@ struct App {
     /// Índice de nombres de todo el equipo (si está activado en la configuración).
     tags: tags::Tags,
     index: Option<index::Index>,
+    update: Arc<Mutex<update::State>>,
     group: Group,
     hide_recent: bool,
     /// Ventana con una sola pestaña sacada de otra: no guarda su estado.
@@ -818,6 +822,7 @@ impl App {
             deep: None,
             tags: tags::Tags::load(config::file().with_file_name("etiquetas.txt")),
             index: None,
+            update: Arc::default(),
             group: Group::None,
             hide_recent: false,
             solo: false,
@@ -1100,7 +1105,7 @@ impl App {
         }
     }
 
-    /// Una carpeta pasada como argumento (`explorador.exe C:\x`) se abre en una pestaña nueva.
+    /// Una carpeta pasada como argumento (`lumifile.exe C:\x`) se abre en una pestaña nueva.
     fn open_arg(&mut self) {
         let arg = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with("--"));
         let solo = std::env::args_os().any(|a| a == "--solo");
@@ -1685,6 +1690,26 @@ impl App {
                         Err(e) => self.dialog = Some(Dialog::Message(format!("No se pudo abrir: {e}"))),
                     }
                 }
+            }
+            Action::Update => {
+                let release = match &*self.update.lock().unwrap() {
+                    update::State::Ready(release) | update::State::Failed(release, _) => release.clone(),
+                    _ => return,
+                };
+                // Con una copia en marcha no se puede reiniciar.
+                if self.job.is_some() {
+                    return;
+                }
+                *self.update.lock().unwrap() = update::State::Working;
+                let (state, wake) = (self.update.clone(), self.wake.clone());
+                std::thread::spawn(move || {
+                    let next = match update::apply(&release) {
+                        Ok(()) => update::State::Done,
+                        Err(e) => update::State::Failed(release, e.to_string()),
+                    };
+                    *state.lock().unwrap() = next;
+                    wake.ping();
+                });
             }
             Action::GroupBy(group) => {
                 self.group = group;
@@ -2290,8 +2315,12 @@ fn main() {
         Some("--registrar") => register(system::register_commands(&exe, false), false),
         Some("--predeterminado") => register(system::register_commands(&exe, true), false),
         Some("--quitar-registro") => register(system::unregister_commands(), true),
-        Some(option @ ("--instalar" | "--desinstalar")) => {
-            let result = if option == "--instalar" { system::install() } else { system::uninstall() };
+        Some(option @ ("--instalar" | "--actualizar" | "--desinstalar")) => {
+            let result = match option {
+                "--instalar" => system::install(),
+                "--actualizar" => system::update(),
+                _ => system::uninstall(),
+            };
             match &result {
                 Ok(()) => println!("Hecho."),
                 Err(e) => eprintln!("No se pudo: {e}"),
@@ -2299,7 +2328,13 @@ fn main() {
             std::process::exit(i32::from(result.is_err()));
         }
         Some("--lanzador") => return launcher::run(),
+        // Abierto a mano como Lumifile-Setup.exe: es el instalador.
+        None if exe.to_lowercase().ends_with("setup.exe") => return system::setup(),
         _ => {}
+    }
+    // Reabierta tras actualizar: hay que dejar que la anterior guarde su estado y se cierre.
+    if let Some(pid) = args.iter().find_map(|a| a.strip_prefix("--despues-de=")?.parse().ok()) {
+        system::wait_for(pid);
     }
     // Una sola ventana: si ya hay una abierta, se le pasa la carpeta y esta se cierra.
     // `--nueva-ventana` fuerza una aparte.

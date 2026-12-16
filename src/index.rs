@@ -413,7 +413,7 @@ pub fn build(roots: &[PathBuf], progress: &AtomicU64, stop: &AtomicBool, backgro
 
 /// Dónde se guarda el índice entre una vez y otra.
 pub fn cache_file() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join(r"Explorador\indice.bin"))
+    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join(r"Lumifile\indice.bin"))
 }
 
 /// Cada cuánto se vuelve a escribir en disco, como mucho.
@@ -599,7 +599,7 @@ mod tests {
     use super::*;
 
     fn tree() -> (PathBuf, Data) {
-        let root = std::env::temp_dir().join(format!("explorador-indice-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
+        let root = std::env::temp_dir().join(format!("lumifile-indice-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
         for dir in ["informes\\2026", "fotos\\Vacaciones", "Año Nuevo", "oculta"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -696,7 +696,7 @@ mod tests {
 
     #[test]
     fn lo_recien_creado_se_encuentra_sin_volver_a_recorrer() {
-        let root = std::env::temp_dir().join(format!("explorador-nuevo-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("lumifile-nuevo-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let fresh = Fresh::default();
         let _watcher = watch_new(std::slice::from_ref(&root), &fresh).expect("observador");
@@ -745,7 +745,7 @@ mod medicion {
         let data = build(&fixed_drives(), &progress, &AtomicBool::new(false), false);
         println!("indexados {} elementos de {:?} en {:?}", data.len(), fixed_drives(), started.elapsed());
         println!("memoria de los nombres: {:.1} MB (original) + {:.1} MB (minúsculas) + {:.1} MB (tabla)", data.names.len() as f64 / 1e6, data.lower.len() as f64 / 1e6, (data.items.len() * std::mem::size_of::<Item>()) as f64 / 1e6);
-        let file = std::env::temp_dir().join("explorador-medicion.bin");
+        let file = std::env::temp_dir().join("lumifile-medicion.bin");
         let started = std::time::Instant::now();
         data.save(&file).unwrap();
         println!("guardado en {:?}: {:.1} MB", started.elapsed(), fs::metadata(&file).unwrap().len() as f64 / 1e6);

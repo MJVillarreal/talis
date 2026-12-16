@@ -6,7 +6,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     os::windows::{io::FromRawHandle, process::CommandExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::{Mutex, atomic::{AtomicBool, Ordering::Relaxed}},
     time::Duration,
@@ -17,6 +17,11 @@ use crate::extras::Wake;
 /// Lo que mandaron otras aperturas y la ventana aún no ha recogido.
 static INBOX: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static OWNER: AtomicBool = AtomicBool::new(false);
+
+const APP: &str = "Lumifile";
+const EXE: &str = "lumifile.exe";
+/// El nombre que tuvo antes: al instalar se retira lo suyo y sus datos pasan a este.
+const OLD: &str = "Explorador";
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -38,7 +43,7 @@ fn user() -> String {
 }
 
 fn pipe_name() -> String {
-    format!(r"\\.\pipe\Explorador-{}", user())
+    format!(r"\\.\pipe\{APP}-{}", user())
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -57,7 +62,7 @@ pub fn claim(what: &str) -> bool {
 
 /// `true` si esta es la primera ventana del usuario.
 pub fn first_instance() -> bool {
-    let first = claim("Explorador");
+    let first = claim(APP);
     OWNER.store(first, Relaxed);
     first
 }
@@ -123,17 +128,17 @@ pub fn remove_frame(hwnd: isize) {
 }
 
 const CLASSES: &str = r"HKCU\Software\Classes";
-const VERB: &str = "Explorador";
+const VERB: &str = APP;
 /// Lo que lanzan Win+E y el icono del Explorador: definirlo en HKCU tapa el de Windows solo para este usuario.
 const WIN_E: &str = r"HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow";
 
-/// Las órdenes de `reg.exe` que registran "Abrir en Explorador" en carpetas, fondos de carpeta y
+/// Las órdenes de `reg.exe` que registran "Abrir en Lumifile" en carpetas, fondos de carpeta y
 /// discos. Con `default`, además lo hacen la acción por defecto de carpetas y discos, y de Win+E.
 pub fn register_commands(exe: &str, default: bool) -> Vec<Vec<String>> {
     let mut all = Vec::new();
     for (place, arg) in [("Directory", "%1"), ("Directory\\Background", "%V"), ("Drive", "%1")] {
         let key = format!(r"{CLASSES}\{place}\shell\{VERB}");
-        all.push(vec!["add".into(), key.clone(), "/ve".into(), "/d".into(), "Abrir en Explorador".into(), "/f".into()]);
+        all.push(vec!["add".into(), key.clone(), "/ve".into(), "/d".into(), format!("Abrir en {APP}"), "/f".into()]);
         all.push(vec!["add".into(), format!(r"{key}\command"), "/ve".into(), "/d".into(), format!("\"{exe}\" \"{arg}\""), "/f".into()]);
     }
     if default {
@@ -172,41 +177,101 @@ pub fn run_registry(commands: Vec<Vec<String>>, tolerant: bool) -> io::Result<()
     Ok(())
 }
 
-/// Dónde queda instalado: una carpeta del usuario, sin permisos de administrador.
-fn install_dir() -> io::Result<PathBuf> {
-    let local = std::env::var_os("LOCALAPPDATA").ok_or_else(|| io::Error::other("falta LOCALAPPDATA"))?;
-    Ok(PathBuf::from(local).join("Programs").join("Explorador"))
+fn env_dir(name: &str) -> io::Result<PathBuf> {
+    std::env::var_os(name).map(PathBuf::from).ok_or_else(|| io::Error::other(format!("falta {name}")))
 }
 
-fn start_menu_link() -> io::Result<PathBuf> {
-    let roaming = std::env::var_os("APPDATA").ok_or_else(|| io::Error::other("falta APPDATA"))?;
-    Ok(PathBuf::from(roaming).join(r"Microsoft\Windows\Start Menu\Programs\Explorador.lnk"))
+/// Dónde queda instalado: una carpeta del usuario, sin permisos de administrador.
+fn install_dir(name: &str) -> io::Result<PathBuf> {
+    Ok(env_dir("LOCALAPPDATA")?.join("Programs").join(name))
+}
+
+fn start_menu_link(name: &str) -> io::Result<PathBuf> {
+    Ok(env_dir("APPDATA")?.join(format!(r"Microsoft\Windows\Start Menu\Programs\{name}.lnk")))
+}
+
+/// Este ejecutable es el instalado (no una compilación ni una descarga).
+pub fn installed() -> bool {
+    std::env::current_exe().is_ok_and(|exe| install_dir(APP).is_ok_and(|dir| exe.starts_with(dir)))
 }
 
 /// Lo que arranca con la sesión del usuario.
 const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-const LAUNCHER: &str = "ExploradorLanzador";
+const LAUNCHER: &str = "LumifileLanzador";
+/// La entrada de "Aplicaciones instaladas".
+const UNINSTALL: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Lumifile";
 
-/// Cierra el lanzador en marcha (y nada más), para poder reemplazar el ejecutable.
-fn stop_launcher() {
-    let script = "Get-CimInstance Win32_Process -Filter \"name='explorador.exe'\" | Where-Object CommandLine -like '*--lanzador*' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; Wait-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }";
-    let _ = Command::new("powershell.exe").args(["-NoProfile", "-Command", script]).creation_flags(0x0800_0000).status();
+fn words(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| (*a).to_owned()).collect()
 }
 
-/// Copia el programa (y mpv, si lo tiene) a su sitio, lo pone en el menú Inicio y lo deja por defecto.
-pub fn install() -> io::Result<()> {
+/// Cierra el lanzador en marcha (y nada más), para poder reemplazar el ejecutable.
+fn stop_launcher(exe: &str) {
+    let script = format!("Get-CimInstance Win32_Process -Filter \"name='{exe}'\" | Where-Object CommandLine -like '*--lanzador*' | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; Wait-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }}");
+    let _ = Command::new("powershell.exe").args(["-NoProfile", "-Command", &script]).creation_flags(0x0800_0000).status();
+}
+
+/// Los datos (configuración, pestañas, etiquetas e índice) pasan de la carpeta con el nombre anterior a la nueva.
+fn migrate(base: &Path) {
+    let (old, new) = (base.join(OLD), base.join(APP));
+    if old.is_dir() && !new.exists() {
+        // Si algo la tiene abierta se queda donde está, sin perder nada.
+        let _ = fs::rename(old, new);
+    }
+}
+
+/// Quita la instalación con el nombre anterior, si la hay, conservando sus datos y su mpv.
+fn retire_old(dir: &Path) -> io::Result<()> {
+    let old = install_dir(OLD)?;
+    if !old.exists() {
+        return Ok(());
+    }
+    stop_launcher("explorador.exe");
+    migrate(&env_dir("APPDATA")?);
+    migrate(&env_dir("LOCALAPPDATA")?);
+    let mut commands: Vec<_> = ["Directory", "Directory\\Background", "Drive"]
+        .iter()
+        .map(|place| words(&["delete", &format!(r"{CLASSES}\{place}\shell\{OLD}"), "/f"]))
+        .collect();
+    commands.push(words(&["delete", RUN, "/v", "ExploradorLanzador", "/f"]));
+    run_registry(commands, true)?;
+    let _ = fs::remove_file(start_menu_link(OLD)?);
+    if !dir.join("mpv").exists() {
+        let _ = fs::rename(old.join("mpv"), dir.join("mpv"));
+    }
+    // Con una ventana antigua abierta queda el .exe en uso: no estorba.
+    let _ = fs::remove_dir_all(old);
+    Ok(())
+}
+
+/// Copia este ejecutable a su sitio, anota la versión y (re)arranca el lanzador.
+pub fn update() -> io::Result<()> {
     let source = std::env::current_exe()?;
-    let dir = install_dir()?;
-    let target = dir.join("explorador.exe");
+    let dir = install_dir(APP)?;
+    let target = dir.join(EXE);
     fs::create_dir_all(&dir)?;
-    stop_launcher();
+    stop_launcher(EXE);
     if source != target {
         // Uno en uso no se puede sobrescribir, pero sí apartar: así se actualiza con ventanas abiertas.
-        let old = dir.join("explorador.viejo.exe");
+        let old = dir.join("lumifile.viejo.exe");
         let _ = fs::remove_file(&old);
         let _ = fs::rename(&target, &old);
         fs::copy(&source, &target)?;
     }
+    let exe = target.display().to_string();
+    let entry = [("DisplayName", APP.to_owned()), ("DisplayVersion", crate::update::VERSION.to_owned()), ("DisplayIcon", exe.clone()), ("Publisher", APP.to_owned()), ("UninstallString", format!("\"{exe}\" --desinstalar"))];
+    run_registry(entry.iter().map(|(name, value)| words(&["add", UNINSTALL, "/v", name, "/d", value, "/f"])).collect(), false)?;
+    Command::new(target).arg("--lanzador").spawn()?;
+    Ok(())
+}
+
+/// Instala: el programa (y mpv, si lo tiene), el menú Inicio, explorador por defecto y el lanzador.
+pub fn install() -> io::Result<()> {
+    let source = std::env::current_exe()?;
+    let dir = install_dir(APP)?;
+    let target = dir.join(EXE);
+    fs::create_dir_all(&dir)?;
+    retire_old(&dir)?;
     // mpv está junto al ejecutable o en la raíz del proyecto (dos niveles sobre target\release).
     let mpv = source.ancestors().skip(1).take(3).map(|a| a.join(r"mpv\mpv.exe")).find(|p| p.is_file());
     let installed_mpv = dir.join(r"mpv\mpv.exe");
@@ -214,12 +279,13 @@ pub fn install() -> io::Result<()> {
         fs::create_dir_all(dir.join("mpv"))?;
         fs::copy(mpv, installed_mpv)?;
     }
+    update()?;
     // Las rutas van por variables de entorno: así no hay que escaparlas dentro de la orden.
-    let script = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:EXPLORADOR_LINK); $s.TargetPath = $env:EXPLORADOR_EXE; $s.Save()";
+    let script = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LUMIFILE_LINK); $s.TargetPath = $env:LUMIFILE_EXE; $s.Save()";
     let status = Command::new("powershell.exe")
         .args(["-NoProfile", "-Command", script])
-        .env("EXPLORADOR_LINK", start_menu_link()?)
-        .env("EXPLORADOR_EXE", &target)
+        .env("LUMIFILE_LINK", start_menu_link(APP)?)
+        .env("LUMIFILE_EXE", &target)
         .creation_flags(0x0800_0000)
         .status()?;
     if !status.success() {
@@ -227,24 +293,69 @@ pub fn install() -> io::Result<()> {
     }
     run_registry(register_commands(&target.display().to_string(), true), false)?;
     let autostart = format!("\"{}\" --lanzador", target.display());
-    run_registry(vec![["add", RUN, "/v", LAUNCHER, "/d", &autostart, "/f"].map(String::from).to_vec()], false)?;
-    // Y ya en marcha, sin esperar a reiniciar la sesión.
-    Command::new(target).arg("--lanzador").spawn()?;
-    Ok(())
+    run_registry(vec![words(&["add", RUN, "/v", LAUNCHER, "/d", &autostart, "/f"])], false)
 }
 
-/// Deshace `install`. El ejecutable en marcha no se puede borrar a sí mismo: se avisa dónde queda.
+/// Lo que se ve al abrir a mano `Lumifile-Setup.exe`: pregunta, instala y abre el programa.
+pub fn setup() {
+    const YESNO_QUESTION: u32 = 0x4 | 0x20;
+    const ERROR: u32 = 0x10;
+    const YES: i32 = 6;
+    let question = format!(
+        "Se va a instalar {APP} {} para tu usuario.\n\nQuedará como explorador de archivos por defecto (carpetas y Win+E) y el lanzador arrancará con Windows. Se puede quitar desde Aplicaciones instaladas.\n\n¿Instalar?",
+        crate::update::VERSION
+    );
+    if message(&question, YESNO_QUESTION) != YES {
+        return;
+    }
+    if let Err(e) = install().and_then(|()| Command::new(install_dir(APP)?.join(EXE)).spawn().map(drop)) {
+        message(&format!("No se pudo instalar: {e}"), ERROR);
+    }
+}
+
+fn message(text: &str, flags: u32) -> i32 {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(window: isize, text: *const u16, title: *const u16, flags: u32) -> i32;
+    }
+    unsafe { MessageBoxW(0, wide(text).as_ptr(), wide(APP).as_ptr(), flags) }
+}
+
+/// Espera (10 s como mucho) a que termine el proceso `pid`: la ventana que se actualizó.
+pub fn wait_for(pid: u32) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    unsafe {
+        let process = OpenProcess(SYNCHRONIZE, 0, pid);
+        if process != 0 {
+            WaitForSingleObject(process, 10_000);
+            CloseHandle(process);
+        }
+    }
+}
+
+/// Deshace `install`. La configuración y las etiquetas se conservan.
 pub fn uninstall() -> io::Result<()> {
     run_registry(unregister_commands(), true)?;
-    run_registry(vec![["delete", RUN, "/v", LAUNCHER, "/f"].map(String::from).to_vec()], true)?;
-    stop_launcher();
-    let _ = fs::remove_file(start_menu_link()?);
+    run_registry(vec![words(&["delete", RUN, "/v", LAUNCHER, "/f"]), words(&["delete", UNINSTALL, "/f"])], true)?;
+    stop_launcher(EXE);
+    let _ = fs::remove_file(start_menu_link(APP)?);
     if let Some(index) = crate::index::cache_file() {
         let _ = fs::remove_file(index);
     }
-    let dir = install_dir()?;
-    if std::env::current_exe()?.starts_with(&dir) {
-        println!("Borra a mano la carpeta {}", dir.display());
+    let dir = install_dir(APP)?;
+    if installed() {
+        // Un ejecutable en marcha no se puede borrar: lo hace una consola oculta un momento después.
+        Command::new("cmd.exe")
+            .raw_arg(format!("/c ping -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display()))
+            .current_dir(std::env::temp_dir())
+            .creation_flags(0x0800_0000)
+            .spawn()?;
     } else if dir.exists() {
         fs::remove_dir_all(dir)?;
     }
@@ -256,14 +367,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn los_datos_del_nombre_anterior_pasan_al_nuevo() {
+        let base = std::env::temp_dir().join(format!("lumifile-migrar-{}", std::process::id()));
+        fs::create_dir_all(base.join(OLD)).unwrap();
+        fs::write(base.join(OLD).join("etiquetas.txt"), "a").unwrap();
+        migrate(&base);
+        assert_eq!(fs::read_to_string(base.join(APP).join("etiquetas.txt")).unwrap(), "a");
+        // Lo que ya hay con el nombre nuevo no se pisa.
+        fs::create_dir_all(base.join(OLD)).unwrap();
+        migrate(&base);
+        assert!(base.join(OLD).is_dir() && base.join(APP).join("etiquetas.txt").is_file());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn el_registro_solo_toca_claves_propias_del_usuario() {
-        let add = register_commands(r"C:\x\explorador.exe", true);
+        let add = register_commands(r"C:\x\lumifile.exe", true);
         for args in add.iter().chain(&unregister_commands()) {
             // Nunca en HKLM y siempre dentro de Classes del usuario.
             assert!(args[1].starts_with(r"HKCU\Software\Classes\"), "{args:?}");
         }
         // La orden de abrir lleva la ruta entre comillas y la carpeta como argumento.
-        let open = "\"C:\\x\\explorador.exe\" \"%1\"".to_owned();
+        let open = "\"C:\\x\\lumifile.exe\" \"%1\"".to_owned();
         assert!(add.iter().any(|a| a.contains(&open)));
         // Sin `default` no se cambia la acción por defecto de carpetas ni discos.
         let plain = register_commands("x", false);

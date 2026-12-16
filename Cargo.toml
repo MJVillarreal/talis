@@ -1,7 +1,8 @@
 [package]
-name = "explorador"
+name = "lumifile"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 calamine = "0.40.0"
@@ -22,7 +23,9 @@ opener = "0.9.0"
 raw-window-handle = "0.6"
 resvg = "0.51.0"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sevenz-rust2 = "0.28.0"
+sha2 = "0.11"
 tar = "0.4"
 toml = "0.8"
 trash = "5.4.2"

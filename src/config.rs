@@ -1,4 +1,4 @@
-//! Configuración del usuario: `%APPDATA%\Explorador\config.toml`.
+//! Configuración del usuario: `%APPDATA%\Lumifile\config.toml`.
 //!
 //! Todo lo configurable vive aquí y lo que falta en el archivo toma su valor por defecto, que es
 //! el comportamiento de serie. La lógica (qué entradas lleva un menú, qué atajo dispara qué,
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 pub fn file() -> PathBuf {
     let base = std::env::var_os("APPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
-    base.join(r"Explorador\config.toml")
+    base.join(r"Lumifile\config.toml")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -358,7 +358,7 @@ impl Config {
         }
         // Se escribe a un archivo vecino y se renombra: un corte a medias no deja el archivo roto.
         let temp = path.with_extension("toml.tmp");
-        std::fs::write(&temp, format!("# Configuración de Explorador. Se puede editar a mano; se recarga sola.\n\n{text}"))?;
+        std::fs::write(&temp, format!("# Configuración de Lumifile. Se puede editar a mano; se recarga sola.\n\n{text}"))?;
         std::fs::rename(temp, path)
     }
 
@@ -814,7 +814,7 @@ background = [\"paste\"]
 
     #[test]
     fn guarda_y_lee_y_tolera_errores() {
-        let root = std::env::temp_dir().join(format!("explorador-config-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("lumifile-config-{}", std::process::id()));
         let path = root.join("config.toml");
         let mut config = Config::default();
         config.general.theme = Theme::Dark;

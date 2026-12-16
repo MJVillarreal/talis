@@ -211,7 +211,7 @@ struct Explorer {
 
 fn state_file() -> PathBuf {
     let base = std::env::var_os("APPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
-    base.join(r"Explorador\estado.txt")
+    base.join(r"Lumifile\estado.txt")
 }
 
 /// Una ventana sacada de otra (`--solo`) se abre un poco corrida, para que no la tape del todo.
@@ -247,7 +247,7 @@ pub fn run() {
             })),
             // La barra de título va en la fila de pestañas.
             titlebar: Some(TitlebarOptions {
-                title: Some("Explorador".into()),
+                title: Some("Lumifile".into()),
                 appears_transparent: true,
                 ..Default::default()
             }),
@@ -625,6 +625,16 @@ impl Explorer {
         system::listen(Wake(wake.clone()));
         let mut app = App::new(Wake(wake));
         app.restore(saved);
+        // Solo la instalada se actualiza sola; una compilación o una descarga, no.
+        if system::installed() {
+            let (state, wake) = (app.update.clone(), app.wake.clone());
+            std::thread::spawn(move || {
+                if let Some(release) = update::check() {
+                    *state.lock().unwrap() = update::State::Ready(release);
+                    wake.ping();
+                }
+            });
+        }
         app.open_arg();
         app.load();
         // Al abrir la ventana la lista sale ya puesta: la subida es para cuando se cambia de carpeta.
@@ -1768,7 +1778,7 @@ impl Explorer {
         .into_any_element()
     }
 
-    fn sidebar(&mut self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn sidebar(&mut self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let dir = self.app.dir();
         let section = |text: &'static str| {
             div()
@@ -1787,10 +1797,10 @@ impl Explorer {
             .flex_none()
             .gap(px(1.0))
             .w(px(SIDEBAR))
-            .h_full()
+            .flex_1()
+            .min_h_0()
             .px(px(10.0))
             .py(px(4.0))
-            .bg(rgb(p.chrome))
             .overflow_y_scroll()
             // Una carpeta soltada en un hueco del panel se fija (sobre una fila, se mueve ahí dentro).
             .on_drop(cx.listener(|this, files: &DragFiles, _, cx| {
@@ -1934,7 +1944,46 @@ impl Explorer {
                     .on_click(cx.listener(move |this, _, _, cx| this.act(Action::ShowTag(tag), cx))),
             );
         }
-        list
+        div().flex().flex_col().flex_none().w(px(SIDEBAR)).h_full().bg(rgb(p.chrome)).child(list).children(self.update_button(p, cx))
+    }
+
+    /// Abajo a la izquierda, solo cuando hay una versión nueva.
+    fn update_button(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let (label, ready): (SharedString, bool) = match &*self.app.update.lock().unwrap() {
+            update::State::Ready(release) => (format!("Actualizar a {}", release.version).into(), true),
+            update::State::Failed(..) => ("Reintentar actualización".into(), true),
+            update::State::Working => ("Actualizando…".into(), false),
+            update::State::Idle | update::State::Done => return None,
+        };
+        let why: Option<SharedString> = match &*self.app.update.lock().unwrap() {
+            update::State::Failed(_, error) => Some(error.clone().into()),
+            _ => None,
+        };
+        Some(
+            div()
+                .id("actualizar")
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(9.0))
+                .mx(px(10.0))
+                .mb(px(10.0))
+                .h(px(32.0))
+                .px(px(10.0))
+                .rounded(px(8.0))
+                .bg(rgb(p.accent))
+                .text_color(rgb(p.on_accent))
+                .font_weight(FontWeight::MEDIUM)
+                .child(lucide(Lucide::CircleArrowDown, 17.0))
+                .child(div().min_w_0().truncate().child(label))
+                .when_some(why, |d, why| d.tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)))
+                .map(|d| match ready {
+                    true => d.hover(|s| s.opacity(0.85)).on_click(cx.listener(|this, _, _, cx| this.act(Action::Update, cx))),
+                    false => d.opacity(0.6),
+                }),
+        )
     }
 
     /// Qué columnas caben en el panel activo. Si falta ancho se quita primero "Tipo", luego "Fecha", luego se
@@ -3372,6 +3421,12 @@ impl Render for Explorer {
         }
         if let Some(text) = self.app.copy_text.take() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        let updated = matches!(*self.app.update.lock().unwrap(), update::State::Done);
+        if updated {
+            *self.app.update.lock().unwrap() = update::State::Idle;
+            let reopen = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(format!("--despues-de={}", std::process::id())).spawn());
+            self.app.quit = reopen.is_ok();
         }
         if std::mem::take(&mut self.app.quit) && self.may_close(window) {
             window.remove_window();

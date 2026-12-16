@@ -624,7 +624,7 @@ fn toggle(open: &Open, shared: &Shared, cx: &mut App) {
 
 pub fn run() {
     // Uno solo: un segundo proceso no podría registrar la combinación.
-    if !system::claim("Explorador-lanzador") {
+    if !system::claim("Lumifile-lanzador") {
         return;
     }
     gpui_platform::application().with_assets(gpui_kit_assets::Assets).with_quit_mode(QuitMode::Explicit).run(|cx: &mut App| {
