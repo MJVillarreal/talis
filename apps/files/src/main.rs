@@ -429,6 +429,9 @@ struct Done {
     open: Vec<PathBuf>,
 }
 
+/// A batch that finished going to the recycle bin: what, since when and how it went.
+type Binned = (Vec<PathBuf>, SystemTime, Result<(), String>);
+
 /// What the interface asks for.
 #[derive(Clone)]
 enum Action {
@@ -676,6 +679,9 @@ struct App {
     leaving: Option<(Vec<PathBuf>, Instant)>,
     /// What leaves is being restored (goes left) instead of deleted.
     restoring: bool,
+    /// What is on its way to the recycle bin, on another thread, and where each batch reports back.
+    binning: Vec<PathBuf>,
+    binned: (mpsc::Sender<Binned>, mpsc::Receiver<Binned>),
     /// Textures no longer used.
     garbage: Vec<Arc<RenderImage>>,
     copy_text: Option<String>,
@@ -881,6 +887,8 @@ impl App {
             dialog_opened: None,
             leaving: None,
             restoring: false,
+            binning: Vec::new(),
+            binned: mpsc::channel(),
             undo: Vec::new(),
             redo: Vec::new(),
             grid: config.general.default_view == config::View::Grid,
@@ -1375,6 +1383,10 @@ impl App {
             self.error = Some(trf!("Cannot open the folder: {e}", "No se puede abrir la carpeta: {e}"));
             Vec::new()
         });
+        // What is still going to the bin does not come back to the list meanwhile.
+        if !self.binning.is_empty() {
+            self.entries.retain(|e| !self.binning.contains(&e.path));
+        }
         self.selected.retain(|p| self.entries.iter().any(|e| &e.path == p));
         self.sort_entries();
         if std::mem::take(&mut self.fresh) {
@@ -1595,7 +1607,8 @@ impl App {
         if !self.restoring {
             self.finish_delete();
         }
-        if self.job.is_some() {
+        // Until the bin finishes there is nothing to take back yet: undoing would reach the step before.
+        if self.job.is_some() || !self.binning.is_empty() {
             return;
         }
         let stack = if redoing { &mut self.redo } else { &mut self.undo };
@@ -1882,7 +1895,7 @@ impl App {
                     _ => return,
                 };
                 // With a copy in progress it cannot restart.
-                if self.job.is_some() {
+                if self.job.is_some() || !self.binning.is_empty() {
                     return;
                 }
                 *self.update.lock().unwrap() = update::State::Working;
@@ -2254,16 +2267,27 @@ impl App {
             });
             return;
         }
-        let since = SystemTime::now();
-        let result = trash::delete_all(&paths);
-        // Removed right now, without waiting for the listing, so they do not reappear for an instant.
-        if result.is_ok() {
-            self.entries.retain(|e| !paths.contains(&e.path));
-            self.selected.retain(|p| !paths.contains(p));
+        // Removed right now: with thousands of files the bin takes seconds, and the window does not wait.
+        self.entries.retain(|e| !paths.contains(&e.path));
+        self.selected.retain(|p| !paths.contains(p));
+        self.binning.extend(paths.iter().cloned());
+        let (done, wake) = (self.binned.0.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let since = SystemTime::now();
+            let result = trash::delete_all(&paths).map_err(|e| e.to_string());
+            let _ = done.send((paths, since, result));
+            wake.ping();
+        });
+    }
+
+    fn receive_binned(&mut self) {
+        while let Ok((paths, since, result)) = self.binned.1.try_recv() {
+            self.binning.retain(|p| !paths.contains(p));
+            // Also brings back what could not go.
+            self.report(result);
+            // Also after an error: part of them may have gone.
+            self.record(Step::Deleted(paths, since));
         }
-        self.report(result);
-        // Also after an error: part of them may have gone.
-        self.record(Step::Deleted(paths, since));
     }
 
     /// What was answered in a dialog. `accept` is "OK"; `policy`, the choice for repeated names.
@@ -2338,6 +2362,7 @@ impl App {
     fn poll(&mut self) {
         self.reload_config_if_changed();
         self.receive_opened();
+        self.receive_binned();
         if self.index_pending && self.index.as_ref().is_some_and(|i| i.status().0) {
             self.index_pending = false;
             if self.search_everywhere && !self.search.trim().is_empty() {
@@ -2645,6 +2670,34 @@ mod tests {
         // Closing the split view leaves a single pane, the active one.
         app.apply(Action::ToggleSplit);
         assert!(app.other.is_none() && app.active == 0);
+    }
+
+    #[test]
+    fn the_recycle_bin_does_not_block() {
+        let root = std::env::temp_dir().join(format!("talis-binning-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("gone.txt");
+        fs::write(&file, "x").unwrap();
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let mut app = App::new(Wake(tx));
+        app.index = None;
+        app.leaving = Some((vec![file.clone()], Instant::now()));
+        app.finish_delete();
+        assert_eq!(app.binning, [file.clone()]);
+        // Nothing to undo until the bin answers.
+        app.undo(false);
+        assert!(app.job.is_none() && app.undo.is_empty());
+        let start = Instant::now();
+        while !app.binning.is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+            app.receive_binned();
+        }
+        assert!(!file.exists() && app.undo.len() == 1);
+        // Taken back out, so the test leaves nothing in the bin.
+        let Some(Step::Deleted(paths, since)) = app.undo.pop() else { panic!() };
+        assert!(recycle::undo_delete(&paths, since).is_empty() && file.exists());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

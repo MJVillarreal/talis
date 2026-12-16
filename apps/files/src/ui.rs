@@ -1023,6 +1023,12 @@ impl Explorer {
             return false;
         }
         self.app.finish_delete();
+        if !self.app.binning.is_empty() {
+            let why = tr("Still sending to the Recycle Bin. Close again in a moment.", "Todavía estoy mandando a la Papelera. Cerrá de nuevo en un momento.");
+            self.app.dialog = Some(Dialog::Message(why.to_owned()));
+            self.app.wake.ping();
+            return false;
+        }
         self.app.drop_quick();
         self.save(window);
         true
