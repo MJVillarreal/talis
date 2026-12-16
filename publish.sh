@@ -17,7 +17,9 @@ export PATH="$HOME/w64devkit/bin:$PATH"
 sed -i "0,/^version = \".*\"/s//version = \"$version\"/" "apps/$app/Cargo.toml"
 cargo build --release -p "talis-$app"
 cargo test --release
-git diff --quiet || git commit -am "$name $version"
+# Adding also settles the line endings sed rewrote, so the tree stays clean for the next release.
+git add "apps/$app/Cargo.toml" Cargo.lock
+git diff --cached --quiet || git commit -m "$name $version"
 git tag "$app-v$version"
 git push origin main "$app-v$version"
 cp "target/release/talis-$app.exe" "target/release/$setup"
