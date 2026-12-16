@@ -132,7 +132,7 @@ fn page(files: &[PathBuf], token: &str) -> String {
     let escape = |t: String| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let links: String = files.iter().enumerate().map(|(i, f)| format!("<a href=\"/{token}/{i}\">{}</a>", escape(name(f)))).collect();
     format!(
-        "<!DOCTYPE html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Talis Files</title>\
+        "<!DOCTYPE html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Talis</title>\
          <style>body{{font:16px system-ui;margin:24px;color-scheme:light dark}}a{{display:block;padding:16px 0;border-bottom:1px solid #8884;word-break:break-all}}</style>\
          <h3>{}</h3>{links}",
         tr("Tap a file to download it", "Toca un archivo para descargarlo")

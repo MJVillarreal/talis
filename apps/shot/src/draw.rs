@@ -4,14 +4,14 @@ use std::ptr::null_mut;
 
 use lucide_icons::{Icon, LUCIDE_FONT_BYTES};
 use talis_shared::theme::{self, Palette};
-use talis_shared::i18n::tr;
+use talis_shared::{i18n::tr, qr};
 use windows_sys::Win32::{
     Graphics::{Gdi::*, GdiPlus, GdiPlus::*},
     UI::WindowsAndMessaging::{CreateIconIndirect, DestroyIcon, GetIconInfo, HCURSOR, ICONINFO},
 };
 
 // Ours, not the GDI+ ones with the same names.
-use crate::model::{Button, COLORS, Edit, Hsv, Point, Rect, Shape, Tool, arrow_head, FONTS, font_row, Grab, picker, point, shortcut, stroke_width, toolbar};
+use crate::model::{Button, COLORS, Edit, Hsv, Point, Rect, Shape, Tool, arrow_head, FONTS, font_row, Grab, picker, point, shortcut, stroke_width, toolbar, share_menu};
 
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -556,6 +556,10 @@ pub struct Scene<'a> {
     pub tip: Option<i32>,
     /// The bar's place and its screen scale; none while the mouse is drawing or selecting.
     pub bar: Option<(Point, f32)>,
+    /// The menu of the share button: its place, screen scale and whether the mouse is on its row.
+    pub share_menu: Option<(Point, f32, bool)>,
+    /// The QR being shared: its panel's place, screen scale, the modules and the address.
+    pub qr: Option<(Point, f32, [[bool; qr::SIZE]; qr::SIZE], &'a str)>,
 }
 
 /// Rebuilds `damage` of the screen. `base` is the capture with the finished shapes, `dim` the darkened capture.
@@ -659,6 +663,23 @@ pub fn scene(back: &Dib, base: &Dib, dim: &Dib, damage: Rect, scene: &Scene) {
     if let Some((at, scale, hsv)) = scene.picker {
         color_picker(back, &canvas, &p, at, scale, hsv);
     }
+    if let Some((at, scale, hovered)) = scene.share_menu {
+        let (width, height, row) = share_menu(scale);
+        canvas.rounded(Rect::sized(at.x, at.y, width, height), (10.0 * scale) as i32, p.chrome);
+        let row = Rect::sized(at.x + row.left, at.y + row.top, row.width(), row.height());
+        if hovered {
+            canvas.rounded(row, (8.0 * scale) as i32, p.hover);
+        }
+        let middle = (row.top + row.bottom) / 2;
+        canvas.icon(Icon::QrCode, 17.0 * scale, p.text, point(row.left + (18.0 * scale) as i32, middle));
+        canvas.label(tr("QR code", "Código QR"), 12.5 * scale, p.text, point(row.left + (82.0 * scale) as i32, middle));
+    }
+    if let Some((at, scale, code, url)) = scene.qr {
+        canvas.brush(argb(0x000000, 100), |b| unsafe {
+            GdipFillRectangleI(canvas.graphics, b, damage.left, damage.top, damage.width(), damage.height());
+        });
+        qr_view(back, &canvas, &p, at, scale, &code, url);
+    }
     if let (Some(button), Some(y)) = (scene.hovered, scene.tip) {
         tooltip(&canvas, &p, at, scale, button, y);
     }
@@ -679,6 +700,7 @@ fn name(button: Button) -> &'static str {
         Button::Redo => tr("Redo", "Rehacer"),
         Button::Copy => tr("Copy", "Copiar"),
         Button::Save => tr("Save", "Guardar"),
+        Button::Share => tr("Share", "Compartir"),
         Button::Close => tr("Close", "Cerrar"),
     }
 }
@@ -693,6 +715,195 @@ fn tooltip(canvas: &Canvas, p: &Palette, at: Point, scale: f32, button: Button, 
     let left = (at.x + (r.left + r.right - width) / 2).clamp(at.x, at.x + bar_width - width);
     canvas.rounded(Rect::sized(left, middle_y - height / 2, width, height), (6.0 * scale) as i32, p.chrome);
     canvas.label(&text, 12.0 * scale, p.text, point(left + width / 2, middle_y));
+}
+
+/// The very fonts of the suite, the ones Talis Files draws with: GDI reads them, GDI+ does not.
+#[derive(Clone, Copy)]
+enum Weight {
+    Regular,
+    Medium,
+    SemiBold,
+}
+
+/// Text is drawn this many times bigger and shrunk: the letters keep their shape and spacing, as in the
+/// rest of the suite, instead of being fitted to the pixels.
+const SUPER: i32 = 4;
+
+/// A GDI font of `size` pixels, already `SUPER` times bigger.
+fn suite_font(weight: Weight, size: f32) -> HFONT {
+    static LOADED: std::sync::Once = std::sync::Once::new();
+    LOADED.call_once(|| {
+        for bytes in [
+            &include_bytes!("../../../shared/assets/fonts/Inter-Regular.otf")[..],
+            include_bytes!("../../../shared/assets/fonts/Inter-Medium.otf"),
+            include_bytes!("../../../shared/assets/fonts/Inter-SemiBold.otf"),
+        ] {
+            let mut count = 0;
+            unsafe { AddFontMemResourceEx(bytes.as_ptr().cast(), bytes.len() as u32, std::ptr::null_mut(), &mut count) };
+        }
+    });
+    let (face, heavy) = match weight {
+        Weight::Regular => ("Inter", 400),
+        Weight::Medium => ("Inter Medium", 500),
+        Weight::SemiBold => ("Inter Semi Bold", 600),
+    };
+    // A negative height is the size of the letter, not of its line.
+    let height = -(size * SUPER as f32).round() as i32;
+    unsafe { CreateFontW(height, 0, 0, 0, heavy, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_TT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, ANTIALIASED_QUALITY as u32, 0, wide(face).as_ptr()) }
+}
+
+/// Breaks `text` into the lines that fit in `width` pixels.
+fn wrap(text: &str, weight: Weight, size: f32, width: i32) -> Vec<String> {
+    let Some(scratch) = Dib::new(1, 1) else { return Vec::new() };
+    unsafe {
+        let font = suite_font(weight, size);
+        let old = SelectObject(scratch.dc, font);
+        let wide_of = |line: &str| {
+            let letters: Vec<u16> = line.encode_utf16().collect();
+            let mut box_ = std::mem::zeroed();
+            GetTextExtentPoint32W(scratch.dc, letters.as_ptr(), letters.len() as i32, &mut box_);
+            box_.cx
+        };
+        let mut lines = vec![String::new()];
+        for word in text.split(' ') {
+            let line = lines.last().map_or("", String::as_str);
+            let longer = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+            if line.is_empty() || wide_of(&longer) <= width * SUPER {
+                *lines.last_mut().expect("there is always one") = longer;
+            } else {
+                lines.push(word.to_owned());
+            }
+        }
+        SelectObject(scratch.dc, old);
+        DeleteObject(font);
+        lines
+    }
+}
+
+/// One line of text with its left side at `at.x`, centered in a line `height` tall that starts at `at.y`.
+/// Returns how wide it is.
+fn line_of_text(back: &Dib, text: &str, weight: Weight, size: f32, color: u32, at: Point, height: i32) -> i32 {
+    let letters: Vec<u16> = text.encode_utf16().collect();
+    unsafe {
+        let font = suite_font(weight, size);
+        let Some(scratch) = Dib::new(1, 1) else { return 0 };
+        let old = SelectObject(scratch.dc, font);
+        let mut extent = std::mem::zeroed();
+        GetTextExtentPoint32W(scratch.dc, letters.as_ptr(), letters.len() as i32, &mut extent);
+        SelectObject(scratch.dc, old);
+        let width = (extent.cx + SUPER - 1) / SUPER + 1;
+        // White on black, big: how much of each pixel the letters cover.
+        if let (Some(big), Some(mut under)) = (Dib::new(width * SUPER, height * SUPER), Dib::new(width, height)) {
+            let old = SelectObject(big.dc, font);
+            SetBkMode(big.dc, TRANSPARENT as i32);
+            SetTextColor(big.dc, 0x00ff_ffff);
+            TextOutW(big.dc, 0, (height * SUPER - extent.cy) / 2, letters.as_ptr(), letters.len() as i32);
+            SelectObject(big.dc, old);
+            under.copy(point(0, 0), back, Rect::sized(at.x, at.y, width, height));
+            GdiFlush();
+            let covered = big.pixels();
+            for (i, pixel) in under.pixels_mut().iter_mut().enumerate() {
+                let (x, y) = (i as i32 % width * SUPER, i as i32 / width * SUPER);
+                let samples = (0..SUPER).flat_map(|dy| (0..SUPER).map(move |dx| ((y + dy) * width * SUPER + x + dx) as usize));
+                let alpha = samples.map(|s| (covered[s] >> 8) & 0xff).sum::<u32>() / (SUPER * SUPER) as u32;
+                let mix = |shift: u32| (((color >> shift) & 0xff) * alpha + ((*pixel >> shift) & 0xff) * (255 - alpha)) / 255;
+                *pixel = mix(16) << 16 | mix(8) << 8 | mix(0);
+            }
+            back.copy(at, &under, Rect::sized(0, 0, width, height));
+        }
+        DeleteObject(font);
+        width
+    }
+}
+
+/// A paragraph of the card: its lines, where it starts, its letters and their line height.
+struct Paragraph {
+    lines: Vec<String>,
+    y: i32,
+    size: f32,
+    line: i32,
+    dim: bool,
+}
+
+/// The measures of the card with the QR, the same as the dialog of Talis Files.
+pub struct Card {
+    pub width: i32,
+    pub height: i32,
+    /// The "OK" button.
+    pub ok: Rect,
+    qr: Rect,
+    module: i32,
+    texts: Vec<Paragraph>,
+    /// Where the address goes.
+    url: i32,
+}
+
+/// Lays the card out: how tall each paragraph is depends on where its lines break.
+pub fn qr_card(scale: f32) -> Card {
+    let px = |v: f32| (v * scale).round() as i32;
+    let (width, pad, gap) = (px(420.0), px(18.0), px(8.0));
+    let module = px(7.0).max(1);
+    // With the white margin of 4 modules that cameras need.
+    let side = (qr::SIZE as i32 + 8) * module;
+    // The title's line is 28 tall, and the body starts 8 under it.
+    let qr = Rect::sized((width - side) / 2, pad + px(28.0) + gap, side, side);
+    let paragraphs = [
+        (tr("Scan it with the phone's camera to download the file.", "Escanealo con la cámara del celular para bajar el archivo."), 13.5, false),
+        (tr("Both on the same network. Closing this stops sharing. The transfer is not encrypted: avoid public networks.", "Los dos en la misma red. Al cerrar esto se deja de compartir. La transferencia no va cifrada: evitá redes públicas."), 11.5, true),
+        (tr("If it does not open, allow Talis Shot in the Windows firewall (private networks).", "Si no abre, permití Talis Shot en el firewall de Windows (redes privadas)."), 11.5, true),
+    ];
+    let (mut y, mut url) = (qr.bottom + gap, 0);
+    let mut texts = Vec::new();
+    for (i, (text, size, dim)) in paragraphs.into_iter().enumerate() {
+        // The line height of the rest of the suite.
+        let (size, line) = (size * scale, px(size * 1.618));
+        let lines = wrap(text, Weight::Regular, size, width - 2 * pad);
+        let tall = lines.len() as i32 * line;
+        texts.push(Paragraph { lines, y, size, line, dim });
+        y += tall + gap;
+        if i == 0 {
+            url = y;
+            y += px(19.0) + gap;
+        }
+    }
+    let ok = Rect::sized(width - pad - px(78.0), y - gap + px(14.0), px(78.0), px(30.0));
+    Card { width, height: ok.bottom + pad, ok, qr, module, texts, url }
+}
+
+/// The QR, black on white whatever the theme (what cameras read), and what to do with it.
+fn qr_view(back: &Dib, canvas: &Canvas, p: &Palette, at: Point, scale: f32, code: &[[bool; qr::SIZE]; qr::SIZE], url: &str) {
+    let px = |v: f32| (v * scale).round() as i32;
+    let card = qr_card(scale);
+    let place = |r: Rect| Rect::sized(at.x + r.left, at.y + r.top, r.width(), r.height());
+    let outer = Rect::sized(at.x, at.y, card.width, card.height);
+    canvas.rounded(outer.inflate(1), px(15.0), p.line);
+    canvas.rounded(outer, px(14.0), p.chrome);
+    let ok = place(card.ok);
+    canvas.rounded(ok, px(8.0), p.accent);
+    if let Some(mut picture) = Dib::new(card.qr.width(), card.qr.height()) {
+        let side = card.qr.width();
+        for (i, pixel) in picture.pixels_mut().iter_mut().enumerate() {
+            let (x, y) = ((i as i32 % side) / card.module - 4, (i as i32 / side) / card.module - 4);
+            let dark = (0..qr::SIZE as i32).contains(&x) && (0..qr::SIZE as i32).contains(&y) && code[y as usize][x as usize];
+            *pixel = if dark { 0x000000 } else { 0xffffff };
+        }
+        unsafe { GdiFlush() };
+        let to = place(card.qr);
+        back.copy(point(to.left, to.top), &picture, Rect::sized(0, 0, side, side));
+    }
+    let left = at.x + px(18.0);
+    line_of_text(back, tr("Transfer by QR", "Transferir por QR"), Weight::SemiBold, 17.0 * scale, p.text, point(left, at.y + px(18.0)), px(28.0));
+    for text in &card.texts {
+        let color = if text.dim { p.dim } else { p.text };
+        for (n, line) in text.lines.iter().enumerate() {
+            line_of_text(back, line, Weight::Regular, text.size, color, point(left, at.y + text.y + n as i32 * text.line), text.line);
+        }
+    }
+    line_of_text(back, url, Weight::Regular, 11.5 * scale, p.dim, point(left, at.y + card.url), px(19.0));
+    // The button's word, in the middle: measured by drawing it where it will not show first.
+    let label = tr("OK", "Aceptar");
+    let wide_of = Dib::new(card.ok.width() * 2, card.ok.height()).map_or(0, |d| line_of_text(&d, label, Weight::Medium, 13.5 * scale, p.on_accent, point(0, 0), d.height));
+    line_of_text(back, label, Weight::Medium, 13.5 * scale, p.on_accent, point((ok.left + ok.right - wide_of) / 2, ok.top), ok.height());
 }
 
 /// A square of saturation and brightness, a hue strip and the code of the color.
@@ -740,6 +951,7 @@ fn button_icon(button: Button) -> Icon {
         Button::Redo => Icon::Redo2,
         Button::Copy => Icon::Copy,
         Button::Save => Icon::Save,
+        Button::Share => Icon::Share2,
         Button::Close | Button::Color(_) | Button::Mix => Icon::X,
     }
 }
@@ -932,7 +1144,7 @@ mod tests {
             Canvas::over(&base).shape(&shape(Tool::Pencil, 2, &[(300, 262), (330, 244), (362, 258), (396, 232), (430, 240)], ""), point(0, 0));
         }
         let active = second.then_some(&picked);
-        scene(&back, &base, &dim, screen, &Scene { selection: Some(selection), active, edit: None, picked: second.then_some(1.0), tool: Some(if second { Tool::Text } else { Tool::Arrow }), color: COLORS[if second { 3 } else { 0 }], custom: 0x9d6ce8, picker: None, hovered: None, history: (true, false), fonts: second.then(|| (point(225, 424), 1.0, 4, None)), tip: None, bar: Some((bar, 1.0)) });
+        scene(&back, &base, &dim, screen, &Scene { selection: Some(selection), active, edit: None, picked: second.then_some(1.0), tool: Some(if second { Tool::Text } else { Tool::Arrow }), color: COLORS[if second { 3 } else { 0 }], custom: 0x9d6ce8, picker: None, hovered: None, history: (true, false), fonts: second.then(|| (point(225, 424), 1.0, 4, None)), tip: None, bar: Some((bar, 1.0)), share_menu: None, qr: None });
         image::save_buffer(path, &rgb(&back), 900, 500, image::ExtendedColorType::Rgb8).unwrap();
     }
 }

@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, path::PathBuf, ptr::null_mut};
 
-use talis_shared::i18n::tr;
+use talis_shared::{i18n::tr, share};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
@@ -72,6 +72,7 @@ struct Overlay {
     font: usize,
     hovered_font: Option<usize>,
     mouse: Point,
+    sharing: Option<Sharing>,
     /// Quit the process when closed (one-shot captures).
     quits: bool,
 }
@@ -81,6 +82,23 @@ enum After {
     Nothing,
     Close,
     Save,
+    Share,
+}
+
+/// Sharing: choosing how, or with the QR up. Dropping it stops serving and removes the copy.
+enum Sharing {
+    Menu,
+    Qr(share::Server, PathBuf),
+}
+
+impl Drop for Sharing {
+    fn drop(&mut self) {
+        if let Sharing::Qr(server, file) = self {
+            server.stop();
+            // A download under way may still hold it: it stays in the temporary folder.
+            let _ = std::fs::remove_file(file);
+        }
+    }
 }
 
 /// Where the custom color is remembered between captures.
@@ -121,7 +139,7 @@ pub fn capture(quits: bool) {
         ReleaseDC(null_mut(), screen);
         let (Some(dim), Some(back), Some(base)) = (draw::dimmed(&shot), Dib::new(width, height), Dib::new(width, height)) else { return };
         base.copy(point(0, 0), &shot, Rect::sized(0, 0, width, height));
-        let state = Overlay { shot, dim, back, base, baked: 0, caret: true, brush: None, origin: point(x, y), selection: None, shapes: Vec::new(), history: Vec::new(), future: Vec::new(), saved: Vec::new(), picked: None, original: None, tool: None, color: COLORS[0], custom: saved_color(), picking: None, width: 4, drag: None, typing: None, hovered: None, tip: false, font: 0, hovered_font: None, mouse: point(0, 0), quits };
+        let state = Overlay { shot, dim, back, base, baked: 0, caret: true, brush: None, origin: point(x, y), selection: None, shapes: Vec::new(), history: Vec::new(), future: Vec::new(), saved: Vec::new(), picked: None, original: None, tool: None, color: COLORS[0], custom: saved_color(), picking: None, width: 4, drag: None, typing: None, hovered: None, tip: false, font: 0, hovered_font: None, mouse: point(0, 0), sharing: None, quits };
         let instance = GetModuleHandleW(std::ptr::null());
         let class = wide(CLASS);
         let definition = WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
@@ -343,6 +361,13 @@ impl Overlay {
             let (width, height, ..) = picker(scale);
             all = all.union(Rect::sized(at.x, at.y, width, height).inflate(2));
         }
+        if let Some((at, scale)) = self.share_menu_at() {
+            let (width, height, _) = share_menu(scale);
+            all = all.union(Rect::sized(at.x, at.y, width, height).inflate(2));
+        }
+        if self.qr_at().is_some() {
+            all = all.union(self.screen());
+        }
         all
     }
 
@@ -358,6 +383,37 @@ impl Overlay {
         let above = bar.y - height - (8.0 * scale) as i32;
         let y = if above >= screen.top { above } else { bar.y + bar_height + (8.0 * scale) as i32 };
         Some((point(x, y), scale))
+    }
+
+    /// Where the menu of the share button goes: over it, or under the bar if there is no room.
+    fn share_menu_at(&self) -> Option<(Point, f32)> {
+        if !matches!(self.sharing, Some(Sharing::Menu)) {
+            return None;
+        }
+        let (bar, scale) = self.bar_place()?;
+        let (screen, _) = monitor(bar, self.origin);
+        let (_, bar_height, places) = toolbar(scale);
+        let (width, height, _) = share_menu(scale);
+        let button = places.iter().find(|p| p.0 == Button::Share)?.1;
+        let x = (bar.x + (button.left + button.right - width) / 2).clamp(screen.left, (screen.right - width).max(screen.left));
+        let above = bar.y - height - (8.0 * scale) as i32;
+        let y = if above >= screen.top { above } else { bar.y + bar_height + (8.0 * scale) as i32 };
+        Some((point(x, y), scale))
+    }
+
+    /// The QR panel: in the middle of the monitor of the selection.
+    fn qr_at(&self) -> Option<(Point, f32)> {
+        if !matches!(self.sharing, Some(Sharing::Qr(..))) {
+            return None;
+        }
+        let selection = self.selection?;
+        let (screen, scale) = monitor(point(selection.right - 1, selection.bottom - 1), self.origin);
+        let card = draw::qr_card(scale);
+        Some((point((screen.left + screen.right - card.width) / 2, (screen.top + screen.bottom - card.height) / 2), scale))
+    }
+
+    fn on_share_row(&self, p: Point) -> bool {
+        self.share_menu_at().is_some_and(|(at, scale)| share_menu(scale).2.contains(point(p.x - at.x, p.y - at.y)))
     }
 
     /// The color under the mouse in the square or the strip becomes the chosen one.
@@ -387,6 +443,31 @@ impl Overlay {
     }
 
     fn press(&mut self, p: Point, window: HWND) -> After {
+        match self.sharing {
+            // "OK" or a click outside closes it.
+            Some(Sharing::Qr(..)) => {
+                let stays = self.qr_at().is_some_and(|(at, scale)| {
+                    let card = draw::qr_card(scale);
+                    let inside = point(p.x - at.x, p.y - at.y);
+                    Rect::sized(at.x, at.y, card.width, card.height).contains(p) && !card.ok.contains(inside)
+                });
+                if !stays {
+                    self.sharing = None;
+                }
+                return After::Nothing;
+            }
+            Some(Sharing::Menu) => {
+                if self.on_share_row(p) {
+                    return After::Share;
+                }
+                self.sharing = None;
+                // On its button, that was all: it closes.
+                if self.button_at(p).is_some() {
+                    return After::Nothing;
+                }
+            }
+            None => {}
+        }
         let on_picker = self.picker_at().is_some_and(|(at, scale)| {
             let (width, height, ..) = picker(scale);
             Rect::sized(at.x, at.y, width, height).contains(p)
@@ -554,6 +635,10 @@ impl Overlay {
             Button::Redo => self.redo(),
             Button::Copy => return self.copy(window),
             Button::Save => return After::Save,
+            Button::Share => {
+                self.picking = None;
+                self.sharing = Some(Sharing::Menu);
+            }
             Button::Close => return After::Close,
         }
         After::Nothing
@@ -576,6 +661,13 @@ impl Overlay {
     fn key(&mut self, key: u16, window: HWND) -> After {
         let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
         let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+        // While sharing only Esc does something: what was shared does not change under the QR.
+        if self.sharing.is_some() {
+            if key == VK_ESCAPE || key == VK_RETURN {
+                self.sharing = None;
+            }
+            return After::Nothing;
+        }
         if let Some((shape, edit)) = self.written() {
             let step = match key {
                 VK_LEFT => Some(Move::Left),
@@ -634,6 +726,14 @@ impl Overlay {
             VK_SHIFT if matches!(self.drag, Some(Drag::Draw | Drag::Change(..))) => self.moved(self.mouse),
             VK_ESCAPE => return After::Close,
             0x43 if ctrl => return self.copy(window), // C
+            // Ctrl+Shift+S shares.
+            0x53 if ctrl && shift => {
+                self.commit();
+                self.deselect();
+                if self.bar().is_some() {
+                    return self.click(Button::Share, window);
+                }
+            }
             0x53 if ctrl => {
                 self.commit();
                 return After::Save;
@@ -688,7 +788,10 @@ impl Overlay {
         }
         let damage = damage.within(self.screen());
         let picking = self.picker_at().zip(self.picking).map(|((at, scale), hsv)| (at, scale, hsv));
-        let scene = Scene { selection: self.selection, active: active.and_then(|i| self.shapes.get(i)), edit: self.typing.map(|t| (t.1, self.caret)), picked: self.picked.map(|_| monitor(self.mouse, self.origin).1), tool: self.tool, color: self.color, custom: self.custom, picker: picking, hovered: self.hovered, history: (!self.history.is_empty() || self.shapes != self.saved, !self.future.is_empty()), fonts: self.fonts_at().map(|(at, scale)| (at, scale, self.font, self.hovered_font)), tip: self.tip_at(), bar: self.bar() };
+        let scene = Scene { selection: self.selection, active: active.and_then(|i| self.shapes.get(i)), edit: self.typing.map(|t| (t.1, self.caret)), picked: self.picked.map(|_| monitor(self.mouse, self.origin).1), tool: self.tool, color: self.color, custom: self.custom, picker: picking, hovered: self.hovered, history: (!self.history.is_empty() || self.shapes != self.saved, !self.future.is_empty()), fonts: self.fonts_at().map(|(at, scale)| (at, scale, self.font, self.hovered_font)), tip: self.tip_at().filter(|_| self.sharing.is_none()), bar: self.bar(), share_menu: self.share_menu_at().map(|(at, scale)| (at, scale, self.on_share_row(self.mouse))), qr: self.qr_at().and_then(|(at, scale)| match &self.sharing {
+            Some(Sharing::Qr(server, _)) => Some((at, scale, server.code, server.url.as_str())),
+            _ => None,
+        }) };
         draw::scene(&self.back, &self.base, &self.dim, damage, &scene);
         unsafe { BitBlt(target, damage.left, damage.top, damage.width(), damage.height(), self.back.dc, damage.left, damage.top, SRCCOPY) };
     }
@@ -700,7 +803,7 @@ impl Overlay {
             let (width, height, ..) = picker(scale);
             Rect::sized(at.x, at.y, width, height).contains(p)
         });
-        if over_picker || self.button_at(p).is_some() || self.font_under(p).is_some() {
+        if self.sharing.is_some() || over_picker || self.button_at(p).is_some() || self.font_under(p).is_some() {
             return system(IDC_ARROW);
         }
         let reach = (6.0 * monitor(p, self.origin).1) as i32;
@@ -772,15 +875,40 @@ fn to_clipboard(window: HWND, dib: &[u8]) -> bool {
     }
 }
 
+/// "Talis Shot" with the date and time.
+fn picture_name() -> String {
+    let mut now = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut now) };
+    format!("Talis Shot {:04}-{:02}-{:02} {:02}-{:02}-{:02}.png", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond)
+}
+
+fn write_png(picture: &Dib, path: &std::path::Path) -> Result<(), String> {
+    image::save_buffer(path, &draw::rgb(picture), picture.width as u32, picture.height as u32, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())
+}
+
+/// Offers a copy of the capture to the phone and puts its QR up.
+fn share_by_qr(window: HWND, state: &RefCell<Overlay>) {
+    let Some(picture) = state.borrow().picture() else { return };
+    let file = std::env::temp_dir().join(picture_name());
+    let started = write_png(&picture, &file).and_then(|()| share::start(vec![file.clone()]).map_err(|e| e.to_string()));
+    match started {
+        Ok(server) => {
+            state.borrow_mut().sharing = Some(Sharing::Qr(server, file));
+            // Not on top of everything: the first time, the Windows firewall asks and has to be seen.
+            unsafe { SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE) };
+        }
+        Err(e) => {
+            state.borrow_mut().sharing = None;
+            unsafe { MessageBoxW(window, wide(&format!("{}: {e}", tr("Could not share", "No se pudo compartir"))).as_ptr(), wide("Talis Shot").as_ptr(), MB_ICONERROR) };
+        }
+    }
+    unsafe { InvalidateRect(window, std::ptr::null(), 0) };
+}
+
 /// Asks where to save; `None` if cancelled.
 fn ask_path(owner: HWND) -> Option<PathBuf> {
     unsafe {
-        let now = {
-            let mut t = std::mem::zeroed();
-            GetLocalTime(&mut t);
-            t
-        };
-        let name = format!("Talis Shot {:04}-{:02}-{:02} {:02}-{:02}-{:02}.png", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+        let name = picture_name();
         let mut file = [0u16; 1024];
         for (to, from) in file.iter_mut().zip(name.encode_utf16()) {
             *to = from;
@@ -808,7 +936,7 @@ fn save(window: HWND, state: &RefCell<Overlay>) {
     let Some(picture) = state.borrow().picture() else { return };
     // Nothing is borrowed while the dialog is up: it repaints this window.
     let Some(path) = ask_path(window) else { return };
-    match image::save_buffer(&path, &draw::rgb(&picture), picture.width as u32, picture.height as u32, image::ExtendedColorType::Rgb8) {
+    match write_png(&picture, &path) {
         Ok(()) => unsafe {
             DestroyWindow(window);
         },
@@ -933,6 +1061,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                 DestroyWindow(window);
             }
             After::Save => save(window, state),
+            After::Share => share_by_qr(window, state),
         }
         0
     }

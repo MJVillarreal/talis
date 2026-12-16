@@ -257,7 +257,6 @@ The installer window, the updater, the language and the colors are in [`shared/`
 | `src/git.rs` | Git status of each entry |
 | `src/tags.rs` | Color tags |
 | `src/recent.rs` | Windows recent files |
-| `src/share.rs`, `src/qr.rs` | Sending files to a phone, and its QR code |
 | `src/cloud.rs` | State of what is in OneDrive |
 | `src/launcher.rs` | The launcher |
 | `src/tray.rs` | Its global shortcut and the icon next to the clock |

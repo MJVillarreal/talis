@@ -8,10 +8,8 @@ mod index;
 mod launcher;
 mod ops;
 mod player;
-mod qr;
 mod recent;
 mod recycle;
-mod share;
 mod shellmenu;
 mod system;
 mod tags;
@@ -20,7 +18,7 @@ mod ui;
 mod usage;
 mod zips;
 
-use talis_shared::{i18n, setup, theme, update};
+use talis_shared::{i18n, qr, setup, share, theme, update};
 use i18n::{tr, trf};
 use std::{
     collections::{HashMap, HashSet},

@@ -260,6 +260,7 @@ pub fn shortcut(button: Button) -> String {
         Button::Redo => "Ctrl+Y".into(),
         Button::Copy => "Ctrl+C".into(),
         Button::Save => "Ctrl+S".into(),
+        Button::Share => "Ctrl+Shift+S".into(),
         Button::Close => "Esc".into(),
         _ => key_of(button).map(|k| char::from(k).to_string()).unwrap_or_default(),
     }
@@ -503,6 +504,8 @@ pub enum Button {
     Redo,
     Copy,
     Save,
+    /// Opens the ways of sharing.
+    Share,
     Close,
 }
 
@@ -521,8 +524,15 @@ pub fn toolbar(scale: f32) -> (i32, i32, Vec<(Button, Rect)>) {
     (0..COLORS.len()).for_each(|i| put(Button::Color(i), small, &mut x));
     put(Button::Mix, small, &mut x);
     x += gap;
-    [Button::Undo, Button::Redo, Button::Copy, Button::Save, Button::Close].into_iter().for_each(|b| put(b, big, &mut x));
+    [Button::Undo, Button::Redo, Button::Copy, Button::Save, Button::Share, Button::Close].into_iter().for_each(|b| put(b, big, &mut x));
     (x + pad, big + pad * 2, places)
+}
+
+/// The menu of the share button: its size and the row of the QR inside it.
+pub fn share_menu(scale: f32) -> (i32, i32, Rect) {
+    let px = |v: f32| (v * scale).round() as i32;
+    let row = Rect::sized(px(5.0), px(5.0), px(140.0), px(32.0));
+    (row.right + px(5.0), row.bottom + px(5.0), row)
 }
 
 /// Where the bar goes: under the selection, above it, or inside, always on `screen` (that of one monitor).

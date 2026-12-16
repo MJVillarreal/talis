@@ -41,6 +41,11 @@ takes the key within a few seconds.
 - The color swatches and the wheel change it, `Delete` removes it.
 - Undo and redo cover all of it.
 
+### Sharing
+The **Share** button offers **QR code**: scan it with the phone's camera and download the capture in its browser,
+with nothing to install. Both must be on the same network. It is offered only while the QR is up, behind a random
+address, over plain HTTP (not encrypted: avoid public networks). The first time, the Windows firewall may ask.
+
 ## Shortcuts
 
 Rest the mouse on a button and it tells you its name and shortcut.
@@ -53,6 +58,8 @@ Rest the mouse on a button and it tells you its name and shortcut.
 | Next font (while writing) | `Tab`, or `Shift+Tab` to go back |
 | Copy and close | `Ctrl+C` or `Enter` |
 | Save as PNG | `Ctrl+S` |
+| Share | `Ctrl+Shift+S` |
+| Stop sharing | `Esc` |
 | Undo, redo | `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z` |
 | Remove what is selected | `Delete` |
 | Select the whole monitor | `Ctrl+A` |
@@ -60,7 +67,7 @@ Rest the mouse on a button and it tells you its name and shortcut.
 
 ## Good to know
 
-- **Nothing leaves your computer:** there is no upload and no account.
+- **Nothing goes to the internet:** there is no upload and no account. Sharing by QR goes straight to the phone.
 - It speaks English, or Spanish when Windows is in Spanish.
 - It updates itself from its menu next to the clock, and is removed from *Installed apps* in Windows.
 - The screen is frozen as it is when the shortcut is pressed; the mouse pointer is not included.
