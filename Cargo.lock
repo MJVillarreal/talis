@@ -6199,6 +6199,7 @@ version = "0.1.0"
 dependencies = [
  "calamine",
  "clipboard-win",
+ "embed-resource",
  "flate2",
  "futures",
  "gpui",
