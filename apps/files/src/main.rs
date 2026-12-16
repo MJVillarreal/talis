@@ -824,7 +824,7 @@ impl App {
             address_stale: true,
             clear_search: false,
             error: None,
-            sort: (Sort::Name, true),
+            sort: (Sort::Date, false),
             show_hidden: config.general.show_hidden,
             places: places(&default_favorites()),
             favorites: default_favorites(),
@@ -1357,8 +1357,10 @@ impl App {
         if !asc {
             self.entries.reverse();
         }
-        // Folders always first.
-        self.entries.sort_by_key(|e| !e.is_dir);
+        // Folders first, except by date: there the newest goes on top, whatever it is.
+        if by != Sort::Date {
+            self.entries.sort_by_key(|e| !e.is_dir);
+        }
         let group = self.grouping();
         if group != Group::None {
             let today = local_date(SystemTime::now()).unwrap_or_default();
