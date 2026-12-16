@@ -19,7 +19,7 @@ use crate::extras::Wake;
 static INBOX: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static OWNER: AtomicBool = AtomicBool::new(false);
 
-const APP: &str = "Talis Files";
+pub const APP: &str = "Talis Files";
 /// The launcher's name.
 pub const LAUNCHER_NAME: &str = "Talis Launcher";
 const EXE: &str = "talis-files.exe";

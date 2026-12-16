@@ -458,7 +458,8 @@ impl ShellMenu {
                 }
             } else if unsafe { self.verb(info.id) }.is_some_and(|v| {
                 let own: &[&str] = if self.drive { &OWN_DRIVE_VERBS } else { &OWN_VERBS };
-                own.contains(&v.as_str())
+                // "Open in Talis Files", which our installer adds to Windows, means nothing in here.
+                own.contains(&v.as_str()) || v == crate::system::APP.to_lowercase()
             }) {
                 // the program already offers it
             } else {
@@ -550,6 +551,7 @@ mod tests {
         println!("{entries:#?}");
         let labels = format!("{entries:?}");
         assert!(labels.contains("\"Propiedades\"") || labels.contains("\"Properties\""), "{labels}");
+        assert!(!labels.contains(crate::system::APP), "{labels}");
     }
 
     #[test]
