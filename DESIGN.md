@@ -1,11 +1,11 @@
 # Design system
 
-Restrained, Apple style: neutral surfaces, a single blue accent, rounded corners, no ornaments and short
+For every program of the suite. Restrained, Apple style: neutral surfaces, a single blue accent, rounded corners, no ornaments and short
 animations. What follows describes what is in the code; if something changes, change it here.
 
 ## Rules
 
-1. **No loose colors in the interface.** Everything comes from `Palette` (`src/theme.rs`), light and dark.
+1. **No loose colors in the interface.** Everything comes from `Palette` (`shared/src/theme.rs`), light and dark.
 2. **Checked contrast.** `minimum_contrasts` (in `cargo test`) fails if a pair falls short: text 4.5:1,
    graphics 3:1, hover ≥1.25:1 and selection ≥1.6:1 over its base.
 3. **What is pressed shows it:** `hover` under the mouse; while its context menu is open, it stays highlighted.
@@ -35,7 +35,7 @@ animations. What follows describes what is in the code; if something changes, ch
 | `git_modified` | `#f0ac4c` | `#7a4700` | Git: modified |
 | `git_conflict` | `#ff8a80` | `#a00d24` | Git: conflict |
 
-**Tags** (`tags::COLORS`, the same in both themes): red `#E5484D`, orange `#C96A1A`, green `#259462`,
+**Tags** (`tags::COLORS` in Talis Files, the same in both themes): red `#E5484D`, orange `#C96A1A`, green `#259462`,
 blue `#4A80E8`, purple `#9D6CE8`.
 
 Outside the palette on purpose: the folder and file drawings (`theme.rs`), which are illustrations.
@@ -70,7 +70,7 @@ No shadows in the main window (`theme.shadow = false`); the launcher, which floa
 
 ## Components
 
-Reuse before creating:
+Reuse before creating. The installer and the theme are in `shared/`; the rest are in Talis Files:
 
 | Component | Function | Notes |
 |-----------|----------|-------|

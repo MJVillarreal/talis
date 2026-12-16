@@ -630,7 +630,7 @@ impl Explorer {
         if system::installed() {
             let (state, wake) = (app.update.clone(), app.wake.clone());
             std::thread::spawn(move || {
-                if let Some(release) = update::check() {
+                if let Some(release) = update::check(&crate::RELEASES) {
                     *state.lock().unwrap() = update::State::Ready(release);
                     wake.ping();
                 }

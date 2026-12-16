@@ -111,4 +111,16 @@ mod tests {
         assert_eq!(back.used(), [3]);
         let _ = fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn tag_dots_stand_out_in_both_themes() {
+        for dark in [true, false] {
+            let p = crate::theme::palette(dark);
+            for (name, color) in super::COLORS {
+                for base in [p.surface, p.chrome] {
+                    assert!(crate::theme::contrast(color, base) >= 3.0, "{name}, dark: {dark}");
+                }
+            }
+        }
+    }
 }

@@ -6218,10 +6218,24 @@ dependencies = [
  "serde_json",
  "sevenz-rust2",
  "sha2",
+ "talis-shared",
  "tar",
  "toml 0.8.23",
  "trash",
  "zip",
+]
+
+[[package]]
+name = "talis-shared"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui-component",
+ "gpui-kit-assets",
+ "gpui_platform",
+ "lucide-icons",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

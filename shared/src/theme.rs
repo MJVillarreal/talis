@@ -13,7 +13,7 @@ pub use lucide_icons::Icon as Lucide;
 
 // DESIGN SYSTEM
 //
-// Every interface color comes from `Palette`; no loose colors are written in `ui.rs`.
+// Every interface color comes from `Palette`; no loose colors are written in a program's interface.
 // Each token has a use and a minimum contrast that `minimum_contrasts` (at the end of this
 // file) checks in the light and dark themes. Minimums (WCAG 2.1): text 4.5:1,
 // graphics and icons 3:1; for states (hover, selection) a visible difference from the
@@ -98,6 +98,19 @@ pub fn palette(dark: bool) -> Palette {
             git_conflict: 0xa00d24,
         }
     }
+}
+
+/// WCAG 2.1 contrast ratio between two colors.
+pub fn contrast(a: u32, b: u32) -> f64 {
+    let luminance = |c: u32| {
+        let channel = |shift: u32| {
+            let v = f64::from(c >> shift & 255) / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// Translucent wash of the accent color, to mark where something can be dropped.
@@ -276,26 +289,13 @@ fn draw_icon(icon: Icon, size: f32, accent: u32, fade: Option<u32>) -> AnyElemen
 mod tests {
     use super::*;
 
-    fn luminance(c: u32) -> f64 {
-        let channel = |shift: u32| {
-            let v = f64::from(c >> shift & 255) / 255.0;
-            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-        };
-        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
-    }
-
-    fn ratio(a: u32, b: u32) -> f64 {
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
-
     #[test]
     fn minimum_contrasts() {
         for dark in [true, false] {
             let p = palette(dark);
             let mut failures = Vec::new();
             let mut need = |name: &str, a: u32, b: u32, min: f64| {
-                let got = ratio(a, b);
+                let got = contrast(a, b);
                 if got < min {
                     failures.push(format!("{} {name}: {got:.2} < {min}", if dark { "dark" } else { "light" }));
                 }
@@ -317,11 +317,6 @@ mod tests {
             for (n, color) in [("git_staged", p.git_staged), ("git_new", p.git_new), ("git_modified", p.git_modified), ("git_conflict", p.git_conflict)] {
                 need(&format!("{n}/surface"), color, p.surface, 4.5);
                 need(&format!("{n}/hover"), color, p.hover, 4.5);
-            }
-            // Tag dots are the same in both themes.
-            for (n, color) in crate::tags::COLORS {
-                need(&format!("tag {n}/surface"), color, p.surface, 3.0);
-                need(&format!("tag {n}/chrome"), color, p.chrome, 3.0);
             }
             // Graphics: 3:1 against the bar background.
             need("accent/track", p.accent, p.track, 3.0);

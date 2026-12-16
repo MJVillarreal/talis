@@ -1,18 +1,24 @@
 #!/bin/sh
-# Publishes a version: ./publish.sh 0.2.0
-# Bumps the version, builds, tests, tags and creates the GitHub release with the installer.
+# Publishes a version of one program of the suite: ./publish.sh files 0.2.0
+# Bumps its version, builds, tests, tags (files-v0.2.0) and creates the GitHub release with its installer.
 set -eu
-version="${1:?missing version, e.g. 0.2.0}"
+app="${1:?missing program, e.g. files}"
+version="${2:?missing version, e.g. 0.2.0}"
+# One line per program of the suite: its name and the file of its installer.
+case "$app" in
+    files) name="Talis Files"; setup=TalisFiles-Setup.exe ;;
+    *) echo "unknown program: $app"; exit 1 ;;
+esac
 echo "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "invalid version: $version"; exit 1; }
 cd "$(dirname "$0")"
 [ -z "$(git status --porcelain)" ] || { echo "there are uncommitted changes"; exit 1; }
 [ "$(git branch --show-current)" = main ] || { echo "you are not on main"; exit 1; }
 export PATH="$HOME/w64devkit/bin:$PATH"
-sed -i "0,/^version = \".*\"/s//version = \"$version\"/" Cargo.toml
-cargo build --release
+sed -i "0,/^version = \".*\"/s//version = \"$version\"/" "apps/$app/Cargo.toml"
+cargo build --release -p "talis-$app"
 cargo test --release
-git diff --quiet || git commit -am "Version $version"
-git tag "v$version"
-git push origin main "v$version"
-cp target/release/talis-files.exe target/release/TalisFiles-Setup.exe
-gh release create "v$version" target/release/TalisFiles-Setup.exe --title "Talis Files $version" --generate-notes
+git diff --quiet || git commit -am "$name $version"
+git tag "$app-v$version"
+git push origin main "$app-v$version"
+cp "target/release/talis-$app.exe" "target/release/$setup"
+gh release create "$app-v$version" "target/release/$setup" --title "$name $version" --generate-notes

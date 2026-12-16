@@ -1,5 +1,7 @@
-//! Updates from GitHub releases. The version is the one in `Cargo.toml`: if the latest published one is
-//! greater, it is offered; it is downloaded, its SHA-256 is checked and it installs over this one. Uses Windows' `curl.exe`.
+//! Updates from GitHub releases. Every program of the suite publishes in the same repository, with tags like
+//! `files-v1.2.3`: the newest one of this program, if greater than the running version, is offered; it is
+//! downloaded, its SHA-256 is checked and it installs over this one (the downloaded .exe is run with `--update`,
+//! which each program has to handle). Uses Windows' `curl.exe`.
 //!
 //! shortcut: the .exe is not signed; the SHA-256 detects a damaged download, not a compromised account.
 
@@ -14,14 +16,22 @@ use std::{
 use sha2::{Digest as _, Sha256};
 
 /// The repository must be public: it is queried without credentials.
-const REPO: &str = "juanigarciadev/talis-files";
-/// The file of each release that is downloaded (and that, opened by hand, installs).
-const ASSET: &str = "TalisFiles-Setup.exe";
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+const REPO: &str = "juanigarciadev/talis";
+
+/// Where a program's releases are.
+pub struct Source {
+    /// The start of its tags: "files" for `files-v1.2.3`.
+    pub app: &'static str,
+    /// The file of each release that is downloaded (and that, opened by hand, installs).
+    pub asset: &'static str,
+    /// The running version.
+    pub version: &'static str,
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Release {
     pub version: String,
+    asset: &'static str,
     url: String,
     sha256: String,
 }
@@ -46,9 +56,11 @@ fn curl() -> Command {
 }
 
 /// The latest published version, if newer than this one. Without network (or releases) there is nothing.
-pub fn check() -> Option<Release> {
-    let out = curl().args(["--max-time", "20", "-H", "Accept: application/vnd.github+json"]).arg(format!("https://api.github.com/repos/{REPO}/releases/latest")).output().ok()?;
-    parse(&out.stdout, VERSION)
+///
+/// shortcut: only looks at the last 100 releases of the suite; page through them if it gets that far.
+pub fn check(source: &Source) -> Option<Release> {
+    let out = curl().args(["--max-time", "20", "-H", "Accept: application/vnd.github+json"]).arg(format!("https://api.github.com/repos/{REPO}/releases?per_page=100")).output().ok()?;
+    parse(&out.stdout, source)
 }
 
 /// "v1.2.3" or "1.2.3".
@@ -58,18 +70,26 @@ fn numbers(version: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(all)
 }
 
-fn parse(json: &[u8], current: &str) -> Option<Release> {
-    let release: serde_json::Value = serde_json::from_slice(json).ok()?;
-    let tag = release["tag_name"].as_str()?;
-    if numbers(tag)? <= numbers(current)? {
+fn parse(json: &[u8], source: &Source) -> Option<Release> {
+    let releases: Vec<serde_json::Value> = serde_json::from_slice(json).ok()?;
+    let (version, release) = releases
+        .iter()
+        .filter(|r| r["draft"] != true && r["prerelease"] != true)
+        .filter_map(|r| {
+            let version = r["tag_name"].as_str()?.strip_prefix(source.app)?.strip_prefix('-')?;
+            Some((numbers(version)?, r))
+        })
+        .max_by_key(|(version, _)| *version)?;
+    if version <= numbers(source.version)? {
         return None;
     }
-    let asset = release["assets"].as_array()?.iter().find(|a| a["name"] == ASSET)?;
+    let asset = release["assets"].as_array()?.iter().find(|a| a["name"] == source.asset)?;
     let url = asset["browser_download_url"].as_str()?;
     let sha256 = asset["digest"].as_str()?.strip_prefix("sha256:")?;
     // Only downloads from the releases of this repository.
     url.starts_with(&format!("https://github.com/{REPO}/releases/download/")).then(|| Release {
-        version: tag.trim_start_matches('v').to_owned(),
+        version: version.map(|n| n.to_string()).join("."),
+        asset: source.asset,
         url: url.to_owned(),
         sha256: sha256.to_lowercase(),
     })
@@ -83,7 +103,7 @@ fn hex(bytes: &[u8]) -> String {
 pub fn apply(release: &Release) -> io::Result<()> {
     let dir = std::env::temp_dir().join(format!("talis-update-{}", std::process::id()));
     fs::create_dir_all(&dir)?;
-    let file = dir.join(ASSET);
+    let file = dir.join(release.asset);
     let done = (|| {
         if !curl().args(["--max-time", "600", "-o"]).arg(&file).arg(&release.url).status()?.success() {
             return Err(io::Error::other(tr("download failed", "no se pudo descargar")));
@@ -104,19 +124,23 @@ pub fn apply(release: &Release) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn answer(tag: &str, url: &str) -> Vec<u8> {
-        format!(r#"{{"tag_name":"{tag}","assets":[{{"name":"{ASSET}","browser_download_url":"{url}","digest":"sha256:AB12"}}]}}"#).into_bytes()
+    const FILES: Source = Source { app: "files", asset: "Setup.exe", version: "0.9.1" };
+
+    fn release(tag: &str, url: &str) -> String {
+        format!(r#"{{"tag_name":"{tag}","assets":[{{"name":"Setup.exe","browser_download_url":"{url}","digest":"sha256:AB12"}}]}}"#)
     }
 
     #[test]
-    fn only_offers_newer_versions_from_this_repository() {
-        let url = format!("https://github.com/{REPO}/releases/download/v0.10.0/{ASSET}");
-        let found = parse(&answer("v0.10.0", &url), "0.9.1").unwrap();
+    fn only_offers_newer_versions_of_this_program_from_this_repository() {
+        let url = format!("https://github.com/{REPO}/releases/download/x/Setup.exe");
+        let list = |tags: &[&str]| format!("[{}]", tags.iter().map(|t| release(t, &url)).collect::<Vec<_>>().join(",")).into_bytes();
+        // The newest of this program, whatever the order and however many other programs release.
+        let found = parse(&list(&["notes-v9.0.0", "files-v0.9.5", "files-v0.10.0"]), &FILES).unwrap();
         assert_eq!((found.version.as_str(), found.sha256.as_str()), ("0.10.0", "ab12"));
-        assert_eq!(parse(&answer("v0.10.0", &url), "0.10.0"), None);
-        assert_eq!(parse(&answer("v0.9.0", &url), "0.10.0"), None);
-        assert_eq!(parse(&answer("v9.0.0", "https://example.com/x.exe"), "0.1.0"), None);
-        assert_eq!(parse(br#"{"message":"Not Found"}"#, "0.1.0"), None);
+        assert_eq!(parse(&list(&["files-v0.9.1", "notes-v9.0.0", "v9.0.0"]), &FILES), None);
+        let elsewhere = format!("[{}]", release("files-v9.0.0", "https://example.com/x.exe"));
+        assert_eq!(parse(elsewhere.as_bytes(), &FILES), None);
+        assert_eq!(parse(br#"{"message":"Not Found"}"#, &FILES), None);
         assert_eq!(hex(&Sha256::digest(b"abc"))[..8], *"ba7816bf");
     }
 }

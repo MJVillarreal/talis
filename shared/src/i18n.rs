@@ -24,12 +24,13 @@ pub fn tr(en: &'static str, es: &'static str) -> &'static str {
 }
 
 /// `format!` in the user's language: `trf!("{n} items", "{n} elementos")`.
+#[macro_export]
 macro_rules! trf {
     ($en:literal, $es:literal $(, $($arg:tt)*)?) => {
         if $crate::i18n::spanish() { format!($es $(, $($arg)*)?) } else { format!($en $(, $($arg)*)?) }
     };
 }
-pub(crate) use trf;
+pub use crate::trf;
 
 #[cfg(test)]
 mod tests {

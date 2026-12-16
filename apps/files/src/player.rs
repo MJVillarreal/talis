@@ -119,7 +119,7 @@ fn talk(pipe: &str, commands: mpsc::Receiver<String>, state: &Mutex<State>) -> O
 /// Next to the program or, when building, in the project folder.
 fn mpv() -> Option<PathBuf> {
     let beside = std::env::current_exe().ok()?.with_file_name("mpv").join("mpv.exe");
-    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"mpv\mpv.exe");
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\mpv\mpv.exe");
     [beside, project].into_iter().find(|p| p.is_file())
 }
 

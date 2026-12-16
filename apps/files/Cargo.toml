@@ -1,0 +1,35 @@
+[package]
+name = "talis-files"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+calamine = "0.40.0"
+clipboard-win = { version = "5", features = ["std"] }
+futures = "0.3"
+gpui.workspace = true
+gpui-component.workspace = true
+gpui-kit-assets.workspace = true
+gpui_platform.workspace = true
+flate2 = "1"
+hayro = "0.10.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff", "ico"] }
+jiff = "1.1.1"
+lucide-icons.workspace = true
+notify = "9.0.0"
+opener = "0.9.0"
+raw-window-handle = "0.6"
+resvg = "0.51.0"
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+sevenz-rust2 = "0.28.0"
+sha2.workspace = true
+tar = "0.4"
+toml = "0.8"
+talis-shared = { path = "../../shared" }
+trash = "5.4.2"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+
+[build-dependencies]
+embed-resource = "3"

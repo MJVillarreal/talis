@@ -272,7 +272,7 @@ pub fn update() -> io::Result<()> {
         fs::copy(&source, &target)?;
     }
     let exe = target.display().to_string();
-    let entry = [("DisplayName", APP.to_owned()), ("DisplayVersion", crate::update::VERSION.to_owned()), ("DisplayIcon", exe.clone()), ("Publisher", APP.to_owned()), ("UninstallString", format!("\"{exe}\" --uninstall"))];
+    let entry = [("DisplayName", APP.to_owned()), ("DisplayVersion", crate::VERSION.to_owned()), ("DisplayIcon", exe.clone()), ("Publisher", APP.to_owned()), ("UninstallString", format!("\"{exe}\" --uninstall"))];
     run_registry(entry.iter().map(|(name, value)| words(&["add", UNINSTALL, "/v", name, "/d", value, "/f"])).collect(), false)?;
     if options().launcher {
         Command::new(target).arg("--launcher").spawn()?;
@@ -337,7 +337,7 @@ pub fn product() -> crate::setup::Product {
     let now = proposed();
     setup::Product {
         name: APP,
-        version: crate::update::VERSION,
+        version: crate::VERSION,
         icon: Lucide::FolderOpen,
         installed: install_dir(APP).is_ok_and(|dir| dir.join(EXE).is_file()),
         choices: vec![

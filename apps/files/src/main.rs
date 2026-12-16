@@ -4,22 +4,19 @@ mod cloud;
 mod config;
 mod extras;
 mod git;
-mod i18n;
 mod index;
 mod launcher;
 mod ops;
 mod player;
 mod recent;
 mod recycle;
-mod setup;
 mod shellmenu;
 mod system;
 mod tags;
-mod theme;
-mod update;
 mod ui;
 mod zips;
 
+use talis_shared::{i18n, setup, theme, update};
 use i18n::{tr, trf};
 use std::{
     collections::{HashMap, HashSet},
@@ -33,6 +30,9 @@ use std::{
 use extras::Wake;
 use gpui::{Modifiers, RenderImage};
 use theme::{Icon, Lucide};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const RELEASES: update::Source = update::Source { app: "files", asset: "TalisFiles-Setup.exe", version: VERSION };
 
 struct Entry {
     path: PathBuf,

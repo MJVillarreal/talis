@@ -1,6 +1,6 @@
 """Generates assets/talis-files.ico: the installer badge (accent, rounded corners and Lucide's folder-open).
 
-    python -I build/icon.py <path to lucide.ttf>   (the lucide-icons crate ships it in ~/.cargo/registry)
+    cd apps/files && python -I icon.py <path to lucide.ttf>   (the lucide-icons crate ships it in ~/.cargo/registry)
 """
 import sys
 from PIL import Image, ImageDraw, ImageFont
