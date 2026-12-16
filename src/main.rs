@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cloud;
 mod config;
 mod extras;
 mod git;
@@ -7,6 +8,7 @@ mod index;
 mod launcher;
 mod ops;
 mod player;
+mod recent;
 mod recycle;
 mod shellmenu;
 mod system;
@@ -34,6 +36,8 @@ struct Entry {
     is_dir: bool,
     hidden: bool,
     size: u64,
+    /// Si está en OneDrive: solo en la nube o también aquí.
+    cloud: Option<cloud::State>,
     modified: Option<SystemTime>,
 }
 
@@ -82,6 +86,7 @@ impl From<fs::DirEntry> for Entry {
             },
             hidden: meta.as_ref().is_some_and(|m| m.file_attributes() & 0x2 != 0),
             size: meta.as_ref().map_or(0, |m| m.len()),
+            cloud: meta.as_ref().and_then(|m| cloud::state(&path, m.file_attributes(), m.is_dir())),
             modified: meta.and_then(|m| m.modified().ok()),
             path,
         }
@@ -91,6 +96,71 @@ impl From<fs::DirEntry> for Entry {
 // Se llama desde otro hilo: una carpeta de red lenta no congela la ventana.
 fn read_entries(dir: &Path) -> std::io::Result<Vec<Entry>> {
     Ok(fs::read_dir(dir)?.filter_map(Result::ok).map(Entry::from).collect())
+}
+
+/// Qué pestaña sigue siendo la actual al pasar la de `from` a `to`.
+fn moved_index(current: usize, from: usize, to: usize) -> usize {
+    if current == from {
+        to
+    } else if from < current && current <= to {
+        current - 1
+    } else if to <= current && current < from {
+        current + 1
+    } else {
+        current
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Group {
+    None,
+    Kind,
+    Date,
+    Size,
+}
+
+impl Group {
+    const ALL: [(Group, &str); 4] = [(Group::None, "Nada"), (Group::Kind, "Tipo"), (Group::Date, "Fecha"), (Group::Size, "Tamaño")];
+
+    /// El grupo de `e`: su orden entre los grupos y su título.
+    fn of(self, e: &Entry, today: jiff::civil::Date) -> (u8, String) {
+        let fixed = |rank: u8, name: &str| (rank, name.to_owned());
+        match self {
+            Group::None => fixed(0, ""),
+            Group::Kind => (u8::from(!e.is_dir), e.kind()),
+            Group::Size if e.is_dir => fixed(0, "Carpetas"),
+            Group::Size => match e.size {
+                s if s >= 1 << 30 => fixed(1, "Más de 1 GB"),
+                s if s >= 100 << 20 => fixed(2, "De 100 MB a 1 GB"),
+                s if s >= 1 << 20 => fixed(3, "De 1 a 100 MB"),
+                _ => fixed(4, "Menos de 1 MB"),
+            },
+            Group::Date => {
+                match e.modified.and_then(local_date) {
+                    Some(day) => date_group(day, today),
+                    None => fixed(6, "Sin fecha"),
+                }
+            }
+        }
+    }
+}
+
+fn date_group(day: jiff::civil::Date, today: jiff::civil::Date) -> (u8, String) {
+    let week = today.checked_sub(jiff::Span::new().days(6)).unwrap_or(today);
+    let (rank, name) = if day >= today {
+        (0, "Hoy")
+    } else if today.yesterday().ok() == Some(day) {
+        (1, "Ayer")
+    } else if day >= week {
+        (2, "Últimos 7 días")
+    } else if (day.year(), day.month()) == (today.year(), today.month()) {
+        (3, "Este mes")
+    } else if day.year() == today.year() {
+        (4, "Este año")
+    } else {
+        (5, "Antes")
+    };
+    (rank, name.to_owned())
 }
 
 /// `needle` (ya en minúsculas) está en `name`, sin distinguir mayúsculas. Se llama por cada elemento en
@@ -117,6 +187,11 @@ fn format_size(bytes: u64) -> String {
     } else {
         format!("{n:.1} {}", units[i])
     }
+}
+
+/// El día, en la hora de este equipo.
+fn local_date(time: SystemTime) -> Option<jiff::civil::Date> {
+    jiff::Timestamp::try_from(time).ok().map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).datetime().date())
 }
 
 fn format_date(time: Option<SystemTime>) -> String {
@@ -319,6 +394,15 @@ struct Done {
 enum Action {
     /// Ver todo lo que lleva la etiqueta de este color.
     ShowTag(usize),
+    /// Ver los archivos abiertos hace poco.
+    ShowRecent,
+    /// Comprimir en un formato que no es ZIP (su extensión).
+    CompressAs(&'static str),
+    /// Cambiar de sitio una pestaña (de, a).
+    MoveTab(usize, usize),
+    /// Sacar una pestaña a una ventana nueva.
+    DetachTab(usize),
+    GroupBy(Group),
     /// Poner (o quitar) la etiqueta a lo seleccionado.
     Tag(Option<usize>),
     /// Las imágenes seleccionadas, a esta extensión.
@@ -496,6 +580,9 @@ struct App {
     /// Índice de nombres de todo el equipo (si está activado en la configuración).
     tags: tags::Tags,
     index: Option<index::Index>,
+    group: Group,
+    /// Ventana con una sola pestaña sacada de otra: no guarda su estado.
+    solo: bool,
     /// Estado de Git de cada carpeta abierta (lo llenan otros hilos).
     git: Arc<Mutex<HashMap<PathBuf, Arc<HashMap<String, git::State>>>>>,
     /// Se buscó mientras el índice se construía: hay que repetir la búsqueda cuando esté.
@@ -728,6 +815,8 @@ impl App {
             deep: None,
             tags: tags::Tags::load(config::file().with_file_name("etiquetas.txt")),
             index: None,
+            group: Group::None,
+            solo: false,
             git: Arc::default(),
             index_pending: false,
             search_everywhere: false,
@@ -789,25 +878,37 @@ impl App {
         self.sync_index();
     }
 
-    /// Muestra lo que lleva la etiqueta `color`, como unos resultados de búsqueda: así todo lo que se puede
-    /// hacer con ellos (abrir, copiar, borrar…) funciona igual.
-    fn show_tag(&mut self, color: usize) {
+    /// La lista que se está viendo en lugar de la carpeta, si es el caso.
+    fn shown(&self) -> Option<extras::Shown> {
+        self.deep.as_ref().and_then(|s| s.shown)
+    }
+
+    /// Muestra una etiqueta o los recientes como unos resultados de búsqueda: así todo lo que se puede hacer
+    /// con ellos (abrir, copiar, borrar…) funciona igual.
+    fn show_list(&mut self, shown: extras::Shown) {
         // Desde la papelera (donde casi todo está prohibido) se sale antes.
         if is_trash(&self.dir()) {
             self.navigate(PathBuf::from(THIS_PC));
         }
         // shortcut: se mira cada archivo en este hilo; con miles de etiquetados habría que hacerlo aparte.
-        self.entries = self.tags.paths(color).into_iter().filter_map(index::entry_for).collect();
-        self.sort_entries();
+        let paths = match shown {
+            extras::Shown::Tag(color) => self.tags.paths(color),
+            extras::Shown::Recent => recent::files(60),
+        };
+        self.entries = paths.into_iter().filter_map(index::entry_for).collect();
         self.selected.clear();
         self.search.clear();
         self.clear_search = true;
         self.search_everywhere = false;
         self.loading = None;
-        let mut shown = extras::Search::new(mpsc::channel().1);
-        shown.tag = Some(color);
-        shown.done_flag().store(true, Relaxed);
-        self.deep = Some(shown);
+        let mut list = extras::Search::new(mpsc::channel().1);
+        list.shown = Some(shown);
+        list.done_flag().store(true, Relaxed);
+        self.deep = Some(list);
+        // Los recientes van por cuándo se abrieron.
+        if shown != extras::Shown::Recent {
+            self.sort_entries();
+        }
         self.scroll_to = Some(0);
     }
 
@@ -939,6 +1040,7 @@ impl App {
             self.current
         );
         text += &format!("icono={}\n", self.icon_size);
+        text += &format!("agrupar={}\n", Group::ALL.iter().position(|g| g.0 == self.group).unwrap_or(0));
         for tab in &self.tabs {
             text += &format!("pestaña={}\n", tab.path().display());
         }
@@ -964,6 +1066,7 @@ impl App {
                     self.sort = (by.copied().unwrap_or(Sort::Name), asc != "0");
                 }
                 "cuadricula" => self.grid = value == "1",
+                "agrupar" => self.group = value.parse().ok().and_then(|i: usize| Group::ALL.get(i)).map_or(Group::None, |g| g.0),
                 "icono" => self.icon_size = value.parse().unwrap_or(64.0f32).clamp(48.0, 192.0),
                 "ocultos" => self.show_hidden = value == "1",
                 // Su presencia marca que la lista es la del usuario, aunque esté vacía.
@@ -992,9 +1095,13 @@ impl App {
     /// Una carpeta pasada como argumento (`explorador.exe C:\x`) se abre en una pestaña nueva.
     fn open_arg(&mut self) {
         let arg = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with("--"));
-        let Some(path) = arg.map(PathBuf::from).filter(|p| p.is_dir()) else {
+        let solo = std::env::args_os().any(|a| a == "--solo");
+        let Some(path) = arg.map(PathBuf::from).filter(|p| p.is_dir() || (solo && is_virtual(p))) else {
             return;
         };
+        if solo {
+            (self.tabs, self.solo) = (Vec::new(), true);
+        }
         self.tabs.push(Tab { history: vec![path], pos: 0 });
         self.current = self.tabs.len() - 1;
     }
@@ -1156,6 +1263,11 @@ impl App {
         }
     }
 
+    /// Cómo se agrupa lo que se ve: solo la lista de una carpeta (no los iconos ni los resultados).
+    fn grouping(&self) -> Group {
+        if self.grid || self.deep.is_some() { Group::None } else { self.group }
+    }
+
     fn sort_entries(&mut self) {
         let (by, asc) = self.sort;
         self.entries.sort_by_cached_key(|e| (e.name.to_lowercase(), e.name.clone()));
@@ -1170,6 +1282,12 @@ impl App {
         }
         // Las carpetas siempre primero.
         self.entries.sort_by_key(|e| !e.is_dir);
+        let group = self.grouping();
+        if group != Group::None {
+            let today = local_date(SystemTime::now()).unwrap_or_default();
+            // Estable: dentro de cada grupo se conserva el orden anterior.
+            self.entries.sort_by_cached_key(|e| group.of(e, today));
+        }
     }
 
     /// Índices de `entries` que pasan el filtro, en orden de pantalla.
@@ -1241,7 +1359,7 @@ impl App {
                 Ok(file) => Done { open: vec![file], ..Done::default() },
                 Err(e) => Done { errors: vec![e.to_string()], ..Done::default() },
             });
-        } else if let Err(e) = opener::open(&path) {
+        } else if let Err(e) = opener::open(&path).inspect(|()| recent::note(&path)) {
             self.dialog = Some(Dialog::Message(format!("No se pudo abrir: {e}")));
         }
     }
@@ -1469,6 +1587,7 @@ impl App {
             | Action::FolderProperties
             | Action::DeepSearch
             | Action::Compress
+            | Action::CompressAs(_)
             | Action::ExtractHere
             | Action::Convert(_)
             | Action::Tag(_)
@@ -1538,15 +1657,38 @@ impl App {
             Action::ShellInvoke(id) => self.shell_invoke = Some(id),
             Action::RunCommand(id) => self.run_command(&id),
             Action::OpenSettings => self.navigate(PathBuf::from(SETTINGS)),
-            Action::ShowTag(color) => self.show_tag(color),
+            Action::ShowTag(color) => self.show_list(extras::Shown::Tag(color)),
+            Action::ShowRecent => self.show_list(extras::Shown::Recent),
+            Action::MoveTab(from, to) => {
+                if from < self.tabs.len() && to < self.tabs.len() {
+                    let tab = self.tabs.remove(from);
+                    self.tabs.insert(to, tab);
+                    self.current = moved_index(self.current, from, to);
+                }
+            }
+            Action::DetachTab(i) => {
+                if self.tabs.len() > 1 && i < self.tabs.len() {
+                    let spawned = std::env::current_exe().and_then(|exe| {
+                        std::process::Command::new(exe).args(["--nueva-ventana", "--solo"]).arg(self.tabs[i].path()).spawn()
+                    });
+                    match spawned {
+                        Ok(_) => self.apply(Action::CloseTab(i)),
+                        Err(e) => self.dialog = Some(Dialog::Message(format!("No se pudo abrir: {e}"))),
+                    }
+                }
+            }
+            Action::GroupBy(group) => {
+                self.group = group;
+                self.sort_entries();
+            }
             Action::Tag(color) => {
                 let targets = self.targets();
                 if let Err(e) = self.tags.set(&targets, color) {
                     self.dialog = Some(Dialog::Message(format!("No se pudo guardar la etiqueta: {e}")));
                 }
                 // Si se está viendo una etiqueta, lo que la pierde sale de la lista.
-                if let Some(shown) = self.deep.as_ref().and_then(|s| s.tag) {
-                    self.show_tag(shown);
+                if let Some(shown @ extras::Shown::Tag(_)) = self.shown() {
+                    self.show_list(shown);
                 }
             }
             Action::Convert(ext) => {
@@ -1571,7 +1713,11 @@ impl App {
                     done
                 });
             }
-            Action::Compress | Action::ExtractHere => {
+            Action::Compress | Action::CompressAs(_) | Action::ExtractHere => {
+                let ext = match action {
+                    Action::CompressAs(ext) => ext,
+                    _ => "zip",
+                };
                 let (items, dir) = (self.targets(), self.dir());
                 if items.is_empty() || self.job.is_some() || self.read_only(&dir) {
                     return;
@@ -1599,7 +1745,7 @@ impl App {
                             [one] => one.file_stem().map_or_else(|| title(one), |s| s.to_string_lossy().into_owned()),
                             _ => "Archivo".to_owned(),
                         };
-                        let zip = ops::free_name(&dir, &format!("{name}.zip"), false);
+                        let zip = ops::free_name(&dir, &format!("{name}.{ext}"), false);
                         if let Err(e) = zips::compress(&items, &zip, progress) {
                             fail(&zip, e);
                         }
@@ -1716,6 +1862,7 @@ impl App {
             Action::ToggleHidden => self.show_hidden = !self.show_hidden,
             Action::ToggleGrid => {
                 self.grid = !self.grid;
+                self.sort_entries();
                 self.scroll_to = Some(self.cursor);
             }
             Action::ToggleSplit => {
@@ -2160,6 +2307,28 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mover_una_pestana_no_cambia_la_actual() {
+        for current in 0..4 {
+            for from in 0..4 {
+                for to in 0..4 {
+                    let mut tabs = vec![0, 1, 2, 3];
+                    let tab = tabs.remove(from);
+                    tabs.insert(to, tab);
+                    assert_eq!(tabs[moved_index(current, from, to)], current, "{current} {from}->{to}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn las_fechas_se_agrupan_de_lo_nuevo_a_lo_viejo() {
+        let today = jiff::civil::date(2026, 12, 15);
+        let group = |y, m, d| date_group(jiff::civil::date(y, m, d), today);
+        let groups = [group(2026, 12, 15), group(2026, 12, 14), group(2026, 12, 9), group(2026, 12, 1), group(2026, 3, 1), group(2025, 12, 31)];
+        assert_eq!(groups.map(|g| g.0), [0, 1, 2, 3, 4, 5]);
+    }
 
     #[test]
     fn el_filtro_no_distingue_mayusculas() {

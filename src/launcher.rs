@@ -402,7 +402,9 @@ impl Launcher {
             return;
         };
         if self.mode == Mode::Files {
-            let _ = opener::open(&hit.path);
+            if opener::open(&hit.path).is_ok() {
+                crate::recent::note(&hit.path);
+            }
         } else {
             let _ = Command::new("explorer.exe").arg(&hit.path).spawn();
         }

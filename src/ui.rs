@@ -26,11 +26,41 @@ mod settings;
 use theme::{Palette, lucide};
 
 const ROW: f32 = 34.0;
+
+/// Un título de grupo intercalado en la lista: en qué línea va, delante de qué fila y qué dice.
+struct Header {
+    line: usize,
+    row: usize,
+    label: SharedString,
+}
+
+/// Qué hay en la línea `line`: un título (`Ok`, su número) o una fila (`Err`, su número).
+fn line_at(headers: &[Header], line: usize) -> Result<usize, usize> {
+    headers.binary_search_by_key(&line, |h| h.line).map_err(|before| line - before)
+}
+
+fn line_of(headers: &[Header], row: usize) -> usize {
+    row + headers.partition_point(|h| h.row <= row)
+}
 const SIDEBAR: f32 = 216.0;
+
+/// Una pestaña que se arrastra para cambiarla de sitio o sacarla a otra ventana.
+#[derive(Clone)]
+struct DragTab(usize);
 
 /// Lo que se arrastra dentro del explorador.
 #[derive(Clone)]
 struct DragFiles(Rc<[PathBuf]>);
+
+/// La marca de OneDrive: nube (solo en la nube), visto (descargado) o doble visto (siempre en este equipo).
+fn cloud_mark(state: cloud::State, over: Option<u32>, p: &Palette) -> Div {
+    let (icon, color) = match state {
+        cloud::State::Online => (Lucide::Cloud, p.accent_text),
+        cloud::State::Local => (Lucide::CircleCheck, p.dim),
+        cloud::State::Pinned => (Lucide::CircleCheckBig, p.accent_text),
+    };
+    lucide(icon, 13.0).flex_none().text_color(rgb(over.unwrap_or(color)))
+}
 
 /// El punto de color de una etiqueta.
 fn tag_dot(tag: usize) -> Div {
@@ -147,6 +177,10 @@ struct Explorer {
     closing: Option<Instant>,
     /// Índices de las entradas visibles en este fotograma.
     rows: Vec<usize>,
+    /// Los títulos de grupo del panel que se dibuja (vacío sin agrupar).
+    headers: Vec<Header>,
+    /// Pestaña sobre la que se pulsó, por si se suelta fuera de la ventana.
+    tab_pressed: Option<usize>,
     /// Lo seleccionado y visible en este fotograma, compartido: cada fila seleccionada lo lleva al arrastrarse.
     targets: Rc<[PathBuf]>,
     /// Elemento sobre el que se abrió el menú contextual; ninguno es el fondo.
@@ -178,6 +212,17 @@ fn state_file() -> PathBuf {
     base.join(r"Explorador\estado.txt")
 }
 
+/// Una ventana sacada de otra (`--solo`) se abre un poco corrida, para que no la tape del todo.
+fn cascaded(bounds: WindowBounds) -> WindowBounds {
+    match bounds {
+        WindowBounds::Windowed(mut b) if std::env::args().any(|a| a == "--solo") => {
+            b.origin += point(px(40.0), px(40.0));
+            WindowBounds::Windowed(b)
+        }
+        other => other,
+    }
+}
+
 /// La línea `ventana=x,y,ancho,alto,maximizada` del estado guardado.
 fn saved_bounds(saved: &str) -> Option<WindowBounds> {
     let line = saved.lines().find_map(|l| l.strip_prefix("ventana="))?;
@@ -195,7 +240,7 @@ pub fn run() {
         theme::load_fonts(cx);
         let saved = fs::read_to_string(state_file()).unwrap_or_default();
         let options = WindowOptions {
-            window_bounds: Some(saved_bounds(&saved).unwrap_or_else(|| {
+            window_bounds: Some(saved_bounds(&saved).map(cascaded).unwrap_or_else(|| {
                 WindowBounds::Windowed(Bounds::centered(None, size(px(1100.0), px(700.0)), cx))
             })),
             // La barra de título va en la fila de pestañas.
@@ -287,8 +332,10 @@ fn shell_item(view: &WeakEntity<Explorer>, label: &str, enabled: bool, id: u32, 
 }
 
 // Los dibujos de Lucide para los desplegables: la librería solo pinta en ellos SVG, y el paquete de iconos
-// que se incluye no trae estos dos.
+// que se incluye no los trae.
 const IMAGE_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>"#;
+const ARCHIVE_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>"#;
+const GROUP_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></svg>"#;
 const TAG_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/></svg>"#;
 
 /// Las filas de desplegable las dibuja la librería con un alto fijo (26 px), menor que el de las nuestras
@@ -444,6 +491,16 @@ fn first_crumb(labels: &[String], room: f32) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn los_titulos_de_grupo_no_descuadran_las_filas() {
+        // Dos grupos: filas 0-1 y 2-4.
+        let header = |line, row| Header { line, row, label: "".into() };
+        let headers = [header(0, 0), header(3, 2)];
+        let lines: Vec<_> = (0..7).map(|line| line_at(&headers, line)).collect();
+        assert_eq!(lines, [Ok(0), Err(0), Err(1), Ok(1), Err(2), Err(3), Err(4)]);
+        assert_eq!([0, 1, 2, 4].map(|row| line_of(&headers, row)), [1, 2, 4, 6]);
+    }
+
     use super::*;
 
     #[test]
@@ -673,7 +730,7 @@ impl Explorer {
             card_menu: None,
             split_ratio: 0.5,
             closing: None,
-            rows: Vec::new(), targets: Rc::default(),
+            rows: Vec::new(), targets: Rc::default(), headers: Vec::new(), tab_pressed: None,
             context: None,
             columns: [380.0, 150.0, 130.0],
             seeking: None,
@@ -701,6 +758,19 @@ impl Explorer {
     fn refresh_rows(&mut self) {
         self.rows = self.app.visible();
         self.targets = self.app.targets().into();
+        let group = self.app.grouping();
+        let mut headers: Vec<Header> = Vec::new();
+        if group != Group::None {
+            // shortcut: el título de cada fila se calcula en cada fotograma; con carpetas enormes, guardarlo.
+            let today = local_date(SystemTime::now()).unwrap_or_default();
+            for (row, &i) in self.rows.iter().enumerate() {
+                let label = group.of(&self.app.entries[i], today).1;
+                if headers.last().is_none_or(|h| h.label != label) {
+                    headers.push(Header { line: row + headers.len(), row, label: label.into() });
+                }
+            }
+        }
+        self.headers = headers;
     }
 
     /// Pasa a ser "el actual" el otro panel de la vista dividida (y se recalculan sus filas).
@@ -828,6 +898,9 @@ impl Explorer {
     }
 
     fn save(&self, window: &Window) {
+        if self.app.solo {
+            return;
+        }
         let (bounds, max) = match window.window_bounds() {
             WindowBounds::Windowed(b) => (b, 0),
             WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, 1),
@@ -1059,7 +1132,9 @@ impl Explorer {
             true => (self.app.grid_cols.max(1), (self.cell_width(), self.app.icon_size + 54.0), 4.0),
             false => (1, (f32::from(area.size.width), ROW), 0.0),
         };
-        let hit = swept(start, end, self.rows.len(), cols, cell, gap);
+        // Los títulos de grupo ocupan línea pero no se seleccionan.
+        let lines = self.rows.len() + self.headers.len();
+        let hit: Vec<usize> = swept(start, end, lines, cols, cell, gap).into_iter().filter_map(|line| line_at(&self.headers, line).err()).collect();
         let mut selected = base;
         for &row in &hit {
             let path = &self.app.entries[self.rows[row]].path;
@@ -1136,14 +1211,33 @@ impl Explorer {
         }
         let subject = path.map(|p| self.app.subject_for(p));
         let mut parts = self.parts_of(&self.app.config.menu_for(subject.as_ref()), path);
+        let compress = |parts: &[MenuPart]| parts.iter().position(|p| matches!(p, MenuPart::Entry(_, _, _, Action::Compress, _)));
+        if let Some(at) = compress(&parts) {
+            let formats = zips::OTHER_FORMATS
+                .iter()
+                .map(|&(name, ext)| MenuPart::Entry(Lucide::Archive, name.into(), SharedString::default(), Action::CompressAs(ext), None))
+                .collect();
+            parts.insert(at + 1, MenuPart::Group("Comprimir en".into(), Some(ARCHIVE_ICON), formats));
+        }
+        // Agrupar: desde el hueco de la lista de una carpeta.
+        if path.is_none() && !self.app.grid && self.app.deep.is_none() {
+            let groups = Group::ALL
+                .iter()
+                .map(|&(group, name)| {
+                    let icon = if self.app.group == group { Lucide::CircleDot } else { Lucide::Circle };
+                    MenuPart::Entry(icon, name.into(), SharedString::default(), Action::GroupBy(group), None)
+                })
+                .collect();
+            let windows = parts.iter().position(|p| matches!(p, MenuPart::Windows(_)));
+            parts.insert(windows.unwrap_or(parts.len()), MenuPart::Group("Agrupar por".into(), Some(GROUP_ICON), groups));
+        }
         // Solo cuando todo lo seleccionado son imágenes.
         if path.is_some() && !self.targets.is_empty() && self.targets.iter().all(|p| ops::is_image(p)) {
             let formats = ops::CONVERSIONS
                 .iter()
                 .map(|&(name, ext)| MenuPart::Entry(Lucide::Image, name.into(), SharedString::default(), Action::Convert(ext), None))
                 .collect();
-            let after_compress = parts.iter().position(|p| matches!(p, MenuPart::Entry(_, _, _, Action::Compress, _)));
-            parts.insert(after_compress.map_or(parts.len(), |i| i + 1), MenuPart::Group("Convertir a".into(), Some(IMAGE_ICON), formats));
+            parts.insert(compress(&parts).map_or(parts.len(), |i| i + 1), MenuPart::Group("Convertir a".into(), Some(IMAGE_ICON), formats));
         }
         parts
     }
@@ -1226,6 +1320,7 @@ impl Explorer {
                     cx.stop_propagation();
                     this.act(Action::CloseTab(i), cx);
                 }));
+            let (ghost, over) = (name.to_string(), p.selected);
             let tab = div()
                 .id(("pestaña", i))
                 .group(group.clone())
@@ -1257,7 +1352,25 @@ impl Explorer {
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(move |this, _, _, cx| this.act(Action::CloseTab(i), cx)),
-                );
+                )
+                // Arrastrada sobre otra cambia de sitio; soltada fuera de la ventana, se va a una nueva.
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, _| this.tab_pressed = Some(i)))
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &gpui::MouseUpEvent, window, cx| {
+                        let area = Bounds::new(Point::default(), window.viewport_size());
+                        if this.tab_pressed == Some(i) && !area.contains(&event.position) {
+                            this.tab_pressed = None;
+                            this.act(Action::DetachTab(i), cx);
+                        }
+                    }),
+                )
+                .on_drag(DragTab(i), {
+                    let what = ghost.clone();
+                    move |_, at, _, cx| cx.new(|_| Ghost { what: what.clone(), at, plain: true })
+                })
+                .drag_over::<DragTab>(move |s, _, _, _| s.bg(rgb(over)))
+                .on_drop(cx.listener(move |this, from: &DragTab, _, cx| this.act(Action::MoveTab(from.0, i), cx)));
             tabs = tabs.child(self.droppable(tab, path, cx));
         }
         let plus = icon_button("nueva-pestaña", Lucide::Plus, "Nueva pestaña (Ctrl+T)", true, p)
@@ -1633,7 +1746,27 @@ impl Explorer {
                     this.act(Action::Pin(dir.clone()), cx);
                 }
             }))
-            .child(self.favorites_header(section("Favoritos"), cx));
+            .child(self.favorites_header(section("Favoritos"), cx))
+            .child(
+                div()
+                    .id("recientes")
+                    .role(Role::Button)
+                    .aria_label("Recientes")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(9.0))
+                    .h(px(30.0))
+                    .px(px(10.0))
+                    .rounded(px(8.0))
+                    .map(|r| match self.app.shown() == Some(extras::Shown::Recent) {
+                        true => r.bg(rgb(p.selected)),
+                        false => r.hover(|s| s.bg(rgb(p.hover))),
+                    })
+                    .child(theme::icon(Icon::Symbol(Lucide::Clock), 17.0, p.accent_text))
+                    .child("Recientes")
+                    .on_click(cx.listener(|this, _, _, cx| this.act(Action::ShowRecent, cx))),
+            );
         let volumes = self.app.volumes.lock().map(|v| v.clone()).unwrap_or_default();
         let favorites = self.app.favorites.len();
         let accent = p.accent_text;
@@ -1743,7 +1876,7 @@ impl Explorer {
         if !used.is_empty() {
             list = list.child(section("Etiquetas"));
         }
-        let shown = self.app.deep.as_ref().and_then(|d| d.tag);
+        let shown = self.app.shown();
         for tag in used {
             list = list.child(
                 div()
@@ -1757,7 +1890,7 @@ impl Explorer {
                     .h(px(30.0))
                     .px(px(10.0))
                     .rounded(px(8.0))
-                    .map(|r| match shown == Some(tag) {
+                    .map(|r| match shown == Some(extras::Shown::Tag(tag)) {
                         true => r.bg(rgb(p.selected)),
                         false => r.hover(|s| s.bg(rgb(p.hover))),
                     })
@@ -1876,7 +2009,29 @@ impl Explorer {
         let bin = self.app.trash.clone();
         let bin = bin.lock().unwrap();
         range
-            .filter_map(|row| {
+            .filter_map(|line| {
+                let row = match line_at(&self.headers, line) {
+                    Ok(i) => {
+                        let header = &self.headers[i];
+                        let above = leaving.iter().filter(|&&r| r < header.row).count() as f32;
+                        return Some(
+                            div()
+                                .flex()
+                                .items_end()
+                                .w_full()
+                                .h(px(ROW))
+                                .px(px(10.0))
+                                .pb(px(6.0))
+                                .top(px(-ROW * closed * above))
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.accent_text))
+                                .child(header.label.clone())
+                                .into_any_element(),
+                        );
+                    }
+                    Err(row) => row,
+                };
                 let e = &self.app.entries[*self.rows.get(row)?];
                 let chosen = self.app.selected.contains(&e.path);
                 let gone = leaving.contains(&row);
@@ -1924,6 +2079,7 @@ impl Explorer {
                             }))
                             .child(div().min_w_0().truncate().when(hidden, |d| d.opacity(0.5)).child(name))
                             .when_some(self.app.tags.get(&e.path), |d, tag| d.child(tag_dot(tag)))
+                            .when_some(e.cloud, |d, state| d.child(cloud_mark(state, chosen.then_some(p.on_accent), &p)))
                             .when_some(git.as_ref().and_then(|g| g.get(&e.name)), |d, state| {
                                 let color = match state {
                                     git::State::Staged => p.git_staged,
@@ -2023,6 +2179,7 @@ impl Explorer {
                         if selected { picture } else { self.draggable(picture, row, &targets, cx) }
                     })
                     .when_some(self.app.tags.get(&path), |c, tag| c.child(tag_dot(tag).absolute().top(px(6.0)).right(px(8.0))))
+                    .when_some(e.cloud, |c, state| c.child(cloud_mark(state, None, &p).absolute().top(px(4.0)).left(px(6.0))))
                     // El nombre, centrado y en dos líneas como mucho.
                     .child({
                         let label = div()
@@ -2073,6 +2230,7 @@ impl Explorer {
         } else if larger {
             app.grid = true;
         }
+        app.sort_entries();
         cx.notify();
     }
 
@@ -2163,9 +2321,9 @@ impl Explorer {
             uniform_list(format!("cuadricula{slot}"), count.div_ceil(cols), cx.processor(move |this, range, _, cx| this.with_slot(slot, |this| this.grid_rows(range, cx))))
         } else {
             if let Some(row) = self.app.scroll_to.take() {
-                self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                self.scroll.scroll_to_item(line_of(&self.headers, row), ScrollStrategy::Nearest);
             }
-            uniform_list(format!("detalles{slot}"), count, cx.processor(move |this, range, _, cx| this.with_slot(slot, |this| this.detail_rows(range, cx))))
+            uniform_list(format!("detalles{slot}"), count + self.headers.len(), cx.processor(move |this, range, _, cx| this.with_slot(slot, |this| this.detail_rows(range, cx))))
         };
 
         if self.marquee.is_some() && !cx.has_active_drag() {
@@ -2235,7 +2393,7 @@ impl Explorer {
                 let lines = if this.app.grid {
                     this.rows.len().div_ceil(this.app.grid_cols.max(1))
                 } else {
-                    this.rows.len()
+                    this.rows.len() + this.headers.len()
                 };
                 let state = this.scroll.0.borrow();
                 let bounds = state.base_handle.bounds();
@@ -2293,8 +2451,11 @@ impl Explorer {
             .when(!self.app.grid, |d| d.child(self.header(p, cx)))
             .when(self.rows.is_empty() && self.app.deep.is_some(), |d| {
                 let running = self.app.deep.as_ref().is_some_and(|s| !s.finished());
-                let message = if self.app.deep.as_ref().is_some_and(|s| s.tag.is_some()) {
-                    "No queda nada con esta etiqueta".to_owned()
+                let message = if let Some(shown) = self.app.shown() {
+                    match shown {
+                        extras::Shown::Tag(_) => "No queda nada con esta etiqueta".to_owned(),
+                        extras::Shown::Recent => "No hay archivos recientes".to_owned(),
+                    }
                 } else if self.app.search_everywhere && self.app.index_pending {
                     "Indexando el equipo…".to_owned()
                 } else if running { "Buscando…".to_owned() } else { format!("Sin resultados para «{}»", self.app.search.trim()) };
@@ -2315,8 +2476,11 @@ impl Explorer {
                 (true, n) if self.app.search.trim().is_empty() => format!("Escribe para buscar en todo el equipo ({} elementos indexados)", thousands(n)),
                 (true, n) => format!("{} resultados (de {} elementos indexados)", thousands(total), thousands(n)),
             }
-        } else if let Some(tag) = self.app.deep.as_ref().and_then(|s| s.tag) {
-            format!("Etiqueta {}: {total}", tags::COLORS[tag].0)
+        } else if let Some(shown) = self.app.shown() {
+            match shown {
+                extras::Shown::Tag(tag) => format!("Etiqueta {}: {total}", tags::COLORS[tag].0),
+                extras::Shown::Recent => format!("Recientes: {total}"),
+            }
         } else if is_settings(&self.app.dir()) {
             "Configuración".to_owned()
         } else if is_this_pc(&self.app.dir()) {

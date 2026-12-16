@@ -1,4 +1,4 @@
-//! Los ZIP, RAR y 7z se ven como carpetas de solo lectura: `C:\x\fotos.zip\verano` es una ruta válida aquí.
+//! Los ZIP, RAR, 7z y TAR (también .tar.gz y .gz) se ven como carpetas de solo lectura: `C:\x\fotos.zip\verano` es una ruta válida aquí.
 
 use std::{
     collections::HashMap,
@@ -14,15 +14,57 @@ use crate::{Entry, ops::Progress};
 /// Separa la ruta en el archivo comprimido real y lo que hay dentro. `None` si no pasa por ninguno.
 pub fn split(path: &Path) -> Option<(PathBuf, PathBuf)> {
     let archive = path.ancestors().find(|a| {
-        matches!(kind(a).as_str(), "zip" | "rar" | "7z") && a.is_file()
+        readable(a) && a.is_file()
     })?;
     Some((archive.to_owned(), path.strip_prefix(archive).ok()?.to_owned()))
 }
 
+/// El formato según el nombre: la extensión, salvo "tar.gz" (y su abreviatura "tgz").
 fn kind(path: &Path) -> String {
-    path.extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default()
+    let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match extension.as_str() {
+        "tgz" => "tar.gz".to_owned(),
+        "gz" if path.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase().ends_with(".tar")) => "tar.gz".to_owned(),
+        _ => extension,
+    }
+}
+
+fn readable(path: &Path) -> bool {
+    matches!(kind(path).as_str(), "zip" | "rar" | "7z" | "tar" | "tar.gz" | "gz")
+}
+
+/// El nombre sin la extensión del comprimido ("fotos.tar.gz" es "fotos").
+fn stem(archive: &Path) -> String {
+    let stem = archive.file_stem().map_or_else(|| "Extraído".into(), |s| s.to_string_lossy().into_owned());
+    match kind(archive) == "tar.gz" && stem.to_lowercase().ends_with(".tar") {
+        true => stem[..stem.len() - 4].to_owned(),
+        false => stem,
+    }
+}
+
+fn gunzip(archive: &Path) -> io::Result<flate2::read::MultiGzDecoder<io::BufReader<fs::File>>> {
+    Ok(flate2::read::MultiGzDecoder::new(io::BufReader::new(fs::File::open(archive)?)))
+}
+
+/// Recorre los archivos y carpetas de un TAR (los enlaces y demás se omiten), con la ruta sin "./".
+///
+/// shortcut: un .tar.gz se descomprime entero cada vez que se lista; si pesa, habría que guardar la lista.
+fn walk_tar(archive: &Path, mut each: impl FnMut(PathBuf, bool, u64, &mut dyn io::Read) -> io::Result<()>) -> io::Result<()> {
+    let reader: Box<dyn io::Read> = match kind(archive).as_str() {
+        "tar" => Box::new(io::BufReader::new(fs::File::open(archive)?)),
+        _ => Box::new(gunzip(archive)?),
+    };
+    for entry in tar::Archive::new(reader).entries()? {
+        let mut entry = entry?;
+        let kind = entry.header().entry_type();
+        if !kind.is_file() && !kind.is_dir() {
+            continue;
+        }
+        let path: PathBuf = entry.path()?.components().filter(|c| !matches!(c, std::path::Component::CurDir)).collect();
+        let size = entry.size();
+        each(path, kind.is_dir(), size, &mut entry)?;
+    }
+    Ok(())
 }
 
 fn open(zip: &Path) -> io::Result<zip::ZipArchive<io::BufReader<fs::File>>> {
@@ -70,6 +112,18 @@ fn entries(archive: &Path) -> io::Result<Vec<(PathBuf, bool, u64)>> {
                     all.push((PathBuf::from(values[0]), size.is_err(), size.unwrap_or(0)));
                 }
             }
+        }
+        "tar" | "tar.gz" => walk_tar(archive, |path, folder, size, _| {
+            all.push((path, folder, size));
+            Ok(())
+        })?,
+        "gz" => {
+            // Un solo archivo; su tamaño original (módulo 4 GB) va en los cuatro últimos bytes.
+            let mut file = fs::File::open(archive)?;
+            let mut size = [0u8; 4];
+            io::Seek::seek(&mut file, io::SeekFrom::End(-4))?;
+            io::Read::read_exact(&mut file, &mut size)?;
+            all.push((PathBuf::from(stem(archive)), false, u64::from(u32::from_le_bytes(size))));
         }
         _ => {
             let mut zip = open(archive)?;
@@ -126,6 +180,7 @@ pub fn list(archive: &Path, inner: &Path) -> io::Result<Vec<Entry>> {
             hidden: false,
             size: if is_dir { 0 } else { size },
             modified: None,
+            cloud: None,
             name,
             is_dir,
         });
@@ -173,6 +228,22 @@ fn unpack(archive: &Path, inner: &Path, scratch: &Path, progress: &Progress) -> 
                 return Err(io::Error::other("no se pudo extraer del RAR"));
             }
         }
+        "tar" | "tar.gz" => walk_tar(archive, |path, folder, _, data| {
+            if !safe(&path) || !path.starts_with(inner) || path.as_os_str().is_empty() {
+                return Ok(());
+            }
+            // En un TAR, una entrada repetida sustituye a la anterior.
+            if !folder {
+                let _ = fs::remove_file(scratch.join(&path));
+            }
+            write(&path, folder, data)
+        })?,
+        "gz" => {
+            let name = PathBuf::from(stem(archive));
+            if name.starts_with(inner) {
+                write(&name, false, &mut gunzip(archive)?)?;
+            }
+        }
         _ => {
             let mut zip = open(archive)?;
             for i in 0..zip.len() {
@@ -207,14 +278,13 @@ pub fn extract(archive: &Path, inner: &Path, dir: &Path) -> io::Result<PathBuf> 
 }
 
 pub fn is_archive(path: &Path) -> bool {
-    matches!(kind(path).as_str(), "zip" | "rar" | "7z") && path.is_file()
+    readable(path) && path.is_file()
 }
 
 /// Extrae todo el archivo en una carpeta nueva junto a él y con su nombre. Devuelve esa carpeta.
 pub fn extract_all(archive: &Path, progress: &Progress) -> io::Result<PathBuf> {
     let dir = archive.parent().ok_or_else(|| io::Error::other("sin carpeta de destino"))?;
-    let stem = archive.file_stem().map_or_else(|| "Extraído".into(), |s| s.to_string_lossy().into_owned());
-    let target = crate::ops::free_name(dir, &stem, true);
+    let target = crate::ops::free_name(dir, &stem(archive), true);
     let scratch = dir.join(format!(".explorador-{}", std::process::id()));
     // Para la barra: un RAR no informa de lo que va extrayendo, así que su barra queda vacía.
     let all = entries(archive)?;
@@ -248,25 +318,111 @@ fn add<W: io::Write + io::Seek>(writer: &mut zip::ZipWriter<W>, path: &Path, nam
     Ok(())
 }
 
-/// Crea `zip_path` (que no debe existir) con las rutas dadas. Si falla no deja un ZIP a medias.
-pub fn compress(paths: &[PathBuf], zip_path: &Path, progress: &Progress) -> io::Result<()> {
+/// Los formatos en los que se puede comprimir además de ZIP: (nombre, extensión).
+pub const OTHER_FORMATS: [(&str, &str); 3] = [("7z", "7z"), ("TAR", "tar"), ("TAR.GZ", "tar.gz")];
+
+/// Lee un archivo contando para la barra de progreso y parando si se cancela.
+struct Counted<'a>(fs::File, &'a Progress);
+
+impl io::Read for Counted<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.1.cancel.load(Relaxed) {
+            // No puede ser `Interrupted`: quien lee reintentaría sin fin.
+            return Err(io::Error::other("cancelado"));
+        }
+        let n = self.0.read(buffer)?;
+        self.1.bytes.fetch_add(n as u64, Relaxed);
+        Ok(n)
+    }
+}
+
+/// Recorre `path` y lo que lleve dentro, con su nombre dentro del comprimido. Los enlaces se omiten.
+fn walk(path: &Path, name: &Path, each: &mut dyn FnMut(&Path, &Path, &fs::Metadata) -> io::Result<()>) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_dir() {
+        each(path, name, &meta)?;
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            walk(&entry.path(), &name.join(entry.file_name()), each)?;
+        }
+    } else if meta.is_file() {
+        each(path, name, &meta)?;
+    }
+    Ok(())
+}
+
+fn walk_all(paths: &[PathBuf], each: &mut dyn FnMut(&Path, &Path, &fs::Metadata) -> io::Result<()>) -> io::Result<()> {
+    for path in paths {
+        let name = path.file_name().ok_or_else(|| io::Error::other("ruta sin nombre"))?;
+        walk(path, Path::new(name), each)?;
+    }
+    Ok(())
+}
+
+fn write_tar<W: io::Write>(out: W, paths: &[PathBuf], progress: &Progress) -> io::Result<W> {
+    let mut builder = tar::Builder::new(out);
+    walk_all(paths, &mut |path, name, meta| {
+        let mut header = tar::Header::new_gnu();
+        header.set_metadata(meta);
+        if meta.is_dir() {
+            builder.append_data(&mut header, name, io::empty())
+        } else {
+            builder.append_data(&mut header, name, Counted(fs::File::open(path)?, progress))?;
+            progress.files.fetch_add(1, Relaxed);
+            Ok(())
+        }
+    })?;
+    builder.into_inner()
+}
+
+fn write_7z(file: fs::File, paths: &[PathBuf], progress: &Progress) -> io::Result<()> {
+    let mut writer = sevenz_rust2::ArchiveWriter::new(file).map_err(io::Error::other)?;
+    walk_all(paths, &mut |path, name, meta| {
+        let entry = sevenz_rust2::ArchiveEntry::from_path(path, name.to_string_lossy().replace('\\', "/"));
+        let data = match meta.is_dir() {
+            true => None,
+            false => Some(Counted(fs::File::open(path)?, progress)),
+        };
+        writer.push_archive_entry(entry, data).map_err(io::Error::other)?;
+        if !meta.is_dir() {
+            progress.files.fetch_add(1, Relaxed);
+        }
+        Ok(())
+    })?;
+    writer.finish()?;
+    Ok(())
+}
+
+/// Crea `target` (que no debe existir) con las rutas dadas, en el formato de su nombre (ZIP si no es otro).
+/// Si falla no deja un comprimido a medias.
+pub fn compress(paths: &[PathBuf], target: &Path, progress: &Progress) -> io::Result<()> {
     for path in paths {
         crate::ops::measure(path, progress);
     }
     // Si ya existe falla aquí, antes de que haya nada propio que limpiar.
-    let file = fs::File::create_new(zip_path)?;
+    let file = fs::File::create_new(target)?;
     let build = || -> io::Result<()> {
-        let mut writer = zip::ZipWriter::new(io::BufWriter::new(file));
-        for path in paths {
-            let name = path.file_name().ok_or_else(|| io::Error::other("ruta sin nombre"))?;
-            add(&mut writer, path, Path::new(name), progress)?;
+        match kind(target).as_str() {
+            "7z" => write_7z(file, paths, progress),
+            "tar" => io::Write::flush(&mut write_tar(io::BufWriter::new(file), paths, progress)?),
+            "tar.gz" => {
+                let gzip = flate2::write::GzEncoder::new(io::BufWriter::new(file), flate2::Compression::default());
+                io::Write::flush(&mut write_tar(gzip, paths, progress)?.finish()?)
+            }
+            _ => {
+                let mut writer = zip::ZipWriter::new(io::BufWriter::new(file));
+                for path in paths {
+                    let name = path.file_name().ok_or_else(|| io::Error::other("ruta sin nombre"))?;
+                    add(&mut writer, path, Path::new(name), progress)?;
+                }
+                writer.finish()?;
+                Ok(())
+            }
         }
-        writer.finish()?;
-        Ok(())
     };
     let result = build();
     if result.is_err() {
-        let _ = fs::remove_file(zip_path);
+        let _ = fs::remove_file(target);
     }
     result
 }
@@ -288,6 +444,33 @@ pub fn extract_temp(path: &Path) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use std::io::Write as _;
+
+    #[test]
+    fn comprime_y_abre_tar_gz_y_7z() {
+        let root = std::env::temp_dir().join(format!("explorador-formatos-{}", std::process::id()));
+        let source = root.join("fuente");
+        fs::create_dir_all(source.join("sub/vacía")).unwrap();
+        fs::write(source.join("sub/año.txt"), "hola".repeat(1000)).unwrap();
+        for (_, ext) in OTHER_FORMATS {
+            let packed = root.join(format!("todo.{ext}"));
+            compress(std::slice::from_ref(&source), &packed, &Progress::default()).unwrap();
+            assert!(is_archive(&packed), "{ext}");
+            let names: Vec<_> = list(&packed, Path::new("fuente")).unwrap().into_iter().map(|e| e.name).collect();
+            assert_eq!(names, ["sub"], "{ext}");
+            let out = extract_all(&packed, &Progress::default()).unwrap();
+            assert_eq!(fs::read_to_string(out.join("fuente/sub/año.txt")).unwrap().len(), 4000, "{ext}");
+            assert!(out.join("fuente/sub/vacía").is_dir(), "{ext}");
+        }
+        // Un .gz suelto es un único archivo.
+        let single = root.join("registro.log.gz");
+        let mut gzip = flate2::write::GzEncoder::new(fs::File::create(&single).unwrap(), flate2::Compression::default());
+        io::Write::write_all(&mut gzip, b"linea").unwrap();
+        gzip.finish().unwrap();
+        let inside = list(&single, Path::new("")).unwrap();
+        assert_eq!((inside[0].name.as_str(), inside[0].size), ("registro.log", 5));
+        assert_eq!(fs::read(extract(&single, Path::new("registro.log"), &root).unwrap()).unwrap(), b"linea");
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn lista_extrae_y_no_se_sale() {

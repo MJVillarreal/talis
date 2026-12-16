@@ -17,6 +17,7 @@ pub fn list() -> io::Result<(Vec<Entry>, Items)> {
         let path = PathBuf::from(&item.id);
         let meta = std::fs::metadata(&path).ok();
         entries.push(Entry {
+            cloud: None,
             name: item.name.to_string_lossy().into_owned(),
             is_dir: meta.as_ref().is_some_and(|m| m.is_dir()),
             hidden: false,

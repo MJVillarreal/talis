@@ -80,10 +80,12 @@ Reutilizar antes de crear:
 | Fila de menú | `menu_item`, `menu_item_colored` (`ui.rs`) | Icono de 15, 12 de separación, atajo a la derecha |
 | Orden de Windows en el menú | `shell_item` (`ui.rs`) | Icono de 15, 8 de separación |
 | Punto de etiqueta | `tag_dot` (`ui.rs`) | 8 × 8 |
+| Marca de OneDrive | `cloud_mark` (`ui.rs`) | Icono de 13: nube, visto o doble visto |
+| Título de grupo | en `detail_rows` (`ui.rs`) | Alto de fila, 12,5 SemiBold en `accent_text` |
 | Icono de carpeta, archivo, disco | `theme::icon` | |
 
 **Menús:** el icono va a la izquierda del texto; las destructivas, en `danger`. Los desplegables no admiten
-dibujar su fila: su icono es un SVG incluido en `ui.rs` (`IMAGE_ICON`, `TAG_ICON`), porque el paquete de
+dibujar su fila: su icono es un SVG incluido en `ui.rs` (`IMAGE_ICON`, `TAG_ICON`, `ARCHIVE_ICON`, `GROUP_ICON`), porque el paquete de
 iconos de la librería no los trae todos y una ruta que falta se ve como un hueco.
 
 ## Movimiento

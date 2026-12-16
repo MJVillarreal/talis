@@ -589,6 +589,7 @@ pub(crate) fn entry_for(path: PathBuf) -> Option<Entry> {
         hidden: meta.file_attributes() & 0x2 != 0,
         size: if meta.is_dir() { 0 } else { meta.len() },
         modified: meta.modified().ok(),
+        cloud: crate::cloud::state(&path, meta.file_attributes(), meta.is_dir()),
         path,
     })
 }

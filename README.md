@@ -15,7 +15,10 @@ Las pruebas automáticas (`cargo test --release`) cubren la lógica; la interfaz
 ## Funciones
 
 ### Navegación
-- Pestañas (se cierran con la rueda), historial atrás y adelante, subir de nivel.
+- Pestañas (se cierran con la rueda; arrastrándolas cambian de sitio y, soltadas fuera de la ventana, se abren en
+  una nueva), historial atrás y adelante, subir de nivel.
+- **Recientes**, en el panel lateral: los últimos archivos abiertos, también desde otros programas.
+- **Agrupar por** tipo, fecha o tamaño (clic derecho en el hueco; solo en la vista de lista).
 - Ruta por tramos que se puede escribir a mano.
 - Panel lateral con favoritos y unidades, cada disco con su nombre y una barra de espacio usado.
 - Arrastrando desde el hueco de la lista (o desde la fecha, el tipo o el tamaño) se seleccionan varias cosas
@@ -40,7 +43,9 @@ Las pruebas automáticas (`cargo test --release`) cubren la lógica; la interfaz
 - Cambiar varios nombres a la vez con `{n}` (número) y `{nombre}` (nombre actual).
 - Arrastrar y soltar dentro del explorador (`Ctrl` copia en vez de mover). Al esperar sobre una
   carpeta, se abre. También se puede arrastrar desde y hacia otros programas.
-- ZIP, RAR y 7z se abren como carpetas de solo lectura.
+- ZIP, RAR, 7z, TAR, TAR.GZ y GZ se abren como carpetas de solo lectura. Se comprime en ZIP, 7z, TAR y TAR.GZ.
+- En OneDrive cada archivo dice dónde está (solo en la nube, descargado o siempre en el equipo) y de lo que está
+  solo en la nube no se hacen miniaturas, para no descargarlo. Sin OneDrive no se ve nada de esto.
 
 ### Convertir imágenes
 Con clic derecho sobre una o varias imágenes, **Convertir a** JPEG, PNG o WebP (sin pérdida). La copia queda al
@@ -207,8 +212,10 @@ pruebas que necesitan mpv o WinRAR se saltan si no están.
 | `src/recycle.rs` | La papelera |
 | `src/git.rs` | Estado de Git de cada entrada |
 | `src/tags.rs` | Etiquetas de color |
+| `src/recent.rs` | Archivos recientes de Windows |
+| `src/cloud.rs` | Estado de lo que está en OneDrive |
 | `src/launcher.rs` | El lanzador |
-| `src/zips.rs` | ZIP, RAR y 7z como carpetas |
+| `src/zips.rs` | Comprimidos como carpetas, extraer y comprimir |
 | `src/extras.rs` | Portapapeles, vistas previas, miniaturas, búsqueda y vigilancia de carpetas |
 | `src/player.rs` | mpv incrustado en una ventana hija, controlado por una tubería |
 | `src/theme.rs` | Colores, tipografía e iconos |

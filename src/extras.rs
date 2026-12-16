@@ -730,7 +730,10 @@ impl Thumbs {
             unsafe { OleInitialize(std::ptr::null_mut()) };
             // Termina solo cuando se descarta `Thumbs`.
             for path in asked {
-                let image = thumbnail(&path, 256);
+                // De lo que solo está en la nube no se lee nada: hacerlo lo descargaría.
+                use std::os::windows::fs::MetadataExt as _;
+                let away = fs::symlink_metadata(&path).is_ok_and(|m| crate::cloud::online_only(m.file_attributes()));
+                let image = if away { None } else { thumbnail(&path, 256) };
                 if send.send((path, image)).is_err() {
                     break;
                 }
@@ -757,14 +760,20 @@ impl Thumbs {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Shown {
+    Tag(usize),
+    Recent,
+}
+
 /// Búsqueda recursiva en marcha. Al descartarla, el hilo se detiene.
 pub struct Search {
     pub found: mpsc::Receiver<Entry>,
     stop: Arc<AtomicBool>,
     /// El hilo ya terminó de buscar (para mostrar "Buscando…" mientras no).
     done: Arc<AtomicBool>,
-    /// No es una búsqueda por nombre: se está viendo lo que lleva esta etiqueta.
-    pub tag: Option<usize>,
+    /// No es una búsqueda por nombre: se está viendo una lista (una etiqueta o los recientes).
+    pub shown: Option<Shown>,
 }
 
 /// Al soltarse, marca la búsqueda como terminada y avisa a la ventana: así se cubre cualquier salida del hilo.
@@ -792,7 +801,7 @@ impl Drop for Search {
 impl Search {
     /// Una búsqueda cuyos resultados los manda otro (el índice) por este canal.
     pub fn new(found: mpsc::Receiver<Entry>) -> Search {
-        Search { found, stop: Arc::new(AtomicBool::new(false)), done: Arc::new(AtomicBool::new(false)), tag: None }
+        Search { found, stop: Arc::new(AtomicBool::new(false)), done: Arc::new(AtomicBool::new(false)), shown: None }
     }
 
     pub fn done_flag(&self) -> Arc<AtomicBool> {
@@ -849,7 +858,7 @@ pub fn search(root: PathBuf, needle: &str, hidden: bool, wake: Wake) -> Search {
         }
         wake.ping();
     });
-    Search { found, stop, done, tag: None }
+    Search { found, stop, done, shown: None }
 }
 
 /// Avisa de cambios en una carpeta (sin subcarpetas).
