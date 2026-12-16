@@ -763,6 +763,8 @@ pub struct Search {
     stop: Arc<AtomicBool>,
     /// El hilo ya terminó de buscar (para mostrar "Buscando…" mientras no).
     done: Arc<AtomicBool>,
+    /// No es una búsqueda por nombre: se está viendo lo que lleva esta etiqueta.
+    pub tag: Option<usize>,
 }
 
 /// Al soltarse, marca la búsqueda como terminada y avisa a la ventana: así se cubre cualquier salida del hilo.
@@ -790,7 +792,7 @@ impl Drop for Search {
 impl Search {
     /// Una búsqueda cuyos resultados los manda otro (el índice) por este canal.
     pub fn new(found: mpsc::Receiver<Entry>) -> Search {
-        Search { found, stop: Arc::new(AtomicBool::new(false)), done: Arc::new(AtomicBool::new(false)) }
+        Search { found, stop: Arc::new(AtomicBool::new(false)), done: Arc::new(AtomicBool::new(false)), tag: None }
     }
 
     pub fn done_flag(&self) -> Arc<AtomicBool> {
@@ -847,7 +849,7 @@ pub fn search(root: PathBuf, needle: &str, hidden: bool, wake: Wake) -> Search {
         }
         wake.ping();
     });
-    Search { found, stop, done }
+    Search { found, stop, done, tag: None }
 }
 
 /// Avisa de cambios en una carpeta (sin subcarpetas).

@@ -581,7 +581,7 @@ impl Index {
     }
 }
 
-fn entry_for(path: PathBuf) -> Option<Entry> {
+pub(crate) fn entry_for(path: PathBuf) -> Option<Entry> {
     let meta = fs::symlink_metadata(&path).ok()?;
     Some(Entry {
         name: path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned()),

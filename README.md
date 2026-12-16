@@ -52,6 +52,11 @@ La versión anterior, sobre egui, es el primer commit del historial.
 Con clic derecho sobre una o varias imágenes, **Convertir a** JPEG, PNG o WebP (sin pérdida). La copia queda al
 lado, sin pisar nada.
 
+### Etiquetas
+Clic derecho → **Etiqueta** pone un punto de color. Las que estén en uso salen en el panel lateral; al pulsar una
+se ve todo lo que la lleva. Se guardan en `%APPDATA%\\Explorador\\etiquetas.txt`; lo que se mueva fuera del
+explorador la pierde.
+
 ### Git
 Dentro de un repositorio, cada archivo o carpeta con cambios lleva su marca (Nuevo, Modificado, Preparado o
 Conflicto). Usa el `git` instalado.

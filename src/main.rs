@@ -10,6 +10,7 @@ mod player;
 mod recycle;
 mod shellmenu;
 mod system;
+mod tags;
 mod theme;
 mod ui;
 mod zips;
@@ -306,6 +307,8 @@ struct Done {
     errors: Vec<String>,
     /// Pares (ruta actual, ruta anterior) que Ctrl+Z puede devolver.
     moved: Vec<(PathBuf, PathBuf)>,
+    /// Lo que Ctrl+Z devolvió a su sitio (de, a): sus etiquetas vuelven con ello.
+    retag: Vec<(PathBuf, PathBuf)>,
     /// Extraídos de un ZIP, para dejar en el portapapeles o para abrir.
     clipboard: Vec<PathBuf>,
     open: Vec<PathBuf>,
@@ -314,6 +317,10 @@ struct Done {
 /// Lo que pide la interfaz.
 #[derive(Clone)]
 enum Action {
+    /// Ver todo lo que lleva la etiqueta de este color.
+    ShowTag(usize),
+    /// Poner (o quitar) la etiqueta a lo seleccionado.
+    Tag(Option<usize>),
     /// Las imágenes seleccionadas, a esta extensión.
     Convert(&'static str),
     Go(PathBuf),
@@ -487,6 +494,7 @@ struct App {
     thumbs: extras::Thumbs,
     deep: Option<extras::Search>,
     /// Índice de nombres de todo el equipo (si está activado en la configuración).
+    tags: tags::Tags,
     index: Option<index::Index>,
     /// Estado de Git de cada carpeta abierta (lo llenan otros hilos).
     git: Arc<Mutex<HashMap<PathBuf, Arc<HashMap<String, git::State>>>>>,
@@ -718,6 +726,7 @@ impl App {
             active: 0,
             view_width: 800.0,
             deep: None,
+            tags: tags::Tags::load(config::file().with_file_name("etiquetas.txt")),
             index: None,
             git: Arc::default(),
             index_pending: false,
@@ -778,6 +787,28 @@ impl App {
         self.config_stamp = config_stamp();
         self.config_applied = true;
         self.sync_index();
+    }
+
+    /// Muestra lo que lleva la etiqueta `color`, como unos resultados de búsqueda: así todo lo que se puede
+    /// hacer con ellos (abrir, copiar, borrar…) funciona igual.
+    fn show_tag(&mut self, color: usize) {
+        // Desde la papelera (donde casi todo está prohibido) se sale antes.
+        if is_trash(&self.dir()) {
+            self.navigate(PathBuf::from(THIS_PC));
+        }
+        // shortcut: se mira cada archivo en este hilo; con miles de etiquetados habría que hacerlo aparte.
+        self.entries = self.tags.paths(color).into_iter().filter_map(index::entry_for).collect();
+        self.sort_entries();
+        self.selected.clear();
+        self.search.clear();
+        self.clear_search = true;
+        self.search_everywhere = false;
+        self.loading = None;
+        let mut shown = extras::Search::new(mpsc::channel().1);
+        shown.tag = Some(color);
+        shown.done_flag().store(true, Relaxed);
+        self.deep = Some(shown);
+        self.scroll_to = Some(0);
     }
 
     /// Suelta el índice de búsqueda si se ha apagado en la configuración. Encenderlo no lo construye:
@@ -1307,12 +1338,15 @@ impl App {
         };
         self.spawn_job(move |progress| {
             progress.say("Deshaciendo");
-            let errors = step
-                .iter()
-                .rev()
-                .flat_map(|(now, original)| ops::move_back(now, original, progress))
-                .collect();
-            Done { errors, ..Done::default() }
+            let mut done = Done::default();
+            for (now, original) in step.iter().rev() {
+                let errors = ops::move_back(now, original, progress);
+                if errors.is_empty() {
+                    done.retag.push((now.clone(), original.clone()));
+                }
+                done.errors.extend(errors);
+            }
+            done
         });
     }
 
@@ -1437,6 +1471,7 @@ impl App {
             | Action::Compress
             | Action::ExtractHere
             | Action::Convert(_)
+            | Action::Tag(_)
             | Action::RunCommand(_) => false,
             _ => true,
         }
@@ -1503,6 +1538,17 @@ impl App {
             Action::ShellInvoke(id) => self.shell_invoke = Some(id),
             Action::RunCommand(id) => self.run_command(&id),
             Action::OpenSettings => self.navigate(PathBuf::from(SETTINGS)),
+            Action::ShowTag(color) => self.show_tag(color),
+            Action::Tag(color) => {
+                let targets = self.targets();
+                if let Err(e) = self.tags.set(&targets, color) {
+                    self.dialog = Some(Dialog::Message(format!("No se pudo guardar la etiqueta: {e}")));
+                }
+                // Si se está viendo una etiqueta, lo que la pierde sale de la lista.
+                if let Some(shown) = self.deep.as_ref().and_then(|s| s.tag) {
+                    self.show_tag(shown);
+                }
+            }
             Action::Convert(ext) => {
                 let (mut items, dir) = (self.targets(), self.dir());
                 items.retain(|p| ops::is_image(p));
@@ -1855,6 +1901,7 @@ impl App {
             Dialog::Rename(path, name) => {
                 let result = ops::rename(&path, &name);
                 if result.is_ok() {
+                    self.tags.moved(&path, &path.with_file_name(&name));
                     self.undo.push(vec![(path.with_file_name(&name), path)]);
                 }
                 self.report(result);
@@ -1862,6 +1909,9 @@ impl App {
             Dialog::BulkRename(paths, pattern) => {
                 let (done, errors) = ops::bulk_rename(&paths, &pattern);
                 if !done.is_empty() {
+                    for (now, before) in &done {
+                        self.tags.moved(before, now);
+                    }
                     self.undo.push(done);
                 }
                 if !errors.is_empty() {
@@ -1902,7 +1952,13 @@ impl App {
         }
         if let Some(done) = self.job.as_ref().and_then(|(rx, _)| rx.try_recv().ok()) {
             self.job = None;
+            for (from, to) in &done.retag {
+                self.tags.moved(from, to);
+            }
             if !done.moved.is_empty() {
+                for (now, before) in &done.moved {
+                    self.tags.moved(before, now);
+                }
                 self.undo.push(done.moved);
             }
             if !done.clipboard.is_empty() {

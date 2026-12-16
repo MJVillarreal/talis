@@ -32,6 +32,11 @@ const SIDEBAR: f32 = 216.0;
 #[derive(Clone)]
 struct DragFiles(Rc<[PathBuf]>);
 
+/// El punto de color de una etiqueta.
+fn tag_dot(tag: usize) -> Div {
+    div().flex_none().size(px(8.0)).rounded(px(4.0)).bg(rgb(tags::COLORS[tag].1))
+}
+
 /// Recuadro de selección: se arrastra desde el hueco de la lista.
 #[derive(Clone)]
 struct DragMarquee;
@@ -1171,6 +1176,16 @@ impl Explorer {
                 }
             }
         }
+        if path.is_some() && !self.targets.is_empty() {
+            let dot = |label: &'static str, color, tag| MenuPart::Entry(Lucide::Tag, label.into(), SharedString::default(), Action::Tag(tag), color);
+            let mut tags: Vec<MenuPart> = tags::COLORS.iter().enumerate().map(|(i, &(name, color))| dot(name, Some(color), Some(i))).collect();
+            if self.targets.iter().any(|p| self.app.tags.get(p).is_some()) {
+                tags.push(MenuPart::Separator);
+                tags.push(dot("Quitar etiqueta", None, None));
+            }
+            let windows = parts.iter().position(|p| matches!(p, MenuPart::Windows(_)));
+            parts.insert(windows.unwrap_or(parts.len()), MenuPart::Group("Etiqueta".into(), tags));
+        }
         parts
     }
 
@@ -1713,6 +1728,34 @@ impl Explorer {
                 false => row,
             });
         }
+        // Las etiquetas en uso, al final.
+        let used = self.app.tags.used();
+        if !used.is_empty() {
+            list = list.child(section("Etiquetas"));
+        }
+        let shown = self.app.deep.as_ref().and_then(|d| d.tag);
+        for tag in used {
+            list = list.child(
+                div()
+                    .id(("etiqueta", tag))
+                    .role(Role::Button)
+                    .aria_label(tags::COLORS[tag].0)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(9.0))
+                    .h(px(30.0))
+                    .px(px(10.0))
+                    .rounded(px(8.0))
+                    .map(|r| match shown == Some(tag) {
+                        true => r.bg(rgb(p.selected)),
+                        false => r.hover(|s| s.bg(rgb(p.hover))),
+                    })
+                    .child(div().flex().flex_none().justify_center().w(px(17.0)).child(tag_dot(tag)))
+                    .child(tags::COLORS[tag].0)
+                    .on_click(cx.listener(move |this, _, _, cx| this.act(Action::ShowTag(tag), cx))),
+            );
+        }
         list
     }
 
@@ -1870,6 +1913,7 @@ impl Explorer {
                                 None => theme::icon(icon, 18.0, p.accent_text),
                             }))
                             .child(div().min_w_0().truncate().when(hidden, |d| d.opacity(0.5)).child(name))
+                            .when_some(self.app.tags.get(&e.path), |d, tag| d.child(tag_dot(tag)))
                             .when_some(git.as_ref().and_then(|g| g.get(&e.name)), |d, state| {
                                 let color = match state {
                                     git::State::Staged => 0x5B8DEF,
@@ -1968,6 +2012,7 @@ impl Explorer {
                             .child(picture);
                         if selected { picture } else { self.draggable(picture, row, &targets, cx) }
                     })
+                    .when_some(self.app.tags.get(&path), |c, tag| c.child(tag_dot(tag).absolute().top(px(6.0)).right(px(8.0))))
                     // El nombre, centrado y en dos líneas como mucho.
                     .child({
                         let label = div()
@@ -2238,7 +2283,9 @@ impl Explorer {
             .when(!self.app.grid, |d| d.child(self.header(p, cx)))
             .when(self.rows.is_empty() && self.app.deep.is_some(), |d| {
                 let running = self.app.deep.as_ref().is_some_and(|s| !s.finished());
-                let message = if self.app.search_everywhere && self.app.index_pending {
+                let message = if self.app.deep.as_ref().is_some_and(|s| s.tag.is_some()) {
+                    "No queda nada con esta etiqueta".to_owned()
+                } else if self.app.search_everywhere && self.app.index_pending {
                     "Indexando el equipo…".to_owned()
                 } else if running { "Buscando…".to_owned() } else { format!("Sin resultados para «{}»", self.app.search.trim()) };
                 d.child(div().px(px(8.0)).py(px(14.0)).text_size(px(13.0)).text_color(rgb(p.dim)).child(message))
@@ -2258,6 +2305,8 @@ impl Explorer {
                 (true, n) if self.app.search.trim().is_empty() => format!("Escribe para buscar en todo el equipo ({} elementos indexados)", thousands(n)),
                 (true, n) => format!("{} resultados (de {} elementos indexados)", thousands(total), thousands(n)),
             }
+        } else if let Some(tag) = self.app.deep.as_ref().and_then(|s| s.tag) {
+            format!("Etiqueta {}: {total}", tags::COLORS[tag].0)
         } else if is_settings(&self.app.dir()) {
             "Configuración".to_owned()
         } else if is_this_pc(&self.app.dir()) {
