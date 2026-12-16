@@ -217,7 +217,7 @@ fn menu(window: isize) {
         AppendMenuW(menu, 0, OPEN, wide(&open).as_ptr());
         AppendMenuW(menu, 0, FILES, wide(tr("Open Talis Files", "Abrir Talis Files")).as_ptr());
         AppendMenuW(menu, 0x800, 0, std::ptr::null());
-        AppendMenuW(menu, 0, HIDE, wide(tr("Hide this icon (turn it back on in Settings)", "Quitar este icono (se vuelve a poner en Configuración)")).as_ptr());
+        AppendMenuW(menu, 0, HIDE, wide(tr("Hide icon", "Quitar icono")).as_ptr());
         let mut at = Point { x: 0, y: 0 };
         GetCursorPos(&mut at);
         // Otherwise clicking outside does not close the menu.
