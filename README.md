@@ -48,6 +48,10 @@ La versión anterior, sobre egui, es el primer commit del historial.
   carpeta, se abre. También se puede soltar desde otros programas; todavía no hacia ellos.
 - ZIP, RAR y 7z se abren como carpetas de solo lectura.
 
+### Convertir imágenes
+Con clic derecho sobre una o varias imágenes, **Convertir a** JPEG, PNG o WebP (sin pérdida). La copia queda al
+lado, sin pisar nada.
+
 ### Git
 Dentro de un repositorio, cada archivo o carpeta con cambios lleva su marca (Nuevo, Modificado, Preparado o
 Conflicto). Usa el `git` instalado.

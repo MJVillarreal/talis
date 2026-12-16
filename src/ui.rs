@@ -1120,7 +1120,17 @@ impl Explorer {
             };
         }
         let subject = path.map(|p| self.app.subject_for(p));
-        self.parts_of(&self.app.config.menu_for(subject.as_ref()), path)
+        let mut parts = self.parts_of(&self.app.config.menu_for(subject.as_ref()), path);
+        // Solo cuando todo lo seleccionado son imágenes.
+        if path.is_some() && !self.targets.is_empty() && self.targets.iter().all(|p| ops::is_image(p)) {
+            let formats = ops::CONVERSIONS
+                .iter()
+                .map(|&(name, ext)| MenuPart::Entry(Lucide::Image, name.into(), SharedString::default(), Action::Convert(ext), None))
+                .collect();
+            let after_compress = parts.iter().position(|p| matches!(p, MenuPart::Entry(_, _, _, Action::Compress, _)));
+            parts.insert(after_compress.map_or(parts.len(), |i| i + 1), MenuPart::Group("Convertir a".into(), formats));
+        }
+        parts
     }
 
     fn parts_of(&self, slots: &[config::Slot], path: Option<&Path>) -> Vec<MenuPart> {

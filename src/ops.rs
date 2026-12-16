@@ -8,6 +8,46 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
 };
 
+/// A qué se puede convertir una imagen: (nombre, extensión).
+pub const CONVERSIONS: [(&str, &str); 3] = [("JPEG", "jpg"), ("PNG", "png"), ("WebP", "webp")];
+
+pub fn is_image(path: &Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    ["png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff", "ico"].contains(&ext.as_str())
+}
+
+/// Guarda junto a `source` una copia en el formato de `ext`, derecha (según lo que anotó la cámara) y sin
+/// pisar nada. De una animación sale el primer fotograma; el WebP es sin pérdida.
+pub fn convert_image(source: &Path, ext: &str) -> Result<PathBuf, String> {
+    use image::{DynamicImage, ImageDecoder as _};
+    let fail = |e: image::ImageError| e.to_string();
+    let reader = image::ImageReader::open(source).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?;
+    let mut decoder = reader.into_decoder().map_err(fail)?;
+    let turn = decoder.orientation().map_err(fail)?;
+    let mut picture = DynamicImage::from_decoder(decoder).map_err(fail)?;
+    picture.apply_orientation(turn);
+    let picture = match ext {
+        // JPEG no tiene transparencia: lo transparente queda blanco, no negro.
+        "jpg" => {
+            let mut flat = picture.to_rgba8();
+            for pixel in flat.pixels_mut() {
+                let alpha = u16::from(pixel[3]);
+                for c in 0..3 {
+                    pixel[c] = ((u16::from(pixel[c]) * alpha + 255 * (255 - alpha)) / 255) as u8;
+                }
+            }
+            DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(flat).to_rgb8())
+        }
+        // El WebP solo admite 8 bits por canal.
+        "webp" => DynamicImage::ImageRgba8(picture.to_rgba8()),
+        _ => picture,
+    };
+    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+    let target = free_name(source.parent().unwrap_or(Path::new(".")), &format!("{stem}.{ext}"), false);
+    picture.save(&target).map_err(fail)?;
+    Ok(target)
+}
+
 /// Lo que la interfaz lee mientras se copia en otro hilo.
 #[derive(Default)]
 pub struct Progress {
@@ -355,6 +395,22 @@ pub fn new_folder(dir: &Path, name: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn convierte_imagenes_sin_pisar_y_con_fondo_blanco() {
+        let root = scratch("convertir");
+        let png = root.join("foto.png");
+        image::RgbaImage::from_pixel(4, 2, image::Rgba([0, 0, 0, 0])).save(&png).unwrap();
+        fs::write(root.join("foto.jpg"), "ya estaba").unwrap();
+        let jpg = convert_image(&png, "jpg").unwrap();
+        assert_eq!(jpg, root.join("foto - copia.jpg"));
+        let back = image::open(&jpg).unwrap().to_rgb8();
+        assert!(back.dimensions() == (4, 2) && back.get_pixel(0, 0)[0] > 250);
+        assert_eq!(image::open(convert_image(&jpg, "webp").unwrap()).unwrap().to_rgb8().dimensions(), (4, 2));
+        assert!(convert_image(&root.join("foto.jpg"), "png").is_err());
+        assert!(is_image(Path::new("A.JPEG")) && !is_image(Path::new("a.txt")));
+        let _ = fs::remove_dir_all(root);
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("explorador-{name}-{}", std::process::id()));

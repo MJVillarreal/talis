@@ -314,6 +314,8 @@ struct Done {
 /// Lo que pide la interfaz.
 #[derive(Clone)]
 enum Action {
+    /// Las imágenes seleccionadas, a esta extensión.
+    Convert(&'static str),
     Go(PathBuf),
     Activate(PathBuf),
     Back,
@@ -1434,6 +1436,7 @@ impl App {
             | Action::DeepSearch
             | Action::Compress
             | Action::ExtractHere
+            | Action::Convert(_)
             | Action::RunCommand(_) => false,
             _ => true,
         }
@@ -1500,6 +1503,28 @@ impl App {
             Action::ShellInvoke(id) => self.shell_invoke = Some(id),
             Action::RunCommand(id) => self.run_command(&id),
             Action::OpenSettings => self.navigate(PathBuf::from(SETTINGS)),
+            Action::Convert(ext) => {
+                let (mut items, dir) = (self.targets(), self.dir());
+                items.retain(|p| ops::is_image(p));
+                if items.is_empty() || self.job.is_some() || self.read_only(&dir) {
+                    return;
+                }
+                self.spawn_job(move |progress| {
+                    let mut done = Done::default();
+                    progress.say("Convirtiendo");
+                    progress.total_files.store(items.len() as u64, Relaxed);
+                    for source in &items {
+                        if progress.cancel.load(Relaxed) {
+                            break;
+                        }
+                        if let Err(e) = ops::convert_image(source, ext) {
+                            done.errors.push(format!("{}: {e}", title(source)));
+                        }
+                        progress.files.fetch_add(1, Relaxed);
+                    }
+                    done
+                });
+            }
             Action::Compress | Action::ExtractHere => {
                 let (items, dir) = (self.targets(), self.dir());
                 if items.is_empty() || self.job.is_some() || self.read_only(&dir) {
