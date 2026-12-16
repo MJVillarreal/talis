@@ -553,6 +553,9 @@ impl Explorer {
         app.restore(saved);
         app.open_arg();
         app.load();
+        // Al abrir la ventana la lista sale ya puesta: la subida es para cuando se cambia de carpeta.
+        app.fresh = false;
+        app.changed = Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or(app.changed);
         app.refresh_volumes();
         // Lo que terminan otros hilos llega aquí.
         cx.spawn_in(window, async move |this, cx| {
