@@ -14,7 +14,9 @@ cd "$(dirname "$0")"
 [ -z "$(git status --porcelain)" ] || { echo "there are uncommitted changes"; exit 1; }
 [ "$(git branch --show-current)" = main ] || { echo "you are not on main"; exit 1; }
 export PATH="$HOME/w64devkit/bin:$PATH"
-sed -i "0,/^version = \".*\"/s//version = \"$version\"/" "apps/$app/Cargo.toml"
+# Only the [package] line starts like this. The check is there because a sed that does nothing publishes the old version.
+sed -i "s/^version = \"[^\"]*\"/version = \"$version\"/" "apps/$app/Cargo.toml"
+grep -q "^version = \"$version\"" "apps/$app/Cargo.toml" || { echo "could not set the version in apps/$app/Cargo.toml"; exit 1; }
 cargo build --release -p "talis-$app"
 cargo test --release
 # The Download links of the READMEs point at the newest installer.
