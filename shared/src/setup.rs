@@ -141,7 +141,10 @@ impl Setup {
                 .items_center()
                 .gap(px(10.0))
                 .pb(px(14.0))
-                .child(div().flex().gap(px(6.0)).children(tip.keys.iter().cloned().map(key)))
+                .child(div().flex().items_center().gap(px(8.0)).children(tip.keys.iter().cloned().enumerate().flat_map(|(i, k)| {
+                    let plus = (i > 0).then(|| div().text_size(px(16.0)).text_color(rgb(p.dim)).child("+"));
+                    plus.into_iter().chain([key(k)])
+                })))
                 .child(note(tip.text.clone(), p.dim))
                 .child(button),
         )
