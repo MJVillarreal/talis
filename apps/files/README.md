@@ -56,6 +56,14 @@ without it.
 - In OneDrive each file says where it is (online only, downloaded or always on this PC), and no thumbnails are
   made of online-only files, so they are not downloaded. Without OneDrive none of this shows.
 
+### Disk usage
+
+**Analyze space**, on a drive or on the empty space of a folder, shows what takes up the room: a list by size next to rings, one level each.
+Click to go into a folder, on the center to go up, and right click a row to see it in its folder. Sizes are file lengths:
+compressed files and hard links count in full, and what OneDrive keeps only in the cloud counts as nothing.
+
+![Analyze space: the folder's contents by size next to its rings](docs/space.png)
+
 ### Image conversion
 Right click one or more images, **Convert to** JPEG, PNG or WebP (lossless). The copy stays next to the
 original, overwriting nothing.

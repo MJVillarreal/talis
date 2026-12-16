@@ -129,8 +129,8 @@ pub struct MenuConfig {
 }
 
 /// The current default lists. 2: the background menu has "New". 3: and no longer "New folder", which
-/// that submenu brings as "Folder".
-const MENU_REVISION: u32 = 3;
+/// that submenu brings as "Folder". 4: the background menu has "Analyze space".
+const MENU_REVISION: u32 = 4;
 
 fn no_revision() -> u32 {
     0
@@ -147,7 +147,7 @@ impl Default for MenuConfig {
                 "open", "open_in_tab", "open_with", "pin", "-", "cut", "copy", "compress", "extract", "copy_path", "paste", "-", "rename",
                 "delete", "-", "properties", "windows",
             ]),
-            background: strings(&["new", "paste", "undo", "select_all", "reload", "pin_here", "folder_properties"]),
+            background: strings(&["new", "paste", "undo", "select_all", "reload", "pin_here", "disk_usage", "folder_properties"]),
             destructive: strings(&["delete"]),
             revision: MENU_REVISION,
         }
@@ -260,7 +260,8 @@ pub struct Config {
 }
 
 /// The built-in actions that can go in a menu or the toolbar, or have a shortcut.
-pub const BUILTINS: [&str; 33] = [
+pub const BUILTINS: [&str; 34] = [
+    "disk_usage",
     "open", "open_in_tab", "open_with", "pin", "unpin", "cut", "copy", "paste", "compress", "extract", "copy_path", "rename", "delete",
     "properties", "new_folder", "undo", "select_all", "reload", "pin_here", "folder_properties", "back", "forward", "up", "edit_address",
     "new_tab", "close_tab", "toggle_hidden", "toggle_view", "settings", "preview", "deep_search", "search_everywhere", "split_view",
@@ -424,7 +425,8 @@ impl Config {
     pub fn sanitize(&mut self) {
         // Files with the default background menu of an earlier version: the current one is set. A list
         // the user customized is not touched, and after saving with the new revision it is not touched again.
-        let past: [Vec<String>; 2] = [
+        let past: [Vec<String>; 3] = [
+            strings(&["new", "paste", "undo", "select_all", "reload", "pin_here", "folder_properties"]),
             strings(&["new_folder", "paste", "undo", "select_all", "reload", "pin_here", "folder_properties"]),
             strings(&["new_folder", "new", "paste", "undo", "select_all", "reload", "pin_here", "folder_properties"]),
         ];
@@ -579,7 +581,7 @@ fn applies_builtin(id: &str, subject: Option<&Subject>) -> bool {
         ("extract", Some(s)) => s.is_archive,
         // Only valid in the item menu, or only in the empty space one.
         ("open" | "open_in_tab" | "open_with" | "pin" | "unpin" | "extract" | "copy_path" | "rename" | "delete" | "properties", None) => false,
-        ("pin_here" | "folder_properties" | "new_folder" | "undo" | "select_all" | "reload", Some(_)) => false,
+        ("pin_here" | "folder_properties" | "new_folder" | "undo" | "select_all" | "reload" | "disk_usage", Some(_)) => false,
         _ => true,
     }
 }
@@ -784,6 +786,10 @@ background = ["new_folder", "paste", "undo", "select_all", "reload", "pin_here",
         intermediate.sanitize();
         assert_eq!(intermediate.menu.background, MenuConfig::default().background);
         // If the user removes it later, with the new revision already saved, it does not come back.
+        let before: Config = toml::from_str("[menu]\nrevision = 3\nbackground = [\"new\", \"paste\", \"undo\", \"select_all\", \"reload\", \"pin_here\", \"folder_properties\"]\n").unwrap();
+        let mut before = before;
+        before.sanitize();
+        assert!(before.menu.background.iter().any(|e| e == "disk_usage"));
         config.menu.background.retain(|e| e != NEW);
         let text = toml::to_string_pretty(&config).unwrap();
         let mut again: Config = toml::from_str(&text).unwrap();

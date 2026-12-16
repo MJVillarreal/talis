@@ -298,6 +298,9 @@ fn draw_icon(icon: Icon, size: f32, accent: u32, fade: Option<u32>) -> AnyElemen
     }
 }
 
+/// Slices of the disk usage chart, the same in both themes.
+pub const CHART: [u32; 8] = [0x4a80e8, 0x1e9e9e, 0x259462, 0xb07d1a, 0xc96a1a, 0xe5484d, 0xd4508c, 0x9d6ce8];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,6 +309,15 @@ mod tests {
     fn badge_drawings_stand_out() {
         for (fill, drawing) in [BADGE_RED, BADGE_YELLOW, BADGE_BLUE, BADGE_MOON] {
             assert!(contrast(fill, drawing) >= 4.5, "{fill:06x}");
+        }
+    }
+
+    #[test]
+    fn chart_slices_stand_out_on_both_themes() {
+        for dark in [true, false] {
+            for color in CHART {
+                assert!(contrast(color, palette(dark).surface) >= 3.0, "{dark} {color:06x}");
+            }
         }
     }
 

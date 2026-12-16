@@ -24,6 +24,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use super::*;
 
 mod settings;
+mod usage;
 use theme::{Palette, lucide};
 
 const ROW: f32 = 34.0;
@@ -174,6 +175,9 @@ struct Explorer {
     sidebar_menu: Option<PathBuf>,
     /// The same for the "This PC" cards (apart, so the sidebar is not highlighted too).
     card_menu: Option<PathBuf>,
+    /// In the disk usage view, what is under the mouse, in the list or in the chart.
+    usage_hover: Option<PathBuf>,
+    usage_chart: Option<usage::Chart>,
     /// Share of the width the left pane takes (0.2 to 0.8).
     split_ratio: f32,
     /// When a pane started closing: the other one expands meanwhile.
@@ -432,6 +436,7 @@ fn builtin_meta(id: &str) -> Option<(Lucide, &'static str)> {
         "toggle_hidden" => (L::EyeOff, tr("Show or hide hidden files", "Ver u ocultar archivos ocultos")),
         "toggle_view" => (L::LayoutGrid, tr("Change view", "Cambiar de vista")),
         "settings" => (L::Settings, tr("Settings", "Configuración")),
+        "disk_usage" => (L::ChartPie, tr("Analyze space", "Analizar espacio")),
         "preview" => (L::Eye, tr("Preview", "Vista previa")),
         "deep_search" => (L::Search, tr("Search in subfolders", "Buscar en subcarpetas")),
         "search_everywhere" => (L::HardDrive, tr("Search the whole computer", "Buscar en todo el equipo")),
@@ -464,6 +469,7 @@ fn drive_menu(menu: PopupMenu, view: &WeakEntity<Explorer>, root: &Path, window:
         entry(Lucide::FolderOpen, tr("Open", "Abrir"), Action::Go(root.clone())),
         entry(Lucide::SquarePlus, tr("Open in new tab", "Abrir en pestaña nueva"), Action::OpenInTab(root.clone())),
         entry(Lucide::AppWindow, tr("Open in new window", "Abrir en ventana nueva"), Action::OpenInWindow(root.clone())),
+        entry(Lucide::ChartPie, tr("Analyze space", "Analizar espacio"), Action::ShowUsage(root.clone())),
         match app.favorites.contains(&root) {
             true => entry(Lucide::PinOff, tr("Remove from favorites", "Quitar de favoritos"), Action::Unpin(root)),
             false => entry(Lucide::Pin, tr("Pin to favorites", "Fijar en favoritos"), Action::Pin(root)),
@@ -741,6 +747,8 @@ impl Explorer {
             flipped: false,
             sidebar_menu: None,
             card_menu: None,
+            usage_hover: None,
+            usage_chart: None,
             split_ratio: 0.5,
             closing: None,
             rows: Vec::new(), targets: Rc::default(), headers: Vec::new(), tab_pressed: None,
@@ -1454,15 +1462,19 @@ impl Explorer {
             return field.child(Input::new(&self.address).appearance(false));
         }
         let dir = self.app.dir();
-        let mut parts: Vec<&Path> = if is_virtual(&dir) { vec![&dir] } else { dir.ancestors().collect() };
+        // The space view keeps the path: each segment is the view of that folder.
+        let inside: Vec<PathBuf> = usage_of(&dir).map_or_else(Vec::new, |folder| folder.ancestors().map(usage_at).collect());
+        let mut parts: Vec<&Path> = if !inside.is_empty() { inside.iter().map(PathBuf::as_path).collect() } else if is_virtual(&dir) { vec![&dir] } else { dir.ancestors().collect() };
         parts.reverse();
         // If it does not fit, only the last segments show.
-        let skip = first_crumb(&parts.iter().map(|p| title(p)).collect::<Vec<_>>(), width);
+        // In the space view the tab already says so: the segments are just the folder names.
+        let name = |p: &Path| title(usage_of(p).as_deref().unwrap_or(p));
+        let skip = first_crumb(&parts.iter().map(|p| name(p)).collect::<Vec<_>>(), width);
         // The arrow with air on the sides: glued to the crumb, the hover highlight touched it.
         let arrow = || div().flex().flex_none().items_center().px(px(4.0)).child(lucide(Lucide::ChevronRight, 14.0).text_color(rgb(p.dim)));
         let mut field = field;
         for (i, part) in parts.iter().enumerate().skip(skip.saturating_sub(1)) {
-            let label = if i < skip { "…".to_owned() } else { title(part) };
+            let label = if i < skip { "…".to_owned() } else { name(part) };
             if i > 0 && i >= skip {
                 field = field.child(arrow());
             }
@@ -1506,7 +1518,7 @@ impl Explorer {
         let navigation = [
             (SharedString::from("back"), tab.pos > 0, Lucide::ChevronLeft, SharedString::from(hint(tr("Back", "Atrás"), "back")), Action::Back),
             (SharedString::from("forward"), tab.pos + 1 < tab.history.len(), Lucide::ChevronRight, SharedString::from(hint(tr("Forward", "Adelante"), "forward")), Action::Forward),
-            (SharedString::from("up"), !is_virtual(tab.path()), Lucide::ChevronUp, SharedString::from(hint(tr("Up", "Subir"), "up")), Action::Up),
+            (SharedString::from("up"), !is_virtual(tab.path()) || usage_of(tab.path()).is_some(), Lucide::ChevronUp, SharedString::from(hint(tr("Up", "Subir"), "up")), Action::Up),
             (SharedString::from("reload"), true, Lucide::RotateCw, SharedString::from(hint(tr("Refresh", "Actualizar"), "reload")), Action::Reload),
         ];
         let button = |(id, enabled, icon, tip, action): (SharedString, bool, Lucide, SharedString, Action), cx: &mut Context<Self>| {
@@ -2386,6 +2398,9 @@ impl Explorer {
         if is_this_pc(&self.app.dir()) && !searching_now {
             return self.this_pc(p, cx);
         }
+        if let Some(folder) = usage_of(&self.app.dir()).filter(|_| !searching_now) {
+            return self.usage_view(folder, window, p, cx);
+        }
         // The list rises on folder change. Without animations, t is 1 from the start.
         let t = (self.app.changed.elapsed().as_secs_f32() / (self.animation * 1.4).max(0.001)).min(1.0);
         if t < 1.0 {
@@ -2568,6 +2583,19 @@ impl Explorer {
             }
         } else if is_settings(&self.app.dir()) {
             tr("Settings", "Configuración").to_owned()
+        } else if let Some(folder) = usage_of(&self.app.dir()) {
+            self.app.usage.as_ref().and_then(|scan| {
+                let tree = scan.tree();
+                let at = tree.find(&folder)?;
+                let mut text = trf!("{} in {} files", "{} en {} archivos", format_size(tree.size(at)), thousands(tree.files as usize));
+                if tree.unread > 0 {
+                    text += &trf!(", {} folders could not be read", ", {} carpetas no se pudieron leer", thousands(tree.unread as usize));
+                }
+                if scan.stopped() {
+                    text += tr(", stopped halfway", ", detenido a medias");
+                }
+                Some(text)
+            }).unwrap_or_default()
         } else if is_this_pc(&self.app.dir()) {
             trf!("{} drives", "{} unidades", self.app.volumes.lock().map_or(0, |v| v.len()))
         } else if selected > 0 {
@@ -2586,6 +2614,7 @@ impl Explorer {
             .text_size(px(11.5))
             .text_color(rgb(p.dim))
             .child(text)
+            .children(self.stop_scan_button(p, cx))
             .child(div().flex_1())
             .child(self.actions(selected, p, cx).text_color(rgb(p.text)));
         bar

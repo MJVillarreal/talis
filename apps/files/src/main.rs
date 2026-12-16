@@ -15,6 +15,7 @@ mod system;
 mod tags;
 mod tray;
 mod ui;
+mod usage;
 mod zips;
 
 use talis_shared::{i18n, setup, theme, update};
@@ -225,6 +226,9 @@ fn date_label(then: jiff::civil::DateTime, today: jiff::civil::Date) -> String {
 }
 
 fn title(path: &Path) -> String {
+    if let Some(folder) = usage_of(path) {
+        return trf!("Space: {}", "Espacio: {}", title(&folder));
+    }
     // The virtual locations are identified by their English name and shown in the user's language.
     for (id, spanish) in [(THIS_PC, "Este equipo"), (SETTINGS, "Configuración"), (TRASH, "Papelera")] {
         if path == Path::new(id) {
@@ -462,6 +466,10 @@ enum Action {
     /// Launches a custom command (its `id` in config.toml) with the selection.
     RunCommand(String),
     OpenSettings,
+    /// See what takes up the space of a folder.
+    ShowUsage(PathBuf),
+    /// Go to the folder of something, with it selected.
+    Reveal(PathBuf),
     /// Search the whole computer (with the index) and put the cursor in the search box.
     SearchEverywhere,
     /// Switches between searching only here or the whole computer.
@@ -567,6 +575,10 @@ struct App {
     favorites: Vec<PathBuf>,
     /// Last reordering: when and the previous order, to slide the rows.
     reordered: Option<(Instant, Vec<PathBuf>)>,
+    /// The disk usage walk, kept while some tab may go back to it.
+    usage: Option<usage::Scan>,
+    /// What to select when the list being loaded arrives.
+    reveal: Option<PathBuf>,
     /// Another launch asked this window to come to the front.
     front: bool,
     /// User settings (`config.toml`); reloaded by itself when the file changes.
@@ -661,6 +673,17 @@ fn is_settings(path: &Path) -> bool {
     path == Path::new(SETTINGS)
 }
 
+/// What takes up the space of a folder: `usage:` and its path, one more location to go to and back from.
+const USAGE: &str = "usage:";
+
+fn usage_of(path: &Path) -> Option<PathBuf> {
+    path.to_str()?.strip_prefix(USAGE).map(PathBuf::from)
+}
+
+fn usage_at(path: &Path) -> PathBuf {
+    PathBuf::from(format!("{USAGE}{}", path.display()))
+}
+
 /// The recycle bin, also virtual.
 const TRASH: &str = "Recycle Bin";
 
@@ -675,7 +698,7 @@ fn in_trash(path: &Path) -> bool {
 
 /// Locations that are not real folders.
 fn is_virtual(path: &Path) -> bool {
-    is_this_pc(path) || is_settings(path) || is_trash(path)
+    is_this_pc(path) || is_settings(path) || is_trash(path) || usage_of(path).is_some()
 }
 
 #[derive(Clone)]
@@ -806,6 +829,8 @@ impl App {
             places: places(&default_favorites()),
             favorites: default_favorites(),
             reordered: None,
+            usage: None,
+            reveal: None,
             front: false,
             config_stamp: config_stamp(),
             config_watch: None,
@@ -1013,6 +1038,7 @@ impl App {
             "preview" => Action::Preview,
             "deep_search" => Action::DeepSearch,
             "settings" => Action::OpenSettings,
+            "disk_usage" => Action::ShowUsage(self.dir()),
             "search_everywhere" => Action::SearchEverywhere,
             "split_view" => Action::ToggleSplit,
             _ => return None,
@@ -1226,6 +1252,21 @@ impl App {
 
     fn load(&mut self) {
         let dir = self.dir();
+        let shown = self.tabs.iter().any(|t| t.history.iter().any(|p| usage_of(p).is_some()));
+        if !shown && self.other.is_none() {
+            self.usage = None;
+        }
+        if let Some(target) = usage_of(&dir) {
+            if !self.usage.as_ref().is_some_and(|s| target.starts_with(&s.root)) {
+                let wake = self.wake.clone();
+                self.usage = Some(usage::Scan::start(target, move || wake.ping()));
+            }
+            (self.deep, self.loading, self.error, self.watch) = (None, None, None, None);
+            self.entries.clear();
+            self.selected.clear();
+            self.address_stale = true;
+            return;
+        }
         if is_settings(&dir) {
             // There is no folder to list.
             (self.deep, self.loading, self.error) = (None, None, None);
@@ -1290,6 +1331,12 @@ impl App {
         if std::mem::take(&mut self.fresh) {
             self.changed = Instant::now();
             self.scroll_to = Some(0);
+        }
+        if let Some(path) = self.reveal.take() {
+            if let Some(row) = self.visible().iter().position(|&i| self.entries[i].path == path) {
+                (self.anchor, self.cursor, self.scroll_to) = (row, row, Some(row));
+                self.selected.insert(path);
+            }
         }
     }
 
@@ -1407,6 +1454,9 @@ impl App {
 
     /// ZIPs are read-only; warns and returns `true` if the folder is inside one.
     fn read_only(&mut self, dir: &Path) -> bool {
+        if usage_of(dir).is_some() {
+            return true;
+        }
         if in_trash(dir) {
             self.dialog = Some(Dialog::Message(tr("In the recycle bin you can only restore or delete. To send something there, press Del.", "En la papelera solo se puede restaurar o eliminar. Para mandar algo ahí, usa Supr.").to_owned()));
             return true;
@@ -1671,7 +1721,9 @@ impl App {
             }
             Action::Up => {
                 let dir = self.dir();
-                if !is_virtual(&dir) {
+                if let Some(folder) = usage_of(&dir) {
+                    self.navigate(folder.parent().map_or_else(|| PathBuf::from(THIS_PC), usage_at));
+                } else if !is_virtual(&dir) {
                     // From a drive root you go up to "This PC".
                     self.navigate(dir.parent().map_or_else(|| PathBuf::from(THIS_PC), Path::to_path_buf));
                 }
@@ -1680,6 +1732,9 @@ impl App {
                 self.places = places(&self.favorites);
                 self.refresh_volumes();
                 self.spin = Some(Instant::now());
+                if usage_of(&self.dir()).is_some() {
+                    self.usage = None;
+                }
                 self.load();
             }
             Action::OpenInWindow(path) => {
@@ -1691,6 +1746,13 @@ impl App {
             Action::ShellInvoke(id) => self.shell_invoke = Some(id),
             Action::RunCommand(id) => self.run_command(&id),
             Action::OpenSettings => self.navigate(PathBuf::from(SETTINGS)),
+            Action::ShowUsage(folder) => self.navigate(usage_at(&folder)),
+            Action::Reveal(path) => {
+                if let Some(parent) = path.parent() {
+                    self.navigate(parent.to_path_buf());
+                    self.reveal = Some(path);
+                }
+            }
             Action::ShowTag(color) => self.show_list(extras::Shown::Tag(color)),
             Action::ShowRecent => self.show_list(extras::Shown::Recent),
             Action::PinRecent(show) => self.hide_recent = !show,

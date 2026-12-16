@@ -41,6 +41,9 @@ blue `#4A80E8`, purple `#9D6CE8`.
 **Launcher commands** (`theme::BADGE_*`, the same in both themes): shut down red, restart yellow, lock blue,
 sleep moon blue; each a filled rounded square with its drawing.
 
+**Disk usage chart** (`theme::CHART`, the same in both themes): eight hues, one per slice of the first ring, shared
+with its row in the list; each outer ring is mixed a bit more with `surface`, and `surface` separates the slices.
+
 Outside the palette on purpose: the folder and file drawings (`theme.rs`), which are illustrations.
 
 ## Type
