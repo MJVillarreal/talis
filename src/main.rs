@@ -4,6 +4,7 @@ mod cloud;
 mod config;
 mod extras;
 mod git;
+mod i18n;
 mod index;
 mod launcher;
 mod ops;
@@ -19,6 +20,7 @@ mod update;
 mod ui;
 mod zips;
 
+use i18n::{tr, trf};
 use std::{
     collections::{HashMap, HashSet},
     os::windows::process::CommandExt,
@@ -38,7 +40,7 @@ struct Entry {
     is_dir: bool,
     hidden: bool,
     size: u64,
-    /// Si está en OneDrive: solo en la nube o también aquí.
+    /// Whether it is in OneDrive: online only or also here.
     cloud: Option<cloud::State>,
     modified: Option<SystemTime>,
 }
@@ -46,13 +48,13 @@ struct Entry {
 impl Entry {
     fn kind(&self) -> String {
         if self.is_dir {
-            return "Carpeta".into();
+            return tr("Folder", "Carpeta").into();
         }
         match self.path.extension() {
-            Some(e) if e.eq_ignore_ascii_case("lnk") => "Acceso directo".into(),
-            Some(e) if e.eq_ignore_ascii_case("exe") => "Aplicación".into(),
-            Some(e) => format!("Archivo {}", e.to_string_lossy().to_uppercase()),
-            None => "Archivo".into(),
+            Some(e) if e.eq_ignore_ascii_case("lnk") => tr("Shortcut", "Acceso directo").into(),
+            Some(e) if e.eq_ignore_ascii_case("exe") => tr("Application", "Aplicación").into(),
+            Some(e) => trf!("{} File", "Archivo {}", e.to_string_lossy().to_uppercase()),
+            None => tr("File", "Archivo").into(),
         }
     }
 
@@ -81,7 +83,7 @@ impl From<fs::DirEntry> for Entry {
         let meta = e.metadata().ok();
         Entry {
             name: e.file_name().to_string_lossy().into_owned(),
-            // Consultar el disco solo en enlaces: el listado ya dice si es carpeta.
+            // Query the disk only for links: the listing already says whether it is a folder.
             is_dir: match &meta {
                 Some(m) if !m.file_type().is_symlink() => m.is_dir(),
                 _ => path.is_dir(),
@@ -95,12 +97,12 @@ impl From<fs::DirEntry> for Entry {
     }
 }
 
-// Se llama desde otro hilo: una carpeta de red lenta no congela la ventana.
+// Called from another thread: a slow network folder does not freeze the window.
 fn read_entries(dir: &Path) -> std::io::Result<Vec<Entry>> {
     Ok(fs::read_dir(dir)?.filter_map(Result::ok).map(Entry::from).collect())
 }
 
-/// Qué pestaña sigue siendo la actual al pasar la de `from` a `to`.
+/// Which tab is still the current one after moving `from` to `to`.
 fn moved_index(current: usize, from: usize, to: usize) -> usize {
     if current == from {
         to
@@ -122,25 +124,25 @@ enum Group {
 }
 
 impl Group {
-    const ALL: [(Group, &str); 4] = [(Group::None, "Nada"), (Group::Kind, "Tipo"), (Group::Date, "Fecha"), (Group::Size, "Tamaño")];
+    const ALL: [(Group, &str, &str); 4] = [(Group::None, "None", "Nada"), (Group::Kind, "Type", "Tipo"), (Group::Date, "Date", "Fecha"), (Group::Size, "Size", "Tamaño")];
 
-    /// El grupo de `e`: su orden entre los grupos y su título.
+    /// The group of `e`: its order among the groups and its title.
     fn of(self, e: &Entry, today: jiff::civil::Date) -> (u8, String) {
         let fixed = |rank: u8, name: &str| (rank, name.to_owned());
         match self {
             Group::None => fixed(0, ""),
             Group::Kind => (u8::from(!e.is_dir), e.kind()),
-            Group::Size if e.is_dir => fixed(0, "Carpetas"),
+            Group::Size if e.is_dir => fixed(0, tr("Folders", "Carpetas")),
             Group::Size => match e.size {
-                s if s >= 1 << 30 => fixed(1, "Más de 1 GB"),
-                s if s >= 100 << 20 => fixed(2, "De 100 MB a 1 GB"),
-                s if s >= 1 << 20 => fixed(3, "De 1 a 100 MB"),
-                _ => fixed(4, "Menos de 1 MB"),
+                s if s >= 1 << 30 => fixed(1, tr("Over 1 GB", "Más de 1 GB")),
+                s if s >= 100 << 20 => fixed(2, tr("100 MB to 1 GB", "De 100 MB a 1 GB")),
+                s if s >= 1 << 20 => fixed(3, tr("1 to 100 MB", "De 1 a 100 MB")),
+                _ => fixed(4, tr("Under 1 MB", "Menos de 1 MB")),
             },
             Group::Date => {
                 match e.modified.and_then(local_date) {
                     Some(day) => date_group(day, today),
-                    None => fixed(6, "Sin fecha"),
+                    None => fixed(6, tr("No date", "Sin fecha")),
                 }
             }
         }
@@ -150,23 +152,23 @@ impl Group {
 fn date_group(day: jiff::civil::Date, today: jiff::civil::Date) -> (u8, String) {
     let week = today.checked_sub(jiff::Span::new().days(6)).unwrap_or(today);
     let (rank, name) = if day >= today {
-        (0, "Hoy")
+        (0, tr("Today", "Hoy"))
     } else if today.yesterday().ok() == Some(day) {
-        (1, "Ayer")
+        (1, tr("Yesterday", "Ayer"))
     } else if day >= week {
-        (2, "Últimos 7 días")
+        (2, tr("Last 7 days", "Últimos 7 días"))
     } else if (day.year(), day.month()) == (today.year(), today.month()) {
-        (3, "Este mes")
+        (3, tr("This month", "Este mes"))
     } else if day.year() == today.year() {
-        (4, "Este año")
+        (4, tr("This year", "Este año"))
     } else {
-        (5, "Antes")
+        (5, tr("Earlier", "Antes"))
     };
     (rank, name.to_owned())
 }
 
-/// `needle` (ya en minúsculas) está en `name`, sin distinguir mayúsculas. Se llama por cada elemento en
-/// cada fotograma: lo normal (ASCII, o nada escrito) no reserva memoria.
+/// `needle` (already lowercase) is in `name`, case-insensitive. It is called for every item on
+/// every frame: the usual case (ASCII, or nothing typed) does not allocate.
 fn name_matches(name: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
@@ -191,7 +193,7 @@ fn format_size(bytes: u64) -> String {
     }
 }
 
-/// El día, en la hora de este equipo.
+/// The day, in this computer's time.
 fn local_date(time: SystemTime) -> Option<jiff::civil::Date> {
     jiff::Timestamp::try_from(time).ok().map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).datetime().date())
 }
@@ -204,15 +206,16 @@ fn format_date(time: Option<SystemTime>) -> String {
     }
 }
 
-/// "Hoy, 23:15", "Ayer, 09:02", "5 dic, 23:09" y, de otros años, "5 dic 2025".
+/// "Today, 23:15", "Yesterday, 09:02", "5 Dec, 23:09" and, for other years, "5 Dec 2025".
 fn date_label(then: jiff::civil::DateTime, today: jiff::civil::Date) -> String {
-    const MONTHS: [&str; 12] = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+    const MONTHS: [(&str, &str); 12] = [("Jan", "ene"), ("Feb", "feb"), ("Mar", "mar"), ("Apr", "abr"), ("May", "may"), ("Jun", "jun"), ("Jul", "jul"), ("Aug", "ago"), ("Sep", "sep"), ("Oct", "oct"), ("Nov", "nov"), ("Dec", "dic")];
     let (date, time) = (then.date(), format!("{:02}:{:02}", then.hour(), then.minute()));
-    let month = MONTHS[date.month() as usize - 1];
+    let (en, es) = MONTHS[date.month() as usize - 1];
+    let month = tr(en, es);
     if date == today {
-        format!("Hoy, {time}")
+        trf!("Today, {time}", "Hoy, {time}")
     } else if today.yesterday().ok() == Some(date) {
-        format!("Ayer, {time}")
+        trf!("Yesterday, {time}", "Ayer, {time}")
     } else if date.year() == today.year() {
         format!("{} {month}, {time}", date.day())
     } else {
@@ -221,6 +224,12 @@ fn date_label(then: jiff::civil::DateTime, today: jiff::civil::Date) -> String {
 }
 
 fn title(path: &Path) -> String {
+    // The virtual locations are identified by their English name and shown in the user's language.
+    for (id, spanish) in [(THIS_PC, "Este equipo"), (SETTINGS, "Configuración"), (TRASH, "Papelera")] {
+        if path == Path::new(id) {
+            return tr(id, spanish).to_owned();
+        }
+    }
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
@@ -251,12 +260,12 @@ enum Dialog {
     Rename(PathBuf, String),
     NewFolder(String),
     Delete(Vec<PathBuf>),
-    /// Borrar para siempre lo que está en la papelera.
+    /// Delete for good what is in the recycle bin.
     Purge(Vec<PathBuf>),
     Message(String),
-    /// Origen, destino, si se mueve y cuántos nombres ya existen.
+    /// Source, destination, whether it moves and how many names already exist.
     Conflict(Vec<PathBuf>, PathBuf, bool, usize),
-    /// El tamaño de las carpetas se calcula en otro hilo.
+    /// Folder sizes are computed on another thread.
     Properties(PathBuf, Arc<ops::Progress>),
     BulkRename(Vec<PathBuf>, String),
 }
@@ -268,34 +277,34 @@ enum Policy {
     KeepBoth,
 }
 
-/// Un PDF a la vista: sus páginas se dibujan según se necesitan, y las que quedan lejos se sueltan.
+/// A PDF in view: its pages are drawn as needed, and those left far away are dropped.
 struct DocView {
     doc: extras::Document,
-    /// La imagen de cada página, si está cargada.
+    /// The image of each page, if loaded.
     pages: Vec<Option<Arc<RenderImage>>>,
     scroll: gpui::ScrollHandle,
-    /// Páginas ya pedidas al hilo que las dibuja (en orden de urgencia).
+    /// Pages already asked of the drawing thread (in order of urgency).
     requested: Vec<usize>,
-    /// Las páginas que se mantienen cargadas (primera, última): lo que llega fuera de ahí se tira.
+    /// The pages kept loaded (first, last): what arrives outside them is thrown away.
     keep: (usize, usize),
 }
 
-/// Un texto a la vista: sus líneas, y el lector que trae más cuando te acercas al final de lo cargado.
+/// A text in view: its lines, and the loader that brings more as you near the end of what is loaded.
 struct TextView {
     text: String,
-    /// Inicio y largo de cada línea dentro de `text`.
+    /// Start and length of each line inside `text`.
     lines: Vec<(u32, u32)>,
-    /// Cuál es la más larga (para el ancho del desplazamiento horizontal).
+    /// Which one is longest (for the width of the horizontal scroll).
     longest: usize,
     loader: Option<extras::TextLoader>,
-    /// Ya se pidió el siguiente tramo y aún no llegó.
+    /// The next chunk was asked for and has not arrived yet.
     requested: bool,
-    /// No hay más que leer (fin del archivo o tope de memoria).
+    /// There is nothing more to read (end of file or memory cap).
     done: bool,
     scroll: gpui::UniformListScrollHandle,
 }
 
-/// Lo máximo que se carga de un archivo de texto; más allá, la vista es parcial.
+/// The most that is loaded of a text file; beyond that, the view is partial.
 const TEXT_CAP: usize = 48 << 20;
 
 impl TextView {
@@ -313,7 +322,7 @@ impl TextView {
         view
     }
 
-    /// Añade un tramo: se guardan los inicios de sus líneas (sin el salto de línea).
+    /// Appends a chunk: the starts of its lines are stored (without the line break).
     fn append(&mut self, chunk: &str) {
         let base = self.text.len();
         self.text.push_str(chunk);
@@ -343,13 +352,13 @@ impl TextView {
     }
 }
 
-/// Un libro de cálculo a la vista: la hoja elegida y las que ya se leyeron.
+/// A spreadsheet in view: the chosen sheet and those already read.
 struct SheetView {
     book: extras::Workbook,
     names: Option<Vec<String>>,
     current: usize,
     sheets: std::collections::HashMap<usize, Arc<extras::Sheet>>,
-    /// La hoja pedida y aún no recibida.
+    /// The sheet asked for and not yet received.
     requested: Option<usize>,
     scroll: gpui::UniformListScrollHandle,
 }
@@ -360,58 +369,58 @@ enum Shown {
     Pages(Vec<Arc<RenderImage>>),
     Document(DocView),
     Text(TextView),
-    /// Imagen animada.
+    /// Animated image.
     Frames(Arc<RenderImage>),
-    /// El reproductor se crea al dibujar, cuando ya se sabe dónde va.
+    /// The player is created when drawing, once it is known where it goes.
     Media(PathBuf, Option<player::Player>),
     Nothing(&'static str),
 }
 
 struct Quick {
-    /// Para animar la entrada y la salida.
+    /// To animate the entry and exit.
     opened: Instant,
     closing: Option<Instant>,
     path: PathBuf,
     result: mpsc::Receiver<extras::Preview>,
     shown: Shown,
-    /// La animación completa de un GIF o WebP, que llega después de su primer fotograma.
+    /// The full animation of a GIF or WebP, which arrives after its first frame.
     later: Option<mpsc::Receiver<Arc<RenderImage>>>,
 }
 
-/// Resultado de un trabajo en otro hilo.
+/// Result of a job on another thread.
 #[derive(Default)]
 struct Done {
     errors: Vec<String>,
-    /// Pares (ruta actual, ruta anterior) que Ctrl+Z puede devolver.
+    /// Pairs (current path, previous path) that Ctrl+Z can put back.
     moved: Vec<(PathBuf, PathBuf)>,
-    /// Lo que Ctrl+Z devolvió a su sitio (de, a): sus etiquetas vuelven con ello.
+    /// What Ctrl+Z put back (from, to): their tags return with them.
     retag: Vec<(PathBuf, PathBuf)>,
-    /// Extraídos de un ZIP, para dejar en el portapapeles o para abrir.
+    /// Extracted from a ZIP, to leave on the clipboard or to open.
     clipboard: Vec<PathBuf>,
     open: Vec<PathBuf>,
 }
 
-/// Lo que pide la interfaz.
+/// What the interface asks for.
 #[derive(Clone)]
 enum Action {
-    /// Descargar e instalar la versión nueva, y reabrir.
+    /// Download and install the new version, and reopen.
     Update,
-    /// Ver todo lo que lleva la etiqueta de este color.
+    /// See everything that carries the tag of this color.
     ShowTag(usize),
-    /// Ver los archivos abiertos hace poco.
+    /// See the recently opened files.
     ShowRecent,
-    /// Mostrar u ocultar "Recientes" en el panel lateral.
+    /// Show or hide "Recent" in the sidebar.
     PinRecent(bool),
-    /// Comprimir en un formato que no es ZIP (su extensión).
+    /// Compress into a format other than ZIP (its extension).
     CompressAs(&'static str),
-    /// Cambiar de sitio una pestaña (de, a).
+    /// Move a tab (from, to).
     MoveTab(usize, usize),
-    /// Sacar una pestaña a una ventana nueva.
+    /// Pull a tab out into a new window.
     DetachTab(usize),
     GroupBy(Group),
-    /// Poner (o quitar) la etiqueta a lo seleccionado.
+    /// Put (or remove) the tag on the selection.
     Tag(Option<usize>),
-    /// Las imágenes seleccionadas, a esta extensión.
+    /// The selected images, to this extension.
     Convert(&'static str),
     Go(PathBuf),
     Activate(PathBuf),
@@ -447,31 +456,31 @@ enum Action {
     Type(String),
     Preview,
     Compress,
-    /// Ejecuta una orden del menú de Windows (la de ese número).
+    /// Runs a Windows menu command (the one with that number).
     ShellInvoke(u32),
-    /// Lanza un comando propio (el `id` de config.toml) con lo seleccionado.
+    /// Launches a custom command (its `id` in config.toml) with the selection.
     RunCommand(String),
     OpenSettings,
-    /// Buscar en todo el equipo (con el índice) y poner el cursor en la caja de búsqueda.
+    /// Search the whole computer (with the index) and put the cursor in the search box.
     SearchEverywhere,
-    /// Cambia entre buscar solo aquí o en todo el equipo.
+    /// Switches between searching only here or the whole computer.
     ToggleSearchScope,
     OpenInWindow(PathBuf),
     ExtractHere,
     Pin(PathBuf),
     Unpin(PathBuf),
-    /// Mueve el primero a la posición del segundo.
+    /// Moves the first to the position of the second.
     MoveFavorite(PathBuf, PathBuf),
     ResetFavorites,
-    /// Abre o cierra la vista dividida (dos paneles, cada uno con su carpeta, selección y pestañas).
+    /// Opens or closes the split view (two panes, each with its folder, selection and tabs).
     ToggleSplit,
-    /// Devolver lo seleccionado de la papelera a su sitio.
+    /// Put what is selected in the recycle bin back.
     Restore,
     EmptyTrash,
 }
 
-/// El estado propio de un panel de la vista dividida. El del panel activo vive en los campos de `App`;
-/// el del otro, aquí. Al pasar de uno a otro se intercambian (`App::swap_pane`).
+/// The state of one pane of the split view. The active pane's lives in the fields of `App`;
+/// the other's, here. Switching from one to the other swaps them (`App::swap_pane`).
 struct Pane {
     tabs: Vec<Tab>,
     current: usize,
@@ -491,12 +500,12 @@ struct Pane {
     loading: Option<mpsc::Receiver<std::io::Result<Vec<Entry>>>>,
     fresh: bool,
     error: Option<String>,
-    /// Ancho en el que se dibuja su lista (decide qué columnas caben).
+    /// Width its list is drawn at (decides which columns fit).
     view_width: f32,
 }
 
 impl Pane {
-    /// Un panel recién abierto en `dir` (se lista al activarse por primera vez).
+    /// A freshly opened pane at `dir` (listed when first activated).
     fn at(dir: PathBuf, sort: (Sort, bool)) -> Pane {
         Pane {
             tabs: vec![Tab { history: vec![dir], pos: 0 }],
@@ -523,10 +532,10 @@ impl Pane {
 }
 
 struct App {
-    /// El otro panel de la vista dividida, si está abierta, y cuál es el que está en los campos de `App`.
+    /// The other pane of the split view, if open, and which one is in the fields of `App`.
     other: Option<Pane>,
     active: usize,
-    /// Ancho en el que se dibuja la lista del panel activo.
+    /// Width the active pane's list is drawn at.
     view_width: f32,
     tabs: Vec<Tab>,
     current: usize,
@@ -536,44 +545,44 @@ struct App {
     cursor: usize,
     scroll_to: Option<usize>,
     editing_address: bool,
-    /// Cuándo cambió la carpeta a la vista, para animar su entrada.
+    /// When the folder in view changed, to animate its entry.
     changed: Instant,
-    /// Cuándo se pulsó actualizar, para girar su icono.
+    /// When refresh was pressed, to spin its icon.
     spin: Option<Instant>,
-    /// Discos de "Este equipo", rellenados desde el hilo que lista.
+    /// Drives of "This PC", filled from the listing thread.
     volumes: Arc<std::sync::Mutex<Vec<Volume>>>,
-    /// Lo que hay en la papelera, para restaurarlo o borrarlo.
+    /// What is in the recycle bin, to restore or delete it.
     trash: Arc<std::sync::Mutex<recycle::Items>>,
     focus_address: bool,
     search: String,
-    /// Los campos de texto se ponen al día al dibujar.
+    /// Text inputs are brought up to date when drawing.
     address_stale: bool,
     clear_search: bool,
     error: Option<String>,
     sort: (Sort, bool),
     show_hidden: bool,
     places: Vec<(Icon, String, PathBuf)>,
-    /// Carpetas fijadas en Favoritos, en su orden.
+    /// Folders pinned in Favorites, in order.
     favorites: Vec<PathBuf>,
-    /// Último reordenamiento: cuándo y el orden anterior, para deslizar las filas.
+    /// Last reordering: when and the previous order, to slide the rows.
     reordered: Option<(Instant, Vec<PathBuf>)>,
-    /// Otra apertura pidió que esta ventana pase al frente.
+    /// Another launch asked this window to come to the front.
     front: bool,
-    /// Configuración del usuario (`config.toml`); se recarga sola al cambiar el archivo.
+    /// User settings (`config.toml`); reloaded by itself when the file changes.
     config: config::Config,
     config_stamp: Option<SystemTime>,
     config_watch: Option<extras::Watch>,
-    /// La configuración cambió y la interfaz debe aplicarla (tema, animaciones...).
+    /// The settings changed and the interface must apply them (theme, animations...).
     config_applied: bool,
-    /// Las órdenes de Windows para lo que está seleccionado con el botón derecho, y el objeto de la
-    /// shell que las ejecuta (ha de seguir vivo hasta elegir una).
+    /// The Windows commands for what was right-clicked, and the shell object that runs them
+    /// (it must stay alive until one is chosen).
     shell: Option<shellmenu::ShellMenu>,
     shell_items: Vec<shellmenu::Entry>,
-    /// Selección para la que se calcularon `shell` y `shell_items`.
+    /// Selection `shell` and `shell_items` were computed for.
     shell_for: Vec<PathBuf>,
-    /// Orden elegida: se ejecuta en el siguiente repintado, fuera de cualquier préstamo interno.
+    /// Chosen command: run on the next repaint, outside any internal borrow.
     shell_invoke: Option<u32>,
-    /// El menú "Nuevo" de Windows para la carpeta que se ve, y sus entradas (para el menú del hueco).
+    /// The Windows "New" menu for the folder in view, and its entries (for the background menu).
     shell_new: Option<shellmenu::ShellMenu>,
     shell_new_items: Vec<shellmenu::Entry>,
     shell_new_for: Option<PathBuf>,
@@ -583,59 +592,59 @@ struct App {
     grid_cols: usize,
     thumbs: extras::Thumbs,
     deep: Option<extras::Search>,
-    /// Índice de nombres de todo el equipo (si está activado en la configuración).
+    /// Index of the names of the whole computer (if enabled in the settings).
     tags: tags::Tags,
     index: Option<index::Index>,
     update: Arc<Mutex<update::State>>,
     group: Group,
     hide_recent: bool,
-    /// Ventana con una sola pestaña sacada de otra: no guarda su estado.
+    /// Window with a single tab pulled out of another: it does not save its state.
     solo: bool,
-    /// Estado de Git de cada carpeta abierta (lo llenan otros hilos).
+    /// Git status of each open folder (filled by other threads).
     git: Arc<Mutex<HashMap<PathBuf, Arc<HashMap<String, git::State>>>>>,
-    /// Se buscó mientras el índice se construía: hay que repetir la búsqueda cuando esté.
+    /// A search was made while the index was being built: it must be repeated when ready.
     index_pending: bool,
-    /// La caja de búsqueda busca en todo el equipo en vez de en esta carpeta.
+    /// The search box searches the whole computer instead of this folder.
     search_everywhere: bool,
     focus_search: bool,
-    /// Cuándo empezó la búsqueda en marcha (para girar el icono de la caja).
+    /// When the running search started (to spin the icon in the box).
     search_since: Option<Instant>,
     watch: Option<extras::Watch>,
     reloaded: Instant,
-    /// Ya hay un aviso programado para refrescar más tarde.
+    /// A later refresh is already scheduled.
     waiting: bool,
     typed: (String, Instant),
     wake: Wake,
-    /// Listado de la carpeta que llega desde otro hilo.
+    /// Folder listing arriving from another thread.
     loading: Option<mpsc::Receiver<std::io::Result<Vec<Entry>>>>,
-    /// La próxima lista es de una carpeta recién abierta: arriba y con animación.
+    /// The next list is of a just opened folder: top and animated.
     fresh: bool,
     quick: Option<Quick>,
     icon_size: f32,
-    /// Carpeta sobre la que se está esperando al arrastrar.
+    /// Folder being hovered while dragging.
     spring: Option<(PathBuf, Instant)>,
     dialog: Option<Dialog>,
-    /// Diálogo ya resuelto que se está cerrando.
+    /// Dialog already answered that is closing.
     fading: Option<(Dialog, Instant)>,
     dialog_opened: Option<Instant>,
-    /// Lo que se está yendo de la lista antes de ir a la papelera.
+    /// What is leaving the list before going to the recycle bin.
     leaving: Option<(Vec<PathBuf>, Instant)>,
-    /// Lo que sale se está restaurando (se va hacia la izquierda) en vez de eliminando.
+    /// What leaves is being restored (goes left) instead of deleted.
     restoring: bool,
-    /// Texturas que ya no se usan.
+    /// Textures no longer used.
     garbage: Vec<Arc<RenderImage>>,
     copy_text: Option<String>,
     quit: bool,
 }
 
-/// Segundos que tarda en salir lo eliminado y en cerrarse su hueco.
+/// Seconds it takes for what is deleted to leave and its gap to close.
 const SLIDE: f32 = 0.22;
 const COLLAPSE: f32 = 0.18;
 
-/// Ubicación virtual con todos los discos. No es una carpeta real.
-const THIS_PC: &str = "Este equipo";
+/// Virtual location with all the drives. Not a real folder.
+const THIS_PC: &str = "This PC";
 
-/// Marca de tiempo del archivo de configuración, para saber si cambió.
+/// Timestamp of the settings file, to know whether it changed.
 fn config_stamp() -> Option<SystemTime> {
     fs::metadata(config::file()).and_then(|m| m.modified()).ok()
 }
@@ -644,26 +653,26 @@ fn is_this_pc(path: &Path) -> bool {
     path == Path::new(THIS_PC)
 }
 
-/// La pantalla de Configuración: otra ubicación virtual, sin carpeta detrás.
-const SETTINGS: &str = "Configuración";
+/// The Settings screen: another virtual location, with no folder behind.
+const SETTINGS: &str = "Settings";
 
 fn is_settings(path: &Path) -> bool {
     path == Path::new(SETTINGS)
 }
 
-/// La papelera de reciclaje, también virtual.
-const TRASH: &str = "Papelera";
+/// The recycle bin, also virtual.
+const TRASH: &str = "Recycle Bin";
 
 fn is_trash(path: &Path) -> bool {
     path == Path::new(TRASH)
 }
 
-/// La papelera o algo que está dentro de ella: ahí no se copia, mueve ni crea nada.
+/// The recycle bin or something inside it: nothing is copied, moved or created there.
 fn in_trash(path: &Path) -> bool {
     is_trash(path) || path.components().any(|c| c.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"))
 }
 
-/// Ubicaciones que no son carpetas de verdad.
+/// Locations that are not real folders.
 fn is_virtual(path: &Path) -> bool {
     is_this_pc(path) || is_settings(path) || is_trash(path)
 }
@@ -676,7 +685,7 @@ struct Volume {
     free: u64,
 }
 
-/// Discos con su espacio. Puede tardar en unidades de red desconectadas: llamar desde otro hilo.
+/// Drives with their space. May take long on disconnected network drives: call from another thread.
 fn volumes() -> Vec<Volume> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -698,28 +707,28 @@ fn volumes() -> Vec<Volume> {
         let kind = unsafe { GetDriveTypeW(wide.as_ptr()) };
         let label = match (named && !label.is_empty(), kind) {
             (true, _) => label,
-            (_, 2) => "Unidad extraíble".to_owned(),
-            (_, 4) => "Unidad de red".to_owned(),
-            (_, 5) => "Unidad de CD".to_owned(),
-            _ => "Disco local".to_owned(),
+            (_, 2) => tr("Removable drive", "Unidad extraíble").to_owned(),
+            (_, 4) => tr("Network drive", "Unidad de red").to_owned(),
+            (_, 5) => tr("CD drive", "Unidad de CD").to_owned(),
+            _ => tr("Local disk", "Disco local").to_owned(),
         };
         let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
-        // Sin medio (lector vacío) falla y se queda en 0.
+        // Without a medium (empty reader) it fails and stays 0.
         unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
         list.push(Volume { root, name: format!("{label} ({letter}:)"), total, free: avail });
     }
     list
 }
 
-/// Carpetas del usuario que aparecen en Favoritos de serie: símbolo, nombre y subcarpeta de inicio.
-const KNOWN: [(Lucide, &str, &str); 7] = [
-    (Lucide::House, "Inicio", ""),
-    (Lucide::Monitor, "Escritorio", "Desktop"),
-    (Lucide::Download, "Descargas", "Downloads"),
-    (Lucide::FileText, "Documentos", "Documents"),
-    (Lucide::Image, "Imágenes", "Pictures"),
-    (Lucide::Music, "Música", "Music"),
-    (Lucide::Video, "Vídeos", "Videos"),
+/// User folders shown in Favorites by default: symbol, name (English, Spanish) and subfolder of the home.
+const KNOWN: [(Lucide, (&str, &str), &str); 7] = [
+    (Lucide::House, ("Home", "Inicio"), ""),
+    (Lucide::Monitor, ("Desktop", "Escritorio"), "Desktop"),
+    (Lucide::Download, ("Downloads", "Descargas"), "Downloads"),
+    (Lucide::FileText, ("Documents", "Documentos"), "Documents"),
+    (Lucide::Image, ("Pictures", "Imágenes"), "Pictures"),
+    (Lucide::Music, ("Music", "Música"), "Music"),
+    (Lucide::Video, ("Videos", "Vídeos"), "Videos"),
 ];
 
 fn known_path(folder: &str) -> Option<PathBuf> {
@@ -731,16 +740,16 @@ fn default_favorites() -> Vec<PathBuf> {
     KNOWN.iter().filter_map(|k| known_path(k.2)).filter(|p| p.is_dir()).collect()
 }
 
-/// Icono y nombre de un favorito: los de serie tienen los suyos, el resto es una carpeta.
+/// Icon and name of a favorite: the default ones have their own, the rest is a folder.
 fn favorite(path: &Path) -> (Icon, String) {
     match KNOWN.iter().find(|k| known_path(k.2).as_deref() == Some(path)) {
-        Some(k) => (Icon::Symbol(k.0), k.1.to_owned()),
+        Some(k) => (Icon::Symbol(k.0), tr(k.1.0, k.1.1).to_owned()),
         None => (Icon::Folder, title(path)),
     }
 }
 
 fn places(favorites: &[PathBuf]) -> Vec<(Icon, String, PathBuf)> {
-    // Primero los favoritos (su posición en la lista es la misma que en `favorites`) y luego las unidades.
+    // Favorites first (their position in the list is that in `favorites`), then the drives.
     let mut list: Vec<_> = favorites
         .iter()
         .map(|path| {
@@ -748,14 +757,14 @@ fn places(favorites: &[PathBuf]) -> Vec<(Icon, String, PathBuf)> {
             (icon, label, path.clone())
         })
         .collect();
-    list.push((Icon::Symbol(Lucide::Computer), THIS_PC.to_owned(), PathBuf::from(THIS_PC)));
+    list.push((Icon::Symbol(Lucide::Computer), title(Path::new(THIS_PC)), PathBuf::from(THIS_PC)));
     for letter in 'A'..='Z' {
         let drive = PathBuf::from(format!("{letter}:\\"));
         if drive.exists() {
-            list.push((Icon::Drive, format!("Disco local ({letter}:)"), drive));
+            list.push((Icon::Drive, trf!("Local disk ({letter}:)", "Disco local ({letter}:)"), drive));
         }
     }
-    list.push((Icon::Symbol(Lucide::Trash2), TRASH.to_owned(), PathBuf::from(TRASH)));
+    list.push((Icon::Symbol(Lucide::Trash2), title(Path::new(TRASH)), PathBuf::from(TRASH)));
     list
 }
 
@@ -821,7 +830,7 @@ impl App {
             active: 0,
             view_width: 800.0,
             deep: None,
-            tags: tags::Tags::load(config::file().with_file_name("etiquetas.txt")),
+            tags: tags::Tags::load(config::file().with_file_name("tags.txt")),
             index: None,
             update: Arc::default(),
             group: Group::None,
@@ -847,7 +856,7 @@ impl App {
             quit: false,
             config,
         };
-        // Vigila la carpeta de la configuración para recargarla al editar el archivo.
+        // Watches the settings folder to reload it when the file is edited.
         if let Some(dir) = config::file().parent() {
             let _ = fs::create_dir_all(dir);
             app.config_watch = extras::watch(dir, app.wake.clone());
@@ -855,7 +864,7 @@ impl App {
         app
     }
 
-    /// Recarga `config.toml` si cambió. Si está mal escrito se avisa y se conserva la anterior.
+    /// Reloads `config.toml` if it changed. If it is malformed, warns and keeps the previous one.
     fn reload_config_if_changed(&mut self) {
         if !self.config_watch.as_ref().is_some_and(|w| w.dirty.swap(false, Relaxed)) {
             return;
@@ -876,31 +885,31 @@ impl App {
         }
     }
 
-    /// Guarda la configuración (por ejemplo desde la pantalla de ajustes) y la deja aplicada.
+    /// Saves the settings (for instance from the settings screen) and leaves them applied.
     fn set_config(&mut self, config: config::Config) {
         self.config = config;
         if let Err(e) = self.config.save(&config::file()) {
-            self.dialog = Some(Dialog::Message(format!("No se pudo guardar la configuración: {e}")));
+            self.dialog = Some(Dialog::Message(trf!("Could not save the settings: {e}", "No se pudo guardar la configuración: {e}")));
         }
-        // Guardar cambia la marca del archivo: se anota para no recargar lo que acabamos de escribir.
+        // Saving changes the file timestamp: it is noted so we do not reload what we just wrote.
         self.config_stamp = config_stamp();
         self.config_applied = true;
         self.sync_index();
     }
 
-    /// La lista que se está viendo en lugar de la carpeta, si es el caso.
+    /// The list being viewed instead of the folder, if that is the case.
     fn shown(&self) -> Option<extras::Shown> {
         self.deep.as_ref().and_then(|s| s.shown)
     }
 
-    /// Muestra una etiqueta o los recientes como unos resultados de búsqueda: así todo lo que se puede hacer
-    /// con ellos (abrir, copiar, borrar…) funciona igual.
+    /// Shows a tag or the recent files as search results: that way everything that can be done
+    /// with them (open, copy, delete…) works the same.
     fn show_list(&mut self, shown: extras::Shown) {
-        // Desde la papelera (donde casi todo está prohibido) se sale antes.
+        // From the recycle bin (where almost everything is forbidden) we leave first.
         if is_trash(&self.dir()) {
             self.navigate(PathBuf::from(THIS_PC));
         }
-        // shortcut: se mira cada archivo en este hilo; con miles de etiquetados habría que hacerlo aparte.
+        // shortcut: each file is checked on this thread; with thousands tagged it should be done apart.
         let paths = match shown {
             extras::Shown::Tag(color) => self.tags.paths(color),
             extras::Shown::Recent => recent::files(60),
@@ -915,20 +924,20 @@ impl App {
         list.shown = Some(shown);
         list.done_flag().store(true, Relaxed);
         self.deep = Some(list);
-        // Los recientes van por cuándo se abrieron.
+        // Recent files go by when they were opened.
         if shown != extras::Shown::Recent {
             self.sort_entries();
         }
         self.scroll_to = Some(0);
     }
 
-    /// Suelta el índice de búsqueda si se ha apagado en la configuración. Encenderlo no lo construye:
-    /// eso pasa en la primera búsqueda en todo el equipo.
+    /// Drops the search index if it was turned off in the settings. Turning it on does not build it:
+    /// that happens on the first whole-computer search.
     fn sync_index(&mut self) {
         if self.config.general.search_index {
             return;
         }
-        // Apagado, tampoco queda en disco la lista de nombres.
+        // Off, the list of names does not stay on disk either.
         if let Some(file) = index::cache_file() {
             let _ = fs::remove_file(file);
         }
@@ -937,8 +946,8 @@ impl App {
         }
     }
 
-    /// Busca `self.search` en el índice de todo el equipo y muestra los resultados en la lista. Sin texto
-    /// (o sin índice) se vuelve a la carpeta.
+    /// Searches `self.search` in the whole-computer index and shows the results in the list. Without text
+    /// (or without index) it goes back to the folder.
     fn global_search(&mut self) {
         if self.config.general.search_index {
             let wake = self.wake.clone();
@@ -959,8 +968,8 @@ impl App {
         self.scroll_to = Some(0);
     }
 
-    /// La acción de serie con este nombre (el de config.toml). `path` es el elemento sobre el que se
-    /// pide, si lo hay; si no, el primero de la selección.
+    /// The built-in action with this name (that of config.toml). `path` is the item it is asked on,
+    /// if any; otherwise, the first of the selection.
     fn builtin_action(&self, id: &str, path: Option<&Path>) -> Option<Action> {
         let first = || path.map(Path::to_path_buf).or_else(|| self.targets().into_iter().next());
         Some(match id {
@@ -1001,7 +1010,7 @@ impl App {
         })
     }
 
-    /// Lo que hace falta saber de un elemento para decidir qué comandos y entradas de menú se le ofrecen.
+    /// What must be known of an item to decide which commands and menu entries are offered for it.
     fn subject_for(&self, path: &Path) -> config::Subject {
         let entry = self.entries.iter().find(|e| e.path == path);
         config::Subject {
@@ -1012,7 +1021,7 @@ impl App {
         }
     }
 
-    /// Lanza un comando propio con la selección (o la carpeta actual si no hay).
+    /// Launches a custom command with the selection (or the current folder if none).
     fn run_command(&mut self, id: &str) {
         let Some(command) = self.config.command(id).cloned() else {
             return;
@@ -1020,18 +1029,18 @@ impl App {
         let (selected, dir) = (self.targets(), self.dir());
         let inside_archive = selected.iter().chain([&dir]).any(|p| zips::split(p).is_some());
         if inside_archive || is_virtual(&dir) {
-            self.dialog = Some(Dialog::Message("Los comandos no se pueden lanzar dentro de un archivo comprimido ni en «Este equipo».".into()));
+            self.dialog = Some(Dialog::Message(tr("Commands cannot be run inside an archive or in \"This PC\".", "Los comandos no se pueden lanzar dentro de un archivo comprimido ni en «Este equipo».").into()));
             return;
         }
         let launch = config::expand(&command, &selected, &dir);
         let mut process = std::process::Command::new(&launch.program);
         process.args(&launch.args).current_dir(&launch.dir);
-        // Una consola abre la suya (si no, un programa de consola no tendría dónde verse); o ninguna.
+        // A console opens its own (otherwise a console program would have nowhere to show); or none.
         const CREATE_NEW_CONSOLE: u32 = 0x10;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         process.creation_flags(if launch.show_window { CREATE_NEW_CONSOLE } else { CREATE_NO_WINDOW });
         if let Err(e) = process.spawn() {
-            self.dialog = Some(Dialog::Message(format!("No se pudo ejecutar «{}»: {e}", command.name)));
+            self.dialog = Some(Dialog::Message(trf!("Could not run \"{}\": {e}", "No se pudo ejecutar «{}»: {e}", command.name)));
         }
     }
 
@@ -1043,25 +1052,23 @@ impl App {
             Sort::Size => 3,
         };
         let mut text = format!(
-            "orden={sort},{}\ncuadricula={}\nocultos={}\nactual={}\n",
+            "sort={sort},{}\ngrid={}\nhidden={}\ncurrent={}\n",
             u8::from(self.sort.1),
             u8::from(self.grid),
             u8::from(self.show_hidden),
             self.current
         );
-        text += &format!("icono={}\n", self.icon_size);
-        text += &format!("agrupar={}\n", Group::ALL.iter().position(|g| g.0 == self.group).unwrap_or(0));
+        text += &format!("icon_size={}\n", self.icon_size);
+        text += &format!("group={}\n", Group::ALL.iter().position(|g| g.0 == self.group).unwrap_or(0));
         for tab in &self.tabs {
-            text += &format!("pestaña={}\n", tab.path().display());
+            text += &format!("tab={}\n", tab.path().display());
         }
         if self.hide_recent {
-            text += "recientes=0\n";
+            text += "recent=0\n";
         }
-        text += "favoritos=1
-";
+        text += "favorites=1\n";
         for path in &self.favorites {
-            text += &format!("favorito={}
-", path.display());
+            text += &format!("favorite={}\n", path.display());
         }
         text
     }
@@ -1072,25 +1079,25 @@ impl App {
         let mut favorites: Option<Vec<PathBuf>> = None;
         for (key, value) in saved.lines().filter_map(|l| l.split_once('=')) {
             match key {
-                "orden" => {
+                "sort" => {
                     let sorts = [Sort::Name, Sort::Date, Sort::Kind, Sort::Size];
                     let (by, asc) = value.split_once(',').unwrap_or_default();
                     let by = by.parse::<usize>().ok().and_then(|i| sorts.get(i));
                     self.sort = (by.copied().unwrap_or(Sort::Name), asc != "0");
                 }
-                "cuadricula" => self.grid = value == "1",
-                "recientes" => self.hide_recent = value == "0",
-                "agrupar" => self.group = value.parse().ok().and_then(|i: usize| Group::ALL.get(i)).map_or(Group::None, |g| g.0),
-                "icono" => self.icon_size = value.parse().unwrap_or(64.0f32).clamp(48.0, 192.0),
-                "ocultos" => self.show_hidden = value == "1",
-                // Su presencia marca que la lista es la del usuario, aunque esté vacía.
-                "favoritos" => {
+                "grid" => self.grid = value == "1",
+                "recent" => self.hide_recent = value == "0",
+                "group" => self.group = value.parse().ok().and_then(|i: usize| Group::ALL.get(i)).map_or(Group::None, |g| g.0),
+                "icon_size" => self.icon_size = value.parse().unwrap_or(64.0f32).clamp(48.0, 192.0),
+                "hidden" => self.show_hidden = value == "1",
+                // Its presence marks the list as the user's own, even if empty.
+                "favorites" => {
                     favorites.get_or_insert_with(Vec::new);
                 }
-                "favorito" if Path::new(value).is_dir() => favorites.get_or_insert_with(Vec::new).push(value.into()),
-                "actual" => current = value.parse().unwrap_or(0),
-                // Las carpetas que ya no existen se omiten.
-                "pestaña" if Path::new(value).is_dir() => {
+                "favorite" if Path::new(value).is_dir() => favorites.get_or_insert_with(Vec::new).push(value.into()),
+                "current" => current = value.parse().unwrap_or(0),
+                // Folders that no longer exist are skipped.
+                "tab" if Path::new(value).is_dir() => {
                     tabs.push(Tab { history: vec![value.into()], pos: 0 });
                 }
                 _ => {}
@@ -1106,7 +1113,7 @@ impl App {
         }
     }
 
-    /// Una carpeta pasada como argumento (`talis-files.exe C:\x`) se abre en una pestaña nueva.
+    /// A folder passed as an argument (`talis-files.exe C:\x`) opens in a new tab.
     fn open_arg(&mut self) {
         let arg = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with("--"));
         let solo = std::env::args_os().any(|a| a == "--solo");
@@ -1120,7 +1127,7 @@ impl App {
         self.current = self.tabs.len() - 1;
     }
 
-    /// Intercambia el panel activo con el otro: lo que era "el actual" pasa a guardarse y viceversa.
+    /// Swaps the active pane with the other: what was "the current one" gets stored and vice versa.
     fn swap_pane(&mut self) {
         let Some(mut other) = self.other.take() else {
             return;
@@ -1133,10 +1140,10 @@ impl App {
         self.active ^= 1;
     }
 
-    /// Algo recién creado por Windows (el "Nuevo ▸"): se muestra, se selecciona y se pide su nombre.
+    /// Something just created by Windows (the "New ▸"): shown, selected and its name asked.
     fn rename_new(&mut self, path: PathBuf) {
         if path.parent() != Some(self.dir().as_path()) {
-            return; // mientras tanto se cambió de carpeta
+            return; // the folder changed meanwhile
         }
         self.load();
         self.selected.clear();
@@ -1144,7 +1151,7 @@ impl App {
         self.dialog = Some(Dialog::Rename(path.clone(), title(&path)));
     }
 
-    /// Pide a Windows el menú "Nuevo" de la carpeta actual, si el menú del hueco lo lleva.
+    /// Asks Windows for the "New" menu of the current folder, if the background menu carries it.
     fn refresh_new_menu(&mut self) {
         let dir = self.dir();
         let wanted = self.config.menu.background.iter().any(|e| e == config::NEW) && !is_virtual(&dir) && zips::split(&dir).is_none();
@@ -1153,7 +1160,7 @@ impl App {
             self.shell_new_items.clear();
             return;
         }
-        // Es el mismo para toda la carpeta: no hace falta pedirlo en cada clic derecho.
+        // It is the same for the whole folder: no need to ask on each right click.
         if self.shell_new.is_some() && self.shell_new_for.as_ref() == Some(&dir) {
             return;
         }
@@ -1162,7 +1169,7 @@ impl App {
         self.shell_new_for = Some(dir);
     }
 
-    /// Pide a Windows sus órdenes de menú para la selección. Dentro de un archivo comprimido no hay.
+    /// Asks Windows for its menu commands for the selection. Inside an archive there are none.
     fn refresh_shell(&mut self) {
         let targets = self.targets();
         if targets == self.shell_for && self.shell.is_some() {
@@ -1174,7 +1181,7 @@ impl App {
         self.shell_items = self.shell.as_ref().map(shellmenu::ShellMenu::entries).unwrap_or_default();
     }
 
-    /// Nombre y espacio de los discos, sin esperar (lo pinta el panel lateral).
+    /// Name and space of the drives, without waiting (the sidebar paints it).
     fn refresh_volumes(&self) {
         let (disks, wake) = (self.volumes.clone(), self.wake.clone());
         std::thread::spawn(move || {
@@ -1184,14 +1191,14 @@ impl App {
         });
     }
 
-    /// Las órdenes de Windows para una unidad (BitLocker, Formatear, Expulsar, Propiedades...).
+    /// The Windows commands for a drive (BitLocker, Format, Eject, Properties...).
     fn refresh_drive_shell(&mut self, root: &Path) {
         self.shell_for = vec![root.to_owned()];
         self.shell = shellmenu::ShellMenu::new(&self.shell_for);
         self.shell_items = self.shell.as_ref().map(shellmenu::ShellMenu::entries).unwrap_or_default();
     }
 
-    /// Carpetas que otras aperturas mandaron a esta ventana: cada una, en una pestaña nueva.
+    /// Folders other launches sent to this window: each one in a new tab.
     fn receive_opened(&mut self) {
         for text in system::take_inbox() {
             self.front = true;
@@ -1211,7 +1218,7 @@ impl App {
     fn load(&mut self) {
         let dir = self.dir();
         if is_settings(&dir) {
-            // No hay carpeta que listar.
+            // There is no folder to list.
             (self.deep, self.loading, self.error) = (None, None, None);
             self.entries.clear();
             self.selected.clear();
@@ -1231,7 +1238,7 @@ impl App {
         let disks = self.volumes.clone();
         let bin = self.trash.clone();
         if !is_virtual(&dir) {
-            // Aparte del listado: la carpeta sale sin esperar a Git.
+            // Apart from the listing: the folder shows without waiting for Git.
             let (cache, dir, wake) = (self.git.clone(), dir.clone(), self.wake.clone());
             std::thread::spawn(move || {
                 let found = Arc::new(git::status(&dir));
@@ -1254,7 +1261,7 @@ impl App {
                     None => read_entries(&dir),
                 }
             };
-            // Si ya se ha cambiado de carpeta, no hay quien lo reciba.
+            // If the folder already changed, there is nobody to receive it.
             let _ = tx.send(listed);
             wake.ping();
         });
@@ -1266,7 +1273,7 @@ impl App {
         };
         self.loading = None;
         self.entries = listed.unwrap_or_else(|e| {
-            self.error = Some(format!("No se puede abrir la carpeta: {e}"));
+            self.error = Some(trf!("Cannot open the folder: {e}", "No se puede abrir la carpeta: {e}"));
             Vec::new()
         });
         self.selected.retain(|p| self.entries.iter().any(|e| &e.path == p));
@@ -1277,7 +1284,7 @@ impl App {
         }
     }
 
-    /// Cómo se agrupa lo que se ve: solo la lista de una carpeta (no los iconos ni los resultados).
+    /// How what is seen gets grouped: only the list of a folder (not icons nor results).
     fn grouping(&self) -> Group {
         if self.grid || self.deep.is_some() { Group::None } else { self.group }
     }
@@ -1294,17 +1301,17 @@ impl App {
         if !asc {
             self.entries.reverse();
         }
-        // Las carpetas siempre primero.
+        // Folders always first.
         self.entries.sort_by_key(|e| !e.is_dir);
         let group = self.grouping();
         if group != Group::None {
             let today = local_date(SystemTime::now()).unwrap_or_default();
-            // Estable: dentro de cada grupo se conserva el orden anterior.
+            // Stable: within each group the previous order is kept.
             self.entries.sort_by_cached_key(|e| group.of(e, today));
         }
     }
 
-    /// Índices de `entries` que pasan el filtro, en orden de pantalla.
+    /// Indices of `entries` that pass the filter, in screen order.
     fn visible(&self) -> Vec<usize> {
         let needle = self.search.to_lowercase();
         (0..self.entries.len())
@@ -1315,7 +1322,7 @@ impl App {
             .collect()
     }
 
-    /// Lo seleccionado y visible: nunca se actúa sobre algo oculto por el filtro.
+    /// What is selected and visible: never act on something hidden by the filter.
     fn targets(&self) -> Vec<PathBuf> {
         if self.selected.is_empty() {
             return Vec::new();
@@ -1329,13 +1336,13 @@ impl App {
     }
 
     fn navigate(&mut self, path: PathBuf) {
-        // La ruta de un archivo escrita en la barra lo abre; un comprimido se recorre como carpeta.
+        // The path of a file typed in the address bar opens it; an archive is browsed as a folder.
         if path.is_file() && zips::split(&path).is_none() {
             return self.open(path);
         }
-        // shortcut: esta comprobación aún espera al disco; quitarla si molesta en redes lentas.
+        // shortcut: this check still waits for the disk; remove it if it bothers on slow networks.
         if !is_virtual(&path) && !path.is_dir() && zips::split(&path).is_none() {
-            self.error = Some(format!("No existe la carpeta: {}", path.display()));
+            self.error = Some(trf!("The folder does not exist: {}", "No existe la carpeta: {}", path.display()));
             return;
         }
         let tab = &mut self.tabs[self.current];
@@ -1378,7 +1385,7 @@ impl App {
                 Err(e) => Done { errors: vec![e.to_string()], ..Done::default() },
             });
         } else if let Err(e) = opener::open(&path).inspect(|()| recent::note(&path)) {
-            self.dialog = Some(Dialog::Message(format!("No se pudo abrir: {e}")));
+            self.dialog = Some(Dialog::Message(trf!("Could not open: {e}", "No se pudo abrir: {e}")));
         }
     }
 
@@ -1389,21 +1396,21 @@ impl App {
         self.load();
     }
 
-    /// Los ZIP son de solo lectura; avisa y devuelve `true` si la carpeta está dentro de uno.
+    /// ZIPs are read-only; warns and returns `true` if the folder is inside one.
     fn read_only(&mut self, dir: &Path) -> bool {
         if in_trash(dir) {
-            self.dialog = Some(Dialog::Message("En la papelera solo se puede restaurar o eliminar. Para mandar algo ahí, usa Supr.".to_owned()));
+            self.dialog = Some(Dialog::Message(tr("In the recycle bin you can only restore or delete. To send something there, press Del.", "En la papelera solo se puede restaurar o eliminar. Para mandar algo ahí, usa Supr.").to_owned()));
             return true;
         }
         let zipped = zips::split(dir).is_some();
         if zipped {
-            let why = "Dentro de un ZIP solo se puede ver y copiar.";
+            let why = tr("Inside a ZIP you can only view and copy.", "Dentro de un ZIP solo se puede ver y copiar.");
             self.dialog = Some(Dialog::Message(why.to_owned()));
         }
         zipped
     }
 
-    /// Pide confirmación si algún nombre ya existe en el destino.
+    /// Asks for confirmation if some name already exists at the destination.
     fn transfer_to(&mut self, sources: Vec<PathBuf>, dir: PathBuf, cut: bool) {
         if self.job.is_some() || sources.is_empty() || self.read_only(&dir) {
             return;
@@ -1416,10 +1423,10 @@ impl App {
         }
     }
 
-    /// Copiar y mover van en un hilo para no congelar la ventana.
+    /// Copy and move run on a thread so the window does not freeze.
     fn run_transfer(&mut self, sources: Vec<PathBuf>, dir: PathBuf, cut: bool, policy: Policy) {
         self.spawn_job(move |progress| {
-            progress.say(if cut { "Moviendo" } else { "Copiando" });
+            progress.say(if cut { tr("Moving", "Moviendo") } else { tr("Copying", "Copiando") });
             for src in &sources {
                 ops::measure(src, progress);
             }
@@ -1428,7 +1435,7 @@ impl App {
                 if progress.cancel.load(Relaxed) {
                     break;
                 }
-                // Lo que viene de un ZIP se extrae y se copia: nunca se "mueve".
+                // What comes from a ZIP is extracted and copied: it is never "moved".
                 let zipped = zips::split(original)
                     .is_some_and(|(_, inner)| !inner.as_os_str().is_empty());
                 let (src, cut) = if zipped {
@@ -1445,7 +1452,7 @@ impl App {
                 if let Some(target) = ops::conflict(src, &dir) {
                     match policy {
                         Policy::Skip => continue,
-                        // Lo reemplazado va a la papelera, no se destruye.
+                        // What is replaced goes to the recycle bin, it is not destroyed.
                         Policy::Replace => {
                             if let Err(e) = trash::delete(&target) {
                                 done.errors.push(format!("{}: {e}", title(&target)));
@@ -1473,7 +1480,7 @@ impl App {
             return;
         };
         self.spawn_job(move |progress| {
-            progress.say("Deshaciendo");
+            progress.say(tr("Undoing", "Deshaciendo"));
             let mut done = Done::default();
             for (now, original) in step.iter().rev() {
                 let errors = ops::move_back(now, original, progress);
@@ -1517,7 +1524,7 @@ impl App {
         self.dialog = Some(Dialog::Properties(path, progress));
     }
 
-    /// Vista previa del único elemento seleccionado, leída en otro hilo.
+    /// Preview of the only selected item, read on another thread.
     fn show_quick(&mut self) {
         let [path] = &self.targets()[..] else {
             return;
@@ -1529,7 +1536,7 @@ impl App {
             let _ = tx.send(extras::preview(&target, &wake));
             wake.ping();
         });
-        // Al pasar de un archivo a otro no se repite la animación.
+        // Going from one file to another does not repeat the animation.
         let opened = self.quick.as_ref().map_or_else(Instant::now, |q| q.opened);
         self.drop_quick();
         self.quick = Some(Quick { path, result: rx, shown: Shown::Loading, opened, closing: None, later: None });
@@ -1579,8 +1586,8 @@ impl App {
         self.cursor = row;
     }
 
-    /// Dentro de la papelera solo se mira, se navega, se restaura y se elimina: las filas apuntan a los
-    /// archivos internos de Windows. `false` si la acción no debe seguir su camino normal.
+    /// Inside the recycle bin you only look, browse, restore and delete: the rows point to Windows'
+    /// internal files. `false` if the action must not follow its normal path.
     fn allowed_in_trash(&mut self, action: &Action) -> bool {
         match action {
             Action::Delete => {
@@ -1614,7 +1621,7 @@ impl App {
         }
     }
 
-    /// Lo seleccionado en la papelera (o los elementos de `paths`).
+    /// What is selected in the recycle bin (or the items in `paths`).
     fn trash_items(&self, paths: &[PathBuf]) -> Vec<trash::TrashItem> {
         let items = self.trash.lock().unwrap();
         paths.iter().filter_map(|p| items.get(p).cloned()).collect()
@@ -1656,7 +1663,7 @@ impl App {
             Action::Up => {
                 let dir = self.dir();
                 if !is_virtual(&dir) {
-                    // Desde la raíz de un disco se sube a "Este equipo".
+                    // From a drive root you go up to "This PC".
                     self.navigate(dir.parent().map_or_else(|| PathBuf::from(THIS_PC), Path::to_path_buf));
                 }
             }
@@ -1667,9 +1674,9 @@ impl App {
                 self.load();
             }
             Action::OpenInWindow(path) => {
-                let spawned = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--nueva-ventana").arg(path).spawn());
+                let spawned = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--new-window").arg(path).spawn());
                 if let Err(e) = spawned {
-                    self.dialog = Some(Dialog::Message(format!("No se pudo abrir: {e}")));
+                    self.dialog = Some(Dialog::Message(trf!("Could not open: {e}", "No se pudo abrir: {e}")));
                 }
             }
             Action::ShellInvoke(id) => self.shell_invoke = Some(id),
@@ -1688,11 +1695,11 @@ impl App {
             Action::DetachTab(i) => {
                 if self.tabs.len() > 1 && i < self.tabs.len() {
                     let spawned = std::env::current_exe().and_then(|exe| {
-                        std::process::Command::new(exe).args(["--nueva-ventana", "--solo"]).arg(self.tabs[i].path()).spawn()
+                        std::process::Command::new(exe).args(["--new-window", "--solo"]).arg(self.tabs[i].path()).spawn()
                     });
                     match spawned {
                         Ok(_) => self.apply(Action::CloseTab(i)),
-                        Err(e) => self.dialog = Some(Dialog::Message(format!("No se pudo abrir: {e}"))),
+                        Err(e) => self.dialog = Some(Dialog::Message(trf!("Could not open: {e}", "No se pudo abrir: {e}"))),
                     }
                 }
             }
@@ -1701,7 +1708,7 @@ impl App {
                     update::State::Ready(release) | update::State::Failed(release, _) => release.clone(),
                     _ => return,
                 };
-                // Con una copia en marcha no se puede reiniciar.
+                // With a copy in progress it cannot restart.
                 if self.job.is_some() {
                     return;
                 }
@@ -1723,9 +1730,9 @@ impl App {
             Action::Tag(color) => {
                 let targets = self.targets();
                 if let Err(e) = self.tags.set(&targets, color) {
-                    self.dialog = Some(Dialog::Message(format!("No se pudo guardar la etiqueta: {e}")));
+                    self.dialog = Some(Dialog::Message(trf!("Could not save the tag: {e}", "No se pudo guardar la etiqueta: {e}")));
                 }
-                // Si se está viendo una etiqueta, lo que la pierde sale de la lista.
+                // If a tag is being viewed, what loses it leaves the list.
                 if let Some(shown @ extras::Shown::Tag(_)) = self.shown() {
                     self.show_list(shown);
                 }
@@ -1738,7 +1745,7 @@ impl App {
                 }
                 self.spawn_job(move |progress| {
                     let mut done = Done::default();
-                    progress.say("Convirtiendo");
+                    progress.say(tr("Converting", "Convirtiendo"));
                     progress.total_files.store(items.len() as u64, Relaxed);
                     for source in &items {
                         if progress.cancel.load(Relaxed) {
@@ -1765,24 +1772,24 @@ impl App {
                 self.spawn_job(move |progress| {
                     let mut done = Done::default();
                     let mut fail = |what: &Path, e: std::io::Error| {
-                        // Cancelar no es un error que avisar.
+                        // Cancelling is not an error to report.
                         if !progress.cancel.load(Relaxed) {
                             done.errors.push(format!("{}: {e}", title(what)));
                         }
                     };
                     if extract {
-                        progress.say("Extrayendo");
+                        progress.say(tr("Extracting", "Extrayendo"));
                         for archive in items.iter().filter(|p| zips::is_archive(p)) {
                             if let Err(e) = zips::extract_all(archive, progress) {
                                 fail(archive, e);
                             }
                         }
                     } else {
-                        progress.say("Comprimiendo");
+                        progress.say(tr("Compressing", "Comprimiendo"));
                         let name = match items.as_slice() {
                             [one] if one.is_dir() => title(one),
                             [one] => one.file_stem().map_or_else(|| title(one), |s| s.to_string_lossy().into_owned()),
-                            _ => "Archivo".to_owned(),
+                            _ => tr("Archive", "Archivo").to_owned(),
                         };
                         let zip = ops::free_name(&dir, &format!("{name}.{ext}"), false);
                         if let Err(e) = zips::compress(&items, &zip, progress) {
@@ -1832,7 +1839,7 @@ impl App {
                 }
                 self.reset_view();
             }
-            // Ya estás en esa pestaña: no se reinicia la vista ni su animación.
+            // Already on that tab: the view and its animation do not restart.
             Action::SwitchTab(i) if i != self.current => {
                 self.current = i;
                 self.reset_view();
@@ -1853,7 +1860,7 @@ impl App {
                 if !targets.is_empty() {
                     let cut = matches!(action, Action::Cut);
                     if zips::split(&self.dir()).is_some() {
-                        // El portapapeles necesita archivos reales: se extraen antes.
+                        // The clipboard needs real files: they are extracted first.
                         self.spawn_job(move |_| {
                             let mut done = Done::default();
                             for target in &targets {
@@ -1878,12 +1885,12 @@ impl App {
             }
             Action::OpenWith => {
                 if let [one] = self.targets().as_slice() {
-                    // rundll32 toma el resto de la línea como ruta; no pasa por ninguna consola.
+                    // rundll32 takes the rest of the line as a path; it goes through no console.
                     let spawned = std::process::Command::new("rundll32.exe")
                         .raw_arg(format!("shell32.dll,OpenAs_RunDLL {}", one.display()))
                         .spawn();
                     if let Err(e) = spawned {
-                        self.dialog = Some(Dialog::Message(format!("No se pudo abrir: {e}")));
+                        self.dialog = Some(Dialog::Message(trf!("Could not open: {e}", "No se pudo abrir: {e}")));
                     }
                 }
             }
@@ -1910,7 +1917,7 @@ impl App {
                     self.other = None;
                     self.active = 0;
                 } else {
-                    // El segundo panel arranca en la misma carpeta que el primero.
+                    // The second pane starts in the same folder as the first.
                     self.other = Some(Pane::at(self.dir(), self.sort));
                     self.swap_pane();
                     self.load();
@@ -1942,7 +1949,7 @@ impl App {
                     self.search_since = Some(Instant::now());
                 }
             }
-            // Con un vídeo o audio abierto, Espacio pausa; se cierra con Escape.
+            // With a video or audio open, Space pauses; Escape closes it.
             Action::Preview => match &mut self.quick {
                 Some(quick) if quick.closing.is_none() => match &quick.shown {
                     Shown::Media(_, Some(player)) => player.toggle(),
@@ -1973,7 +1980,7 @@ impl App {
                 if let [one] = targets.as_slice() {
                     self.dialog = Some(Dialog::Rename(one.clone(), title(one)));
                 } else if !targets.is_empty() {
-                    self.dialog = Some(Dialog::BulkRename(targets, "{nombre}".to_owned()));
+                    self.dialog = Some(Dialog::BulkRename(targets, "{name}".to_owned()));
                 }
             }
             Action::Delete => {
@@ -1985,7 +1992,7 @@ impl App {
             Action::Restore => {
                 let targets = self.targets();
                 if !targets.is_empty() && self.job.is_none() {
-                    self.finish_delete(); // por si quedaba otro a medio salir
+                    self.finish_delete(); // in case another was still leaving
                     (self.leaving, self.restoring) = (Some((targets, Instant::now())), true);
                 }
             }
@@ -1996,7 +2003,7 @@ impl App {
                 }
             }
             Action::NewFolder => {
-                let free = ops::free_name(&self.dir(), "Nueva carpeta", true);
+                let free = ops::free_name(&self.dir(), tr("New folder", "Nueva carpeta"), true);
                 self.dialog = Some(Dialog::NewFolder(title(&free)));
             }
             Action::SortBy(by) => {
@@ -2040,7 +2047,7 @@ impl App {
         }
     }
 
-    /// Manda a la papelera lo que terminó de salir.
+    /// Sends to the recycle bin what finished leaving.
     fn finish_delete(&mut self) {
         let Some((paths, _)) = self.leaving.take() else {
             return;
@@ -2050,13 +2057,13 @@ impl App {
             self.entries.retain(|e| !paths.contains(&e.path));
             self.selected.retain(|p| !paths.contains(p));
             self.spawn_job(move |progress| {
-                progress.say("Restaurando");
+                progress.say(tr("Restoring", "Restaurando"));
                 Done { errors: recycle::restore(items), ..Done::default() }
             });
             return;
         }
         let result = trash::delete_all(&paths);
-        // Fuera ya, sin esperar al listado, para que no reaparezcan un instante.
+        // Removed right now, without waiting for the listing, so they do not reappear for an instant.
         if result.is_ok() {
             self.entries.retain(|e| !paths.contains(&e.path));
             self.selected.retain(|p| !paths.contains(p));
@@ -2064,8 +2071,8 @@ impl App {
         self.report(result);
     }
 
-    /// Lo que se contestó en un diálogo. `accept` es "Aceptar"; `policy`, la elección ante
-    /// nombres repetidos. Sin ninguno de los dos, se canceló.
+    /// What was answered in a dialog. `accept` is "OK"; `policy`, the choice for repeated names.
+    /// With neither, it was cancelled.
     fn resolve(&mut self, accept: bool, policy: Option<Policy>) {
         let Some(dialog) = self.dialog.take() else {
             return;
@@ -2073,7 +2080,7 @@ impl App {
         self.fading = Some((dialog.clone(), Instant::now()));
         self.dialog_opened = None;
         if let Dialog::Properties(_, progress) = &dialog {
-            // Deja de contar si se cierra antes de terminar.
+            // It stops counting if closed before finishing.
             progress.cancel.store(true, Relaxed);
             return;
         }
@@ -2111,14 +2118,14 @@ impl App {
                 self.report(ops::new_folder(&dir, &name));
             }
             Dialog::Delete(paths) => {
-                self.finish_delete(); // por si quedaba otro a medio salir
+                self.finish_delete(); // in case another was still leaving
                 self.leaving = Some((paths, Instant::now()));
             }
             Dialog::Purge(paths) => {
                 let items = self.trash_items(&paths);
                 if self.job.is_none() {
                     self.spawn_job(move |progress| {
-                        progress.say("Eliminando");
+                        progress.say(tr("Deleting", "Eliminando"));
                         Done { errors: recycle::purge(items), ..Done::default() }
                     });
                 }
@@ -2127,7 +2134,7 @@ impl App {
         }
     }
 
-    /// Recoge lo que terminaron otros hilos.
+    /// Collects what other threads finished.
     fn poll(&mut self) {
         self.reload_config_if_changed();
         self.receive_opened();
@@ -2155,19 +2162,19 @@ impl App {
             }
             for file in &done.open {
                 if let Err(e) = opener::open(file) {
-                    self.dialog = Some(Dialog::Message(format!("No se pudo abrir: {e}")));
+                    self.dialog = Some(Dialog::Message(trf!("Could not open: {e}", "No se pudo abrir: {e}")));
                 }
             }
             let errors = done.errors;
             if !errors.is_empty() {
                 let mut text = errors[..errors.len().min(10)].join("\n");
                 if errors.len() > 10 {
-                    text += &format!("\n…y {} avisos más.", errors.len() - 10);
+                    text += &trf!("\n…and {} more warnings.", "\n…y {} avisos más.", errors.len() - 10);
                 }
                 self.dialog = Some(Dialog::Message(text));
             }
             self.load();
-            // Lo que se copió o movió puede haber llegado a la carpeta del otro panel.
+            // What was copied or moved may have reached the other pane's folder.
             if self.other.is_some() {
                 self.swap_pane();
                 self.load();
@@ -2180,13 +2187,13 @@ impl App {
             self.poll_pane();
             self.swap_pane();
         }
-        // Las páginas de un PDF, según las va dibujando su hilo.
+        // The pages of a PDF, as its thread draws them.
         let mut dropped = Vec::new();
         if let Some(quick) = &mut self.quick
             && let Shown::Document(view) = &mut quick.shown
         {
             for (index, image) in view.doc.ready.try_iter() {
-                // Si ya se desplazó lejos, lo que llega tarde se tira (y no se queda en memoria).
+                // If it was scrolled far away already, what arrives late is thrown away (and does not stay in memory).
                 if (view.keep.0..=view.keep.1).contains(&index) && index < view.pages.len() {
                     dropped.extend(view.pages[index].replace(image));
                 } else {
@@ -2194,7 +2201,7 @@ impl App {
                 }
             }
         }
-        // Hojas de cálculo, según se leen.
+        // Spreadsheets, as they are read.
         if let Some(quick) = &mut self.quick
             && let Shown::Sheet(view) = &mut quick.shown
         {
@@ -2210,7 +2217,7 @@ impl App {
                 }
             }
         }
-        // Más texto, según llega.
+        // More text, as it arrives.
         if let Some(quick) = &mut self.quick
             && let Shown::Text(view) = &mut quick.shown
         {
@@ -2221,7 +2228,7 @@ impl App {
                 view.done |= chunk.done;
             }
         }
-        // La animación completa sustituye al primer fotograma.
+        // The full animation replaces the first frame.
         if let Some(quick) = &mut self.quick
             && let Some(Ok(full)) = quick.later.as_ref().map(|rx| rx.try_recv())
         {
@@ -2240,7 +2247,7 @@ impl App {
                     pages: vec![None; doc.sizes.len()],
                     doc,
                     scroll: gpui::ScrollHandle::new(),
-                    // El hilo empieza por las tres primeras sin que se las pidan.
+                    // The thread starts with the first three without being asked.
                     requested: vec![0, 1, 2],
                     keep: (0, 2),
                 }),
@@ -2264,11 +2271,11 @@ impl App {
         }
     }
 
-    /// Lo que llega a un panel desde otros hilos: su listado, los resultados de su búsqueda y los cambios
-    /// de su carpeta. Se hace para el panel activo y, en la vista dividida, también para el otro.
+    /// What reaches a pane from other threads: its listing, its search results and the changes of its
+    /// folder. Done for the active pane and, in split view, for the other one too.
     fn poll_pane(&mut self) {
         self.receive_listing();
-        // Resultados de la búsqueda, según llegan.
+        // Search results, as they arrive.
         if let Some(search) = &self.deep {
             let found: Vec<Entry> = search.found.try_iter().collect();
             if !found.is_empty() {
@@ -2279,7 +2286,7 @@ impl App {
         self.refresh();
     }
 
-    /// Refresco automático, sin recargar más de unas pocas veces por segundo.
+    /// Automatic refresh, without reloading more than a few times a second.
     fn refresh(&mut self) {
         let dirty = self.watch.as_ref().is_some_and(|w| w.dirty.load(Relaxed));
         if !dirty || self.deep.is_some() || self.loading.is_some() {
@@ -2306,51 +2313,51 @@ impl App {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Instalar o quitar el "Abrir en Explorador" de las carpetas: solo a petición, en el registro del usuario.
+    // Add or remove "Open in Explorer" on folders: only on request, in the user's registry.
     let register = |commands, tolerant| {
         let result = system::run_registry(commands, tolerant);
         match &result {
-            Ok(()) => println!("Hecho."),
-            Err(e) => eprintln!("No se pudo: {e}"),
+            Ok(()) => println!("Done."),
+            Err(e) => eprintln!("Failed: {e}"),
         }
         std::process::exit(i32::from(result.is_err()));
     };
     let exe = std::env::current_exe().unwrap_or_default().display().to_string();
     match args.first().map(String::as_str) {
-        Some("--registrar") => register(system::register_commands(&exe, false), false),
-        Some("--predeterminado") => register(system::register_commands(&exe, true), false),
-        Some("--quitar-registro") => register(system::unregister_commands(), true),
-        Some(option @ ("--instalar" | "--actualizar" | "--desinstalar")) => {
+        Some("--register") => register(system::register_commands(&exe, false), false),
+        Some("--set-default") => register(system::register_commands(&exe, true), false),
+        Some("--unregister") => register(system::unregister_commands(), true),
+        Some(option @ ("--install" | "--update" | "--uninstall")) => {
             let result = match option {
-                "--instalar" => system::install(system::proposed()),
-                "--actualizar" => system::update(),
+                "--install" => system::install(system::proposed()),
+                "--update" => system::update(),
                 _ => system::uninstall(),
             };
             match &result {
-                Ok(()) => println!("Hecho."),
-                Err(e) => eprintln!("No se pudo: {e}"),
+                Ok(()) => println!("Done."),
+                Err(e) => eprintln!("Failed: {e}"),
             }
             std::process::exit(i32::from(result.is_err()));
         }
-        Some("--lanzador") => return launcher::run(),
-        // Abierto a mano como TalisFiles-Setup.exe: es el instalador.
+        Some("--launcher") => return launcher::run(),
+        // Opened by hand as TalisFiles-Setup.exe: it is the installer.
         None if exe.to_lowercase().ends_with("setup.exe") => return setup::run(system::product()),
         _ => {}
     }
-    // Reabierta tras actualizar: hay que dejar que la anterior guarde su estado y se cierre.
-    if let Some(pid) = args.iter().find_map(|a| a.strip_prefix("--despues-de=")?.parse().ok()) {
+    // Reopened after updating: the previous one must save its state and close first.
+    if let Some(pid) = args.iter().find_map(|a| a.strip_prefix("--after=")?.parse().ok()) {
         system::wait_for(pid);
     }
-    // Una sola ventana: si ya hay una abierta, se le pasa la carpeta y esta se cierra.
-    // `--nueva-ventana` fuerza una aparte.
-    if !args.iter().any(|a| a == "--nueva-ventana") && !system::first_instance() {
+    // A single window: if one is already open, the folder is passed to it and this one closes.
+    // `--new-window` forces a separate one.
+    if !args.iter().any(|a| a == "--new-window") && !system::first_instance() {
         let folder = args.iter().find(|a| !a.starts_with("--")).map_or("", String::as_str);
         if system::forward(folder) {
             return;
         }
     }
     ui::run();
-    // Lo extraído de ZIP para abrir o copiar.
+    // What was extracted from ZIPs to open or copy.
     let _ = fs::remove_dir_all(zips::temp_root());
 }
 
@@ -2359,7 +2366,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mover_una_pestana_no_cambia_la_actual() {
+    fn moving_a_tab_keeps_the_current_one() {
         for current in 0..4 {
             for from in 0..4 {
                 for to in 0..4 {
@@ -2373,7 +2380,7 @@ mod tests {
     }
 
     #[test]
-    fn las_fechas_se_agrupan_de_lo_nuevo_a_lo_viejo() {
+    fn dates_group_newest_first() {
         let today = jiff::civil::date(2026, 12, 15);
         let group = |y, m, d| date_group(jiff::civil::date(y, m, d), today);
         let groups = [group(2026, 12, 15), group(2026, 12, 14), group(2026, 12, 9), group(2026, 12, 1), group(2026, 3, 1), group(2025, 12, 31)];
@@ -2381,47 +2388,47 @@ mod tests {
     }
 
     #[test]
-    fn el_filtro_no_distingue_mayusculas() {
-        assert!(name_matches("Informe Anual.docx", "anual") && name_matches("LEEME", "leeme"));
+    fn the_filter_ignores_case() {
+        assert!(name_matches("Annual Report.docx", "annual") && name_matches("README", "readme"));
         assert!(name_matches("Año Nuevo", "año") && name_matches("ÑANDÚ", "ñandú"));
-        assert!(name_matches("x", "") && !name_matches("ab", "abc") && !name_matches("informe", "anual"));
+        assert!(name_matches("x", "") && !name_matches("ab", "abc") && !name_matches("report", "annual"));
     }
 
     #[test]
-    fn las_fechas_se_dicen_como_se_hablan() {
+    fn dates_read_naturally() {
         let today = jiff::civil::date(2026, 1, 1);
         let at = |y, m, d| date_label(jiff::civil::datetime(y, m, d, 9, 5, 0, 0), today);
-        assert_eq!(at(2026, 1, 1), "Hoy, 09:05");
-        assert_eq!(at(2025, 12, 31), "Ayer, 09:05");
-        assert_eq!(at(2025, 12, 5), "5 dic 2025");
-        assert_eq!(date_label(jiff::civil::datetime(2026, 1, 5, 23, 9, 0, 0), jiff::civil::date(2026, 3, 1)), "5 ene, 23:09");
+        assert_eq!(at(2026, 1, 1), format!("{}, 09:05", tr("Today", "Hoy")));
+        assert_eq!(at(2025, 12, 31), format!("{}, 09:05", tr("Yesterday", "Ayer")));
+        assert_eq!(at(2025, 12, 5), format!("5 {} 2025", tr("Dec", "dic")));
+        assert_eq!(date_label(jiff::civil::datetime(2026, 1, 5, 23, 9, 0, 0), jiff::civil::date(2026, 3, 1)), format!("5 {}, 23:09", tr("Jan", "ene")));
     }
 
     #[test]
-    fn el_texto_se_parte_en_lineas_tramo_a_tramo() {
-        let mut view = TextView::new("uno\r\ndos\n\ntres".into(), None);
+    fn text_splits_into_lines_chunk_by_chunk() {
+        let mut view = TextView::new("one\r\ntwo\n\nthree".into(), None);
         let all = |v: &TextView| (0..v.lines.len()).map(|i| v.line(i).to_owned()).collect::<Vec<_>>();
-        assert_eq!(all(&view), ["uno", "dos", "", "tres"]);
-        // El siguiente tramo sigue donde acabó el anterior, con otra línea más larga.
-        view.append("\ncuatro lineas largas\ncinco\n");
-        assert_eq!(all(&view), ["uno", "dos", "", "tres", "", "cuatro lineas largas", "cinco"].map(String::from));
-        assert_eq!(view.line(view.longest), "cuatro lineas largas");
+        assert_eq!(all(&view), ["one", "two", "", "three"]);
+        // The next chunk goes on where the previous one ended, with a longer line.
+        view.append("\nfour long long lines\nfive\n");
+        assert_eq!(all(&view), ["one", "two", "", "three", "", "four long long lines", "five"].map(String::from));
+        assert_eq!(view.line(view.longest), "four long long lines");
     }
 
     #[test]
-    fn cada_panel_conserva_su_carpeta_al_cambiar_de_activo() {
+    fn each_pane_keeps_its_folder() {
         let (tx, _rx) = futures::channel::mpsc::unbounded();
         let mut app = App::new(Wake(tx));
-        // Sin el índice de búsqueda: no hace falta para esto y recorrería el disco.
+        // Without the search index: not needed for this and it would walk the disk.
         app.index = None;
         let first = app.dir();
         app.apply(Action::ToggleSplit);
         assert!(app.other.is_some());
-        // Al abrirse, el segundo panel empieza donde estaba el primero.
+        // On opening, the second pane starts where the first was.
         app.swap_pane();
         assert_eq!((app.active, app.dir()), (1, first.clone()));
         app.swap_pane();
-        // Navegar en el activo no mueve al otro.
+        // Navigating in the active one does not move the other.
         let moved = std::env::temp_dir();
         app.apply(Action::Go(moved.clone()));
         assert_eq!(app.dir(), moved);
@@ -2429,8 +2436,22 @@ mod tests {
         assert_eq!((app.active, app.dir()), (1, first));
         app.swap_pane();
         assert_eq!((app.active, app.dir()), (0, moved));
-        // Cerrar la vista dividida deja un solo panel, el activo.
+        // Closing the split view leaves a single pane, the active one.
         app.apply(Action::ToggleSplit);
         assert!(app.other.is_none() && app.active == 0);
+    }
+
+    #[test]
+    fn what_is_saved_is_read_back() {
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let mut app = App::new(Wake(tx));
+        app.index = None;
+        app.favorites = vec![std::env::temp_dir()];
+        (app.grid, app.show_hidden, app.hide_recent, app.icon_size) = (true, true, true, 96.0);
+        let saved = app.state();
+        app.favorites.clear();
+        (app.grid, app.show_hidden, app.hide_recent, app.icon_size) = (false, false, false, 64.0);
+        app.restore(&saved);
+        assert_eq!(app.state(), saved);
     }
 }

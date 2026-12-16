@@ -10,7 +10,7 @@ clipboard-win = { version = "5", features = ["std"] }
 futures = "0.3"
 gpui = "0.3.0"
 gpui-component = "1.0.0"
-# Los iconos que la librería dibuja ella misma (el chevron de los submenús, etc.).
+# The icons the library draws itself (the submenu chevron, etc.).
 gpui-kit-assets = "1.0.0"
 gpui_platform = "0.3.0"
 flate2 = "1"

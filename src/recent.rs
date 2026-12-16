@@ -1,5 +1,5 @@
-//! Los archivos abiertos hace poco: los accesos directos que Windows deja en "Recent", también por lo que se
-//! abre desde otros programas. Si el usuario lo desactivó en Windows, no hay ninguno.
+//! Recently opened files: the shortcuts Windows leaves in "Recent", so also what other programs open.
+//! If the user turned it off in Windows, there are none.
 
 use std::{
     fs,
@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Apunta en Windows que se ha abierto `path`.
+/// Tells Windows that `path` was opened.
 pub fn note(path: &Path) {
     #[link(name = "shell32")]
     unsafe extern "system" {
@@ -18,7 +18,7 @@ pub fn note(path: &Path) {
     unsafe { SHAddToRecentDocs(PATHW, wide.as_ptr()) };
 }
 
-/// Como mucho `limit` archivos que sigan existiendo, del último al primero.
+/// At most `limit` files that still exist, newest first.
 pub fn files(limit: usize) -> Vec<PathBuf> {
     let Some(dir) = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join(r"Microsoft\Windows\Recent")) else {
         return Vec::new();
@@ -40,15 +40,15 @@ pub fn files(limit: usize) -> Vec<PathBuf> {
         .collect()
 }
 
-/// A qué archivo local apunta un `.lnk` (formato MS-SHLLINK). Los de red se omiten: comprobar si existen
-/// puede dejar la ventana esperando.
+/// The local file a `.lnk` points to (MS-SHLLINK format). Network ones are skipped: checking that they exist
+/// can leave the window waiting.
 ///
-/// shortcut: sin la variante Unicode, las letras se leen como Latin-1; vale para el español.
+/// shortcut: without the Unicode variant, letters are read as Latin-1; good enough for western languages.
 fn target(link: &[u8]) -> Option<PathBuf> {
     let short = |at: usize| Some(u16::from_le_bytes(link.get(at..at + 2)?.try_into().ok()?) as usize);
     let long = |at: usize| Some(u32::from_le_bytes(link.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize);
     let flags = long(0x14)?;
-    // Cabecera de 0x4C bytes y con la sección "LinkInfo".
+    // A 0x4C-byte header and the "LinkInfo" section.
     if long(0)? != 0x4C || flags & 2 == 0 {
         return None;
     }
@@ -80,10 +80,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lee_el_destino_de_un_acceso_directo() {
+    fn reads_a_shortcut_target() {
         let mut link = vec![0u8; 0x4C];
         link[0] = 0x4C;
-        link[0x14] = 3; // con lista de identificadores y LinkInfo
+        link[0x14] = 3; // with item id list and LinkInfo
         link.extend([4, 0, 9, 9, 9, 9]);
         let base = b"C:\\Informaci\xf3n\\a.txt\0";
         let mut info = Vec::new();
@@ -94,8 +94,8 @@ mod tests {
         info.push(0);
         link.extend(info);
         assert_eq!(target(&link), Some(PathBuf::from("C:\\Información\\a.txt")));
-        // Cortado o sin ser un acceso directo, nada.
+        // Truncated or not a shortcut, nothing.
         assert_eq!(target(&link[..0x60]), None);
-        assert_eq!(target(b"hola"), None);
+        assert_eq!(target(b"hello"), None);
     }
 }

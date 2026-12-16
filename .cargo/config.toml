@@ -1,10 +1,10 @@
-# MinGW (w64devkit) aporta dlltool y windres para el toolchain GNU.
+# MinGW (w64devkit) provides dlltool and windres for the GNU toolchain.
 [build]
 rustflags = ["-Cdlltool=C:/Users/Juani/w64devkit/bin/dlltool.exe"]
 
 [env]
-# Sombreadores de GPUI ya compilados (ver build/sombreadores.py).
+# Precompiled GPUI shaders (see build/shaders.py).
 GPUI_SHADERS_DIR = { value = "build/shaders", relative = true }
-# libgcc_eh.a vacía: el enlazador la pide y w64devkit no la trae.
+# Empty libgcc_eh.a: the linker asks for it and w64devkit does not ship it.
 LIBRARY_PATH = { value = "build/lib", relative = true }
 RC_x86_64_pc_windows_gnu = "C:/Users/Juani/w64devkit/bin/windres.exe"

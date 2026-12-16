@@ -1,5 +1,5 @@
-//! Vídeo y audio: mpv en un proceso aparte, dibujando en una ventana hija. No se carga hasta usarlo.
-//! Los controles son nuestros y hablan con él por una tubería.
+//! Video and audio: mpv in a separate process, drawing into a child window. Not loaded until used.
+//! The controls are ours and talk to it through a pipe.
 
 use std::{
     cell::Cell,
@@ -28,14 +28,14 @@ unsafe extern "system" {
 
 #[derive(Clone, Copy, Default)]
 pub struct State {
-    /// Segundos.
+    /// Seconds.
     pub time: f64,
     pub duration: f64,
     pub paused: bool,
     pub muted: bool,
-    /// Ya hay imagen que enseñar.
+    /// There is a picture to show now.
     pub ready: bool,
-    /// Cuándo contestó mpv, para avanzar la barra entre respuesta y respuesta.
+    /// When mpv answered, to advance the bar between one answer and the next.
     sampled: Option<Instant>,
 }
 
@@ -45,24 +45,24 @@ pub struct Player {
     area: [i32; 4],
     commands: mpsc::Sender<String>,
     state: Arc<Mutex<State>>,
-    /// Último salto pedido: se enseña hasta que mpv lo alcanza.
+    /// Last seek requested: shown until mpv reaches it.
     held: Cell<Option<(f64, Instant)>>,
-    /// Con la barra agarrada: si estaba sonando, para reanudar al soltar.
+    /// While the bar is held: whether it was playing, to resume on release.
     grabbed: Cell<Option<bool>>,
-    /// La ventana nace oculta: vacía dejaría ver a través.
+    /// The window is born hidden: empty, it would be see-through.
     visible: Cell<bool>,
     started: Instant,
 }
 
-/// El valor de `key` en una respuesta de mpv; basta para números y booleanos.
+/// The value of `key` in an mpv reply; enough for numbers and booleans.
 fn field<'a>(reply: &'a str, key: &str) -> Option<&'a str> {
     let after = reply.split_once(&format!("\"{key}\":"))?.1;
     after.split([',', '}']).next()
 }
 
-/// Manda las órdenes y pregunta el estado diez veces por segundo, hasta que mpv se va.
+/// Sends the commands and asks for the state ten times a second, until mpv goes away.
 fn talk(pipe: &str, commands: mpsc::Receiver<String>, state: &Mutex<State>) -> Option<()> {
-    // mpv tarda un momento en crear la tubería.
+    // mpv takes a moment to create the pipe.
     let pipe = (0..100).find_map(|_| {
         std::thread::sleep(Duration::from_millis(30));
         std::fs::OpenOptions::new().read(true).write(true).open(pipe).ok()
@@ -72,7 +72,7 @@ fn talk(pipe: &str, commands: mpsc::Receiver<String>, state: &Mutex<State>) -> O
         match commands.recv_timeout(Duration::from_millis(100)) {
             Ok(command) => {
                 let mut batch: Vec<String> = std::iter::once(command).chain(commands.try_iter()).collect();
-                // Al arrastrar se acumulan saltos: solo importa el último.
+                // Dragging piles up seeks: only the last one matters.
                 let last = batch.iter().rposition(|c| c.starts_with(r#"["seek""#));
                 let mut index = 0;
                 batch.retain(|c| {
@@ -86,7 +86,7 @@ fn talk(pipe: &str, commands: mpsc::Receiver<String>, state: &Mutex<State>) -> O
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return Some(()),
         }
-        // Una pregunta y su respuesta cada vez: así leer nunca bloquea una escritura.
+        // One question and its answer at a time: that way reading never blocks a write.
         let mut ask = |id: u8, property: &str| {
             let question = format!("{{\"command\":[\"get_property\",\"{property}\"],\"request_id\":{id}}}");
             writeln!(pipe.get_mut(), "{question}").ok()?;
@@ -116,7 +116,7 @@ fn talk(pipe: &str, commands: mpsc::Receiver<String>, state: &Mutex<State>) -> O
     }
 }
 
-/// Junto al programa o, al compilar, en la carpeta del proyecto.
+/// Next to the program or, when building, in the project folder.
 fn mpv() -> Option<PathBuf> {
     let beside = std::env::current_exe().ok()?.with_file_name("mpv").join("mpv.exe");
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"mpv\mpv.exe");
@@ -124,7 +124,7 @@ fn mpv() -> Option<PathBuf> {
 }
 
 impl Player {
-    /// `area` es [x, y, ancho, alto] en píxeles dentro de la ventana `parent`.
+    /// `area` is [x, y, width, height] in pixels inside the `parent` window.
     pub fn start(parent: isize, area: [i32; 4], file: &Path) -> Option<Self> {
         let exe = mpv()?;
         static COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -134,7 +134,7 @@ impl Player {
             COUNT.fetch_add(1, Relaxed)
         );
         let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
-        // Hija, oculta, desactivada (el ratón llega al explorador) y negra desde el principio.
+        // Child, hidden, disabled (the mouse reaches the explorer) and black from the start.
         const STYLE: u32 = 0x4000_0000 | 0x0400_0000 | 0x0800_0000 | 0x0004;
         let [x, y, w, h] = area;
         let window = unsafe {
@@ -184,13 +184,13 @@ impl Player {
     }
 
     fn send(&self, command: String) {
-        // Si mpv ya no está, no hay nada que hacer con la orden.
+        // If mpv is gone, there is nothing to do with the command.
         let _ = self.commands.send(command);
     }
 
     pub fn toggle(&self) {
         let now = self.state();
-        // Terminado: volver a empezar.
+        // Finished: start over.
         if now.paused && now.duration > 0.0 && now.time >= now.duration - 0.2 {
             self.seek(0.0);
         }
@@ -202,7 +202,7 @@ impl Player {
         self.send(format!(r#"["seek",{seconds:.3},"absolute+exact"]"#));
     }
 
-    /// Mientras se sujeta la barra no avanza.
+    /// While the bar is held it does not advance.
     pub fn grab(&self, holding: bool) {
         match (holding, self.grabbed.get()) {
             (true, None) => {
@@ -223,9 +223,9 @@ impl Player {
         self.send(r#"["cycle","mute"]"#.to_owned());
     }
 
-    /// Enseña u oculta el vídeo; solo se enseña cuando ya tiene imagen.
+    /// Shows or hides the video; it is only shown once it has a picture.
     pub fn show(&self, wanted: bool) -> bool {
-        // Si mpv no avisa en 3 segundos, se enseña igual.
+        // If mpv says nothing in 3 seconds, show it anyway.
         let ready = self.state().ready || self.started.elapsed() > Duration::from_secs(3);
         let visible = wanted && ready;
         if visible != self.visible.get() {
@@ -267,45 +267,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn obedece_los_controles() {
+    fn obeys_the_controls() {
         if mpv().is_none() {
             return;
         }
-        // Dos segundos de silencio.
-        let wav = std::env::temp_dir().join(format!("talis-silencio-{}.wav", std::process::id()));
+        // Two seconds of silence.
+        let wav = std::env::temp_dir().join(format!("talis-silence-{}.wav", std::process::id()));
         let mut data = b"RIFF\x24\x7d\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\x7d\0\0".to_vec();
         data.resize(data.len() + 32_000, 0);
         std::fs::write(&wav, data).unwrap();
         let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
-        // Ventana emergente sin WS_VISIBLE: no se ve.
+        // A popup window without WS_VISIBLE: not seen.
         let parent = unsafe {
             CreateWindowExW(0, class.as_ptr(), std::ptr::null(), 0x8000_0000, 0, 0, 640, 400, 0, 0, 0, 0)
         };
-        let mut player = Player::start(parent, [0, 0, 640, 400], &wav).expect("no arranca");
+        let mut player = Player::start(parent, [0, 0, 640, 400], &wav).expect("does not start");
         let wait = |ok: &dyn Fn(State) -> bool| {
             (0..80).any(|_| {
                 std::thread::sleep(Duration::from_millis(50));
                 ok(player.state())
             })
         };
-        assert!(wait(&|s| (s.duration - 2.0).abs() < 0.1), "sin duración");
-        assert!(wait(&|s| s.ready), "no avisa de que ya se puede enseñar");
+        assert!(wait(&|s| (s.duration - 2.0).abs() < 0.1), "no duration");
+        assert!(wait(&|s| s.ready), "never says it can be shown");
         player.toggle();
-        assert!(wait(&|s| s.paused), "no pausa");
+        assert!(wait(&|s| s.paused), "does not pause");
         player.seek(1.0);
         std::thread::sleep(Duration::from_millis(400));
-        assert!((player.state().time - 1.0).abs() < 0.1, "no salta");
-        // Agarrar una barra en pausa no la pone a sonar al soltar.
+        assert!((player.state().time - 1.0).abs() < 0.1, "does not seek");
+        // Grabbing a paused bar does not start it playing on release.
         player.grab(true);
         player.grab(false);
         std::thread::sleep(Duration::from_millis(300));
         assert!(player.state().paused);
         player.toggle();
-        assert!(wait(&|s| !s.paused), "no reanuda");
+        assert!(wait(&|s| !s.paused), "does not resume");
         player.grab(true);
-        assert!(wait(&|s| s.paused), "sigue sonando agarrada");
+        assert!(wait(&|s| s.paused), "keeps playing while held");
         player.grab(false);
-        assert!(wait(&|s| !s.paused), "no reanuda al soltar");
+        assert!(wait(&|s| !s.paused), "does not resume on release");
         assert!(!player.finished());
         drop(player);
         unsafe { DestroyWindow(parent) };

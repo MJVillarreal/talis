@@ -1,6 +1,7 @@
-//! La pantalla de Configuración: edita `config.toml` sin tocar el archivo. Cada cambio se guarda y
-//! se aplica al momento.
+//! The Settings screen: edits `config.toml` without touching the file. Each change is saved and
+//! applied at once.
 
+use crate::i18n::{tr, trf};
 use std::collections::HashMap;
 
 use super::*;
@@ -11,11 +12,11 @@ pub(super) enum List {
     Menu,
     Background,
     Toolbar,
-    /// Las entradas de un desplegable propio (por su posición en `groups`).
+    /// The entries of a custom submenu (by its position in `groups`).
     Group(usize),
 }
 
-/// A qué acción pertenece un atajo.
+/// Which action a shortcut belongs to.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum Target {
     Builtin(String),
@@ -31,7 +32,7 @@ enum Field {
     Extensions,
 }
 
-/// Una entrada de una lista que se arrastra para cambiarla de sitio.
+/// A list entry dragged to move it.
 #[derive(Clone)]
 struct DragRow {
     list: List,
@@ -40,21 +41,21 @@ struct DragRow {
 
 #[derive(Default)]
 pub(super) struct State {
-    /// Lista a la que se está añadiendo (el panel de "Añadir" abierto).
+    /// List being added to (the open "Add" panel).
     adding: Option<List>,
-    /// Atajo que se está grabando: la próxima tecla lo fija.
+    /// Shortcut being recorded: the next key sets it.
     pub(super) recording: Option<Target>,
-    /// La fila de una lista (comando o desplegable) que se está editando a la vista.
+    /// The row of a list (command or submenu) being edited in view.
     open_row: Option<String>,
-    /// Campos de texto de los comandos, creados al abrirlos.
+    /// Text inputs of the commands, created when opening them.
     inputs: HashMap<(String, Field), Entity<InputState>>,
     subscriptions: Vec<Subscription>,
     confirm_reset: bool,
-    /// Lo leído del registro; se consulta al abrir Configuración.
+    /// What was read from the registry; queried when Settings opens.
     windows: Option<system::Options>,
 }
 
-/// "ctrl+shift+k" a partir de lo que se pulsó.
+/// "ctrl+shift+k" from what was pressed.
 pub(super) fn shortcut_text(ctrl: bool, shift: bool, alt: bool, key: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     if ctrl {
@@ -97,7 +98,7 @@ fn list_key(list: List) -> String {
     }
 }
 
-/// Acciones de serie que tiene sentido poner en cada lista.
+/// Built-in actions that make sense in each list.
 fn allowed(list: List) -> &'static [&'static str] {
     match list {
         List::Menu | List::Group(_) => &["open", "open_in_tab", "open_with", "pin", "unpin", "cut", "copy", "paste", "compress", "extract", "copy_path", "rename", "delete", "properties"],
@@ -109,38 +110,38 @@ fn allowed(list: List) -> &'static [&'static str] {
     }
 }
 
-/// Acciones con atajo que se muestran en la tabla.
+/// Actions with a shortcut shown in the table.
 const SHORTCUT_ROWS: [&str; 23] = [
     "open", "properties", "cut", "copy", "paste", "rename", "delete", "new_folder", "undo", "select_all", "reload", "back", "forward", "up", "edit_address", "new_tab",
     "close_tab", "toggle_hidden", "copy_path", "deep_search", "search_everywhere", "split_view", "settings",
 ];
 
-/// Opciones de "Añadir…" que crean algo en vez de añadir una entrada existente.
+/// "Add…" options that create something instead of adding an existing entry.
 const NEW_COMMAND: &str = "new:command";
 const NEW_GROUP: &str = "new:group";
 const PRESET_TERMINAL: &str = "preset:terminal";
 const PRESET_CODE: &str = "preset:vscode";
 
-/// Icono y nombre de una entrada de lista.
+/// Icon and name of a list entry.
 fn entry_info(config: &Config, id: &str) -> (Lucide, String) {
     match id {
-        config::SEPARATOR => (Lucide::Minus, "Separador".to_owned()),
-        config::WINDOWS => (Lucide::Ellipsis, "Más opciones (órdenes de Windows)".to_owned()),
-        config::NEW => (Lucide::FilePlus, "Nuevo ▸ (documento, acceso directo…)".to_owned()),
-        NEW_COMMAND => (Lucide::SquareTerminal, "Nuevo comando…".to_owned()),
-        NEW_GROUP => (Lucide::FolderPlus, "Nuevo desplegable…".to_owned()),
-        PRESET_TERMINAL => (Lucide::Terminal, "Ejemplo: abrir terminal aquí".to_owned()),
-        PRESET_CODE => (Lucide::Code, "Ejemplo: abrir en VS Code".to_owned()),
+        config::SEPARATOR => (Lucide::Minus, tr("Separator", "Separador").to_owned()),
+        config::WINDOWS => (Lucide::Ellipsis, tr("More options (Windows commands)", "Más opciones (órdenes de Windows)").to_owned()),
+        config::NEW => (Lucide::FilePlus, tr("New ▸ (document, shortcut…)", "Nuevo ▸ (documento, acceso directo…)").to_owned()),
+        NEW_COMMAND => (Lucide::SquareTerminal, tr("New command…", "Nuevo comando…").to_owned()),
+        NEW_GROUP => (Lucide::FolderPlus, tr("New submenu…", "Nuevo desplegable…").to_owned()),
+        PRESET_TERMINAL => (Lucide::Terminal, tr("Example: open terminal here", "Ejemplo: abrir terminal aquí").to_owned()),
+        PRESET_CODE => (Lucide::Code, tr("Example: open in VS Code", "Ejemplo: abrir en VS Code").to_owned()),
         other => {
             if let Some(command) = other.strip_prefix("cmd:") {
                 match config.command(command) {
                     Some(c) => (icon_by_name(&c.icon), c.name.clone()),
-                    None => (Lucide::CircleAlert, format!("Comando «{command}» (ya no existe)")),
+                    None => (Lucide::CircleAlert, trf!("Command \"{command}\" (no longer exists)", "Comando «{command}» (ya no existe)")),
                 }
             } else if let Some(group) = other.strip_prefix("group:") {
                 match config.group(group) {
-                    Some(g) => (icon_by_name(&g.icon), format!("{} ▸ desplegable", g.name)),
-                    None => (Lucide::CircleAlert, format!("Desplegable «{group}» (ya no existe)")),
+                    Some(g) => (icon_by_name(&g.icon), trf!("{} ▸ submenu", "{} ▸ desplegable", g.name)),
+                    None => (Lucide::CircleAlert, trf!("Submenu \"{group}\" (no longer exists)", "Desplegable «{group}» (ya no existe)")),
                 }
             } else {
                 builtin_meta(other).map_or((Lucide::Circle, other.to_owned()), |(i, l)| (i, l.to_owned()))
@@ -150,7 +151,7 @@ fn entry_info(config: &Config, id: &str) -> (Lucide, String) {
 }
 
 impl Explorer {
-    /// Cambia la configuración, la guarda y la aplica al momento.
+    /// Changes the settings, saves them and applies them at once.
     fn edit_config(&mut self, window: &mut Window, cx: &mut Context<Self>, change: impl FnOnce(&mut Config)) {
         let mut config = self.app.config.clone();
         change(&mut config);
@@ -175,7 +176,7 @@ impl Explorer {
         });
     }
 
-    // ---- piezas ----
+    // ---- pieces ----
 
     fn card(&self, title: &str, hint: &str, p: &Palette) -> Div {
         div()
@@ -259,7 +260,7 @@ impl Explorer {
         div()
             .id(id)
             .role(Role::Button)
-            .aria_label(format!("{name}: {}", if on { "sí" } else { "no" }))
+            .aria_label(format!("{name}: {}", if on { tr("on", "sí") } else { tr("off", "no") }))
             .flex()
             .flex_none()
             .items_center()
@@ -283,7 +284,7 @@ impl Explorer {
         more: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Div {
         let step = |sign: &'static str, icon: Lucide, handler: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>, cx: &mut Context<Self>| {
-            icon_button((id, usize::from(sign == "+")), icon, if sign == "+" { "Más" } else { "Menos" }, true, p)
+            icon_button((id, usize::from(sign == "+")), icon, if sign == "+" { tr("More", "Más") } else { tr("Less", "Menos") }, true, p)
                 .w(px(30.0))
                 .on_click(cx.listener(move |this, _, window, cx| handler(this, window, cx)))
         };
@@ -304,7 +305,7 @@ impl Explorer {
         self.small_button_colored(id, label, icon, p.accent_text, p)
     }
 
-    /// Botón con texto; `icon_color` es el del icono (rojo en los que borran).
+    /// Button with text; `icon_color` is that of the icon (red on those that delete).
     fn small_button_colored(&self, id: impl Into<gpui::ElementId>, label: &str, icon: Option<Lucide>, icon_color: u32, p: &Palette) -> Stateful<Div> {
         div()
             .id(id)
@@ -325,11 +326,11 @@ impl Explorer {
             .child(label.to_owned())
     }
 
-    // ---- secciones ----
+    // ---- sections ----
 
     pub(super) fn settings_view(&mut self, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
         let c = self.app.config.clone();
-        let title = div().flex().items_center().gap(px(10.0)).pt(px(6.0)).child(lucide(Lucide::Settings, 20.0)).child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(20.0)).child("Configuración"));
+        let title = div().flex().items_center().gap(px(10.0)).pt(px(6.0)).child(lucide(Lucide::Settings, 20.0)).child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(20.0)).child(tr("Settings", "Configuración")));
         let general = self.general_section(&c, p, cx);
         let windows = self.windows_section(p, cx);
         let menus = self.menu_section(&c, window, p, cx);
@@ -337,7 +338,7 @@ impl Explorer {
         let shortcuts = self.shortcuts_section(&c, p, cx);
         let footer = self.footer(p, cx);
         let column = || div().flex().flex_col().gap(px(14.0)).flex_1().min_w_0();
-        // Con mucho ancho, dos columnas: lo general y la barra a un lado, y los menús y atajos al otro.
+        // With lots of width, two columns: general and toolbar on one side, menus and shortcuts on the other.
         let wide = f32::from(window.viewport_size().width) >= 1400.0;
         let content = if wide {
             div()
@@ -366,25 +367,25 @@ impl Explorer {
                 .child(shortcuts)
                 .child(footer)
         };
-        div().flex().flex_1().min_h_0().px(px(12.0)).pt(px(8.0)).child(div().id("configuracion").size_full().overflow_y_scroll().child(content))
+        div().flex().flex_1().min_h_0().px(px(12.0)).pt(px(8.0)).child(div().id("settings").size_full().overflow_y_scroll().child(content))
     }
 
-    /// Lo mismo que se elige al instalar. Solo en la copia instalada.
+    /// The same that is chosen when installing. Only on the installed copy.
     fn windows_section(&mut self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
         if !system::installed() {
             return None;
         }
         let now = *self.settings.windows.get_or_insert_with(system::options);
-        let default = self.toggle("predeterminado", now.default_explorer, "Explorador predeterminado", p, cx, move |this, _, cx| {
+        let default = self.toggle("default-explorer", now.default_explorer, tr("Default file explorer", "Explorador predeterminado"), p, cx, move |this, _, cx| {
             this.set_windows(cx, system::Options { default_explorer: !now.default_explorer, ..now }, move || system::set_default_explorer(!now.default_explorer));
         });
-        let launcher = self.toggle("lanzador", now.launcher, system::LAUNCHER_NAME, p, cx, move |this, _, cx| {
+        let launcher = self.toggle("launcher", now.launcher, system::LAUNCHER_NAME, p, cx, move |this, _, cx| {
             this.set_windows(cx, system::Options { launcher: !now.launcher, ..now }, move || system::set_launcher(!now.launcher));
         });
         Some(
             self.card("Windows", "", p)
-                .child(self.setting_row("Explorador predeterminado", "Las carpetas y Win+E abren Talis Files.", default, p))
-                .child(self.setting_row(system::LAUNCHER_NAME, "Win+Alt+Espacio para abrir programas y archivos. Arranca con Windows.", launcher, p)),
+                .child(self.setting_row(tr("Default file explorer", "Explorador predeterminado"), tr("Folders and Win+E open Talis Files.", "Las carpetas y Win+E abren Talis Files."), default, p))
+                .child(self.setting_row(system::LAUNCHER_NAME, tr("Win+Alt+Space to open programs and files. Starts with Windows.", "Win+Alt+Espacio para abrir programas y archivos. Arranca con Windows."), launcher, p)),
         )
     }
 
@@ -394,9 +395,9 @@ impl Explorer {
         cx.spawn(async move |this, cx| {
             if let Err(e) = work.await {
                 let _ = this.update(cx, |this, cx| {
-                    // Se vuelve a leer lo que haya quedado.
+                    // Read again whatever ended up there.
                     this.settings.windows = None;
-                    this.app.dialog = Some(Dialog::Message(format!("No se pudo cambiar: {e}")));
+                    this.app.dialog = Some(Dialog::Message(trf!("Could not change it: {e}", "No se pudo cambiar: {e}")));
                     cx.notify();
                 });
             }
@@ -407,20 +408,20 @@ impl Explorer {
 
     fn general_section(&mut self, c: &Config, p: &Palette, cx: &mut Context<Self>) -> Div {
         let g = &c.general;
-        let theme = self.segmented("tema", &["Automático", "Oscuro", "Claro"], g.theme as usize, p, cx, |this, i, window, cx| {
+        let theme = self.segmented("theme", &[tr("Automatic", "Automático"), tr("Dark", "Oscuro"), tr("Light", "Claro")], g.theme as usize, p, cx, |this, i, window, cx| {
             this.edit_config(window, cx, |c| c.general.theme = [config::Theme::Auto, config::Theme::Dark, config::Theme::Light][i]);
         });
-        let animations = self.segmented("animaciones", &["Automático", "Sí", "No"], g.animations as usize, p, cx, |this, i, window, cx| {
+        let animations = self.segmented("animations", &[tr("Automatic", "Automático"), tr("Yes", "Sí"), "No"], g.animations as usize, p, cx, |this, i, window, cx| {
             this.edit_config(window, cx, |c| c.general.animations = [config::Animations::Auto, config::Animations::On, config::Animations::Off][i]);
         });
-        let view = self.segmented("vista-inicial", &["Detalles", "Iconos"], g.default_view as usize, p, cx, |this, i, window, cx| {
+        let view = self.segmented("initial-view", &[tr("Details", "Detalles"), tr("Icons", "Iconos")], g.default_view as usize, p, cx, |this, i, window, cx| {
             this.edit_config(window, cx, |c| c.general.default_view = [config::View::List, config::View::Grid][i]);
         });
-        let hidden = self.toggle("ocultos-inicial", g.show_hidden, "Ver archivos ocultos", p, cx, |this, window, cx| {
+        let hidden = self.toggle("initial-hidden", g.show_hidden, tr("Show hidden files", "Ver archivos ocultos"), p, cx, |this, window, cx| {
             this.edit_config(window, cx, |c| c.general.show_hidden = !c.general.show_hidden);
         });
         let size = self.stepper(
-            "tam-iconos",
+            "icon-size",
             format!("{} px", g.icon_size as u32),
             p,
             cx,
@@ -428,49 +429,49 @@ impl Explorer {
             |this, window, cx| this.edit_config(window, cx, |c| c.general.icon_size = (c.general.icon_size + 8.0).clamp(48.0, 192.0)),
         );
         let click = self.stepper(
-            "doble-clic",
+            "double-click",
             format!("{} ms", g.double_click_ms),
             p,
             cx,
             |this, window, cx| this.edit_config(window, cx, |c| c.general.double_click_ms = c.general.double_click_ms.saturating_sub(50).clamp(150, 2000)),
             |this, window, cx| this.edit_config(window, cx, |c| c.general.double_click_ms = (c.general.double_click_ms + 50).clamp(150, 2000)),
         );
-        let index = self.toggle("indice-busqueda", g.search_index, "Índice de búsqueda", p, cx, |this, window, cx| {
+        let index = self.toggle("search-index", g.search_index, tr("Search index", "Índice de búsqueda"), p, cx, |this, window, cx| {
             this.edit_config(window, cx, |c| c.general.search_index = !c.general.search_index);
         });
-        self.card("General", "Cambia al instante. La vista, los archivos ocultos y el tamaño de iconos valen como punto de partida: después el programa recuerda lo último que usaste.", p)
-            .child(self.setting_row("Tema", "Automático sigue al de Windows.", theme, p))
-            .child(self.setting_row("Animaciones", "Automático sigue el ajuste «Mostrar animaciones» de Windows.", animations, p))
-            .child(self.setting_row("Vista inicial", "", view, p))
-            .child(self.setting_row("Ver archivos ocultos", "", hidden, p))
-            .child(self.setting_row("Tamaño de los iconos", "En la vista de iconos.", size, p))
-            .child(self.setting_row("Doble clic", "Tiempo máximo entre los dos clics.", click, p))
+        self.card(tr("General", "General"), tr("Changes apply at once. View, hidden files and icon size are only the starting point: afterwards the program remembers what you last used.", "Cambia al instante. La vista, los archivos ocultos y el tamaño de iconos valen como punto de partida: después el programa recuerda lo último que usaste."), p)
+            .child(self.setting_row(tr("Theme", "Tema"), tr("Automatic follows Windows.", "Automático sigue al de Windows."), theme, p))
+            .child(self.setting_row(tr("Animations", "Animaciones"), tr("Automatic follows the Windows \"Show animations\" setting.", "Automático sigue el ajuste «Mostrar animaciones» de Windows."), animations, p))
+            .child(self.setting_row(tr("Initial view", "Vista inicial"), "", view, p))
+            .child(self.setting_row(tr("Show hidden files", "Ver archivos ocultos"), "", hidden, p))
+            .child(self.setting_row(tr("Icon size", "Tamaño de los iconos"), tr("In icon view.", "En la vista de iconos."), size, p))
+            .child(self.setting_row(tr("Double click", "Doble clic"), tr("Maximum time between the two clicks.", "Tiempo máximo entre los dos clics."), click, p))
             .child(self.setting_row(
-                "Índice de búsqueda",
-                "Recorre los discos fijos en segundo plano (unos 75 MB por millón y medio de archivos) para buscar al instante en todo el equipo, con el selector «Equipo» de la caja de búsqueda o Ctrl+Mayús+F. Se actualiza cada 15 minutos.",
+                tr("Search index", "Índice de búsqueda"),
+                tr("Walks the fixed drives in the background (about 75 MB per million and a half files) to search the whole computer instantly, with the \"PC\" selector of the search box or Ctrl+Shift+F. Updated every 15 minutes.", "Recorre los discos fijos en segundo plano (unos 75 MB por millón y medio de archivos) para buscar al instante en todo el equipo, con el selector «Equipo» de la caja de búsqueda o Ctrl+Mayús+F. Se actualiza cada 15 minutos."),
                 index,
                 p,
             ))
     }
 
     fn menu_section(&mut self, c: &Config, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
-        self.card("Menú contextual", "Arrastra las filas para reordenarlas. «Añadir…» también crea comandos propios y desplegables; púlsalos en la lista para editarlos. «Más opciones» reúne las órdenes de Windows (7-Zip, Git, Enviar a…). El triángulo de una fila la pinta en rojo (acción destructiva); vale también para la barra.", p)
-            .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child("Al hacer clic derecho en un archivo o carpeta"))
+        self.card(tr("Context menu", "Menú contextual"), tr("Drag the rows to reorder them. \"Add…\" also creates custom commands and submenus; click them in the list to edit them. \"More options\" holds the Windows commands (7-Zip, Git, Send to…). The triangle on a row paints it red (destructive action); this applies to the toolbar too.", "Arrastra las filas para reordenarlas. «Añadir…» también crea comandos propios y desplegables; púlsalos en la lista para editarlos. «Más opciones» reúne las órdenes de Windows (7-Zip, Git, Enviar a…). El triángulo de una fila la pinta en rojo (acción destructiva); vale también para la barra."), p)
+            .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child(tr("When right-clicking a file or folder", "Al hacer clic derecho en un archivo o carpeta")))
             .child(self.list_editor(List::Menu, c, window, p, cx))
-            .child(div().pt(px(6.0)).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child("Al hacer clic derecho en el hueco de la lista"))
+            .child(div().pt(px(6.0)).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child(tr("When right-clicking the empty space of the list", "Al hacer clic derecho en el hueco de la lista")))
             .child(self.list_editor(List::Background, c, window, p, cx))
     }
 
-    /// Crea un desplegable y lo añade a esta lista, abierto para editarlo.
+    /// Creates a submenu and adds it to this list, open for editing.
     fn add_group(&mut self, window: &mut Window, cx: &mut Context<Self>, list: List) {
         let index = list_ref(&self.app.config, list).len();
         let key = list_key(list);
         self.edit_config(window, cx, |c| {
-            let id = (1..).map(|n| format!("grupo{n}")).find(|id| c.group(id).is_none()).unwrap_or_default();
+            let id = (1..).map(|n| format!("group{n}")).find(|id| c.group(id).is_none()).unwrap_or_default();
             if let Some(items) = list_mut(c, list) {
                 items.push(format!("group:{id}"));
             }
-            c.groups.push(config::Group { id, name: "Nuevo desplegable".into(), ..config::Group::default() });
+            c.groups.push(config::Group { id, name: tr("New submenu", "Nuevo desplegable").into(), ..config::Group::default() });
         });
         self.settings.open_row = Some(format!("{key}-{index}"));
     }
@@ -490,13 +491,13 @@ impl Explorer {
         self.settings.open_row = None;
     }
 
-    /// Editor de un desplegable: nombre, icono y sus propias entradas (que pueden ser otros desplegables).
+    /// Editor of a submenu: name, icon and its own entries (which may be other submenus).
     fn group_editor(&mut self, index: usize, c: &Config, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
         let Some(group) = c.groups.get(index) else { return div() };
         let owner = format!("g:{}", group.id);
         let field_row = |label: &'static str, input: Div| div().flex().items_center().gap(px(10.0)).child(div().w(px(110.0)).flex_none().text_size(px(12.5)).text_color(rgb(p.dim)).child(label)).child(input);
-        let name = self.input_box(&owner, Field::Name, group.name.clone(), "Nombre que se ve en el menú", window, cx, p);
-        let icon = self.input_box(&owner, Field::Icon, group.icon.clone(), "Nombre de icono de Lucide, p. ej. git-branch", window, cx, p);
+        let name = self.input_box(&owner, Field::Name, group.name.clone(), tr("Name shown in the menu", "Nombre que se ve en el menú"), window, cx, p);
+        let icon = self.input_box(&owner, Field::Icon, group.icon.clone(), tr("Lucide icon name, e.g. git-branch", "Nombre de icono de Lucide, p. ej. git-branch"), window, cx, p);
         let delete_id = group.id.clone();
         div()
             .flex()
@@ -506,13 +507,13 @@ impl Explorer {
             .ml(px(26.0))
             .rounded(px(8.0))
             .bg(rgb(p.surface))
-            .child(field_row("Nombre", name))
-            .child(field_row("Icono", icon))
-            .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child("Entradas del desplegable"))
+            .child(field_row(tr("Name", "Nombre"), name))
+            .child(field_row(tr("Icon", "Icono"), icon))
+            .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child(tr("Submenu entries", "Entradas del desplegable")))
             .child(self.list_editor(List::Group(index), c, window, p, cx))
             .child(
                 div().flex().justify_end().child(
-                    self.small_button_colored(format!("grupo-borrar-{index}"), "Eliminar este desplegable", Some(Lucide::Trash2), p.danger, p)
+                    self.small_button_colored(format!("group-delete-{index}"), tr("Delete this submenu", "Eliminar este desplegable"), Some(Lucide::Trash2), p.danger, p)
                         .text_color(rgb(p.danger))
                         .on_click(cx.listener(move |this, _, window, cx| this.delete_group(&delete_id, window, cx))),
                 ),
@@ -520,25 +521,25 @@ impl Explorer {
     }
 
     fn toolbar_section(&mut self, c: &Config, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let new_folder = self.toggle("tb-nueva", c.toolbar.new_folder, "Botón Nueva carpeta", p, cx, |this, window, cx| {
+        let new_folder = self.toggle("tb-new", c.toolbar.new_folder, tr("New folder button", "Botón Nueva carpeta"), p, cx, |this, window, cx| {
             this.edit_config(window, cx, |c| c.toolbar.new_folder = !c.toolbar.new_folder);
         });
-        let hidden = self.toggle("tb-ocultos", c.toolbar.hidden_toggle, "Botón de archivos ocultos", p, cx, |this, window, cx| {
+        let hidden = self.toggle("tb-hidden", c.toolbar.hidden_toggle, tr("Hidden files button", "Botón de archivos ocultos"), p, cx, |this, window, cx| {
             this.edit_config(window, cx, |c| c.toolbar.hidden_toggle = !c.toolbar.hidden_toggle);
         });
-        let views = self.toggle("tb-vista", c.toolbar.view_switch, "Selector de vista", p, cx, |this, window, cx| {
+        let views = self.toggle("tb-view", c.toolbar.view_switch, tr("View selector", "Selector de vista"), p, cx, |this, window, cx| {
             this.edit_config(window, cx, |c| c.toolbar.view_switch = !c.toolbar.view_switch);
         });
-        self.card("Barra de herramientas", "Los botones de acción (abajo, al seleccionar algo), en su orden. «Añadir…» también crea comandos propios; púlsalos en la lista para editarlos.", p)
-            .child(self.setting_row("Botón «Nueva carpeta»", "", new_folder, p))
-            .child(self.setting_row("Botón de archivos ocultos", "", hidden, p))
-            .child(self.setting_row("Selector de vista (iconos o detalles)", "", views, p))
-            .child(div().pt(px(6.0)).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child("Botones de acción"))
+        self.card(tr("Toolbar", "Barra de herramientas"), tr("The action buttons (at the bottom, when something is selected), in order. \"Add…\" also creates custom commands; click them in the list to edit them.", "Los botones de acción (abajo, al seleccionar algo), en su orden. «Añadir…» también crea comandos propios; púlsalos en la lista para editarlos."), p)
+            .child(self.setting_row(tr("\"New folder\" button", "Botón «Nueva carpeta»"), "", new_folder, p))
+            .child(self.setting_row(tr("Hidden files button", "Botón de archivos ocultos"), "", hidden, p))
+            .child(self.setting_row(tr("View selector (icons or details)", "Selector de vista (iconos o detalles)"), "", views, p))
+            .child(div().pt(px(6.0)).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child(tr("Action buttons", "Botones de acción")))
             .child(self.list_editor(List::Toolbar, c, window, p, cx))
     }
 
-    /// Lista de entradas que se reordenan arrastrando, con quitar y añadir. Un comando o un desplegable
-    /// se edita ahí mismo, al pulsar su nombre.
+    /// List of entries reordered by dragging, with remove and add. A command or a submenu
+    /// is edited right there, by clicking its name.
     fn list_editor(&mut self, list: List, c: &Config, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
         let key = list_key(list);
         let entries = list_ref(c, list);
@@ -548,7 +549,7 @@ impl Explorer {
             let (icon, label) = entry_info(c, id);
             let separator = id == config::SEPARATOR;
             let destructive = c.is_destructive(id);
-            // Solo tiene sentido en acciones y comandos: un separador, un desplegable o las órdenes de Windows no.
+            // Only makes sense on actions and commands: not on a separator, a submenu or the Windows commands.
             let can_flag = !separator && id != config::WINDOWS && id != config::NEW && !id.starts_with("group:");
             let (tone_icon, tone_text) = (if destructive { p.danger } else { p.accent_text }, if separator { p.dim } else if destructive { p.danger } else { p.text });
             let flag_id = id.clone();
@@ -556,7 +557,7 @@ impl Explorer {
             let row_key = format!("{key}-{i}");
             let editable = id.starts_with("cmd:") || id.starts_with("group:");
             let open = editable && self.settings.open_row.as_deref() == Some(row_key.as_str());
-            // El editor se monta antes de pintar la fila: necesita crear sus campos de texto.
+            // The editor is built before painting the row: it needs to create its text inputs.
             let expanded = if !open {
                 None
             } else if let Some(command) = id.strip_prefix("cmd:").and_then(|cid| c.command(cid)).cloned() {
@@ -566,7 +567,7 @@ impl Explorer {
             };
             let toggle_key = row_key.clone();
             let name = div()
-                .id(format!("{row_key}-nombre"))
+                .id(format!("{row_key}-name"))
                 .flex()
                 .items_center()
                 .gap(px(10.0))
@@ -611,7 +612,7 @@ impl Explorer {
                         icon_button(
                             format!("{key}-d-{i}"),
                             Lucide::TriangleAlert,
-                            if destructive { "Quitar el estilo destructivo (rojo)" } else { "Marcar como destructivo (rojo)" },
+                            if destructive { tr("Remove the destructive (red) style", "Quitar el estilo destructivo (rojo)") } else { tr("Mark as destructive (red)", "Marcar como destructivo (rojo)") },
                             true,
                             p,
                         )
@@ -628,7 +629,7 @@ impl Explorer {
                         })),
                     )
                 })
-                .child(icon_button(format!("{key}-x-{i}"), Lucide::X, "Quitar", true, p).size(px(26.0)).on_click(cx.listener(move |this, _, window, cx| {
+                .child(icon_button(format!("{key}-x-{i}"), Lucide::X, tr("Remove", "Quitar"), true, p).size(px(26.0)).on_click(cx.listener(move |this, _, window, cx| {
                     this.edit_config(window, cx, move |c| {
                         if let Some(items) = list_mut(c, list).filter(|items| i < items.len()) {
                             items.remove(i);
@@ -638,13 +639,13 @@ impl Explorer {
             rows = rows.child(div().flex().flex_col().gap(px(4.0)).child(row).when_some(expanded, |d, editor| d.child(editor)));
         }
         let adding = self.settings.adding == Some(list);
-        let add_button = self.small_button(format!("{key}-abrir"), if adding { "Cerrar" } else { "Añadir…" }, Some(if adding { Lucide::X } else { Lucide::Plus }), p).on_click(cx.listener(move |this, _, _, cx| {
+        let add_button = self.small_button(format!("{key}-open"), if adding { tr("Close", "Cerrar") } else { tr("Add…", "Añadir…") }, Some(if adding { Lucide::X } else { Lucide::Plus }), p).on_click(cx.listener(move |this, _, _, cx| {
             this.settings.adding = if this.settings.adding == Some(list) { None } else { Some(list) };
             cx.notify();
         }));
         let mut editor = div().flex().flex_col().gap(px(8.0)).child(rows);
         if adding {
-            // Primero lo que crea algo, luego lo que ya existe.
+            // First what creates something, then what already exists.
             let mut options: Vec<String> = vec![NEW_COMMAND.to_owned()];
             if list != List::Toolbar {
                 options.push(NEW_GROUP.to_owned());
@@ -666,7 +667,7 @@ impl Explorer {
             }
             options.extend(allowed(list).iter().filter(|b| !entries.iter().any(|e| e == *b)).map(|b| (*b).to_owned()));
             options.extend(c.commands.iter().map(|command| format!("cmd:{}", command.id)).filter(|id| !entries.contains(id)));
-            // Los desplegables también se pueden anidar (no uno dentro de sí mismo).
+            // Submenus can be nested too (not one inside itself).
             if list != List::Toolbar {
                 let own = if let List::Group(i) = list { c.groups.get(i).map(|g| g.id.clone()) } else { None };
                 options.extend(c.groups.iter().filter(|g| Some(&g.id) != own.as_ref()).map(|g| format!("group:{}", g.id)).filter(|id| !entries.contains(id)));
@@ -681,7 +682,7 @@ impl Explorer {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.settings.adding = None;
                             match id.as_str() {
-                                NEW_COMMAND => this.add_command(window, cx, list, config::Command { name: "Nuevo comando".into(), ..config::Command::default() }),
+                                NEW_COMMAND => this.add_command(window, cx, list, config::Command { name: tr("New command", "Nuevo comando").into(), ..config::Command::default() }),
                                 NEW_GROUP => this.add_group(window, cx, list),
                                 PRESET_TERMINAL => this.add_command(
                                     window,
@@ -689,7 +690,7 @@ impl Explorer {
                                     list,
                                     config::Command {
                                         id: "terminal".into(),
-                                        name: "Abrir terminal aquí".into(),
+                                        name: tr("Open terminal here", "Abrir terminal aquí").into(),
                                         icon: "terminal".into(),
                                         run: "powershell.exe".into(),
                                         args: vec!["-NoExit".into(), "-Command".into(), "Set-Location -LiteralPath '{dir}'".into()],
@@ -702,7 +703,7 @@ impl Explorer {
                                     list,
                                     config::Command {
                                         id: "vscode".into(),
-                                        name: "Abrir en VS Code".into(),
+                                        name: tr("Open in VS Code", "Abrir en VS Code").into(),
                                         icon: "code".into(),
                                         run: "code.cmd".into(),
                                         args: vec!["{paths}".into()],
@@ -730,9 +731,9 @@ impl Explorer {
     fn shortcut_button(&self, id: impl Into<gpui::ElementId>, target: Target, text: String, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let recording = self.settings.recording.as_ref() == Some(&target);
         let label = if recording {
-            "Pulsa las teclas…".to_owned()
+            tr("Press the keys…", "Pulsa las teclas…").to_owned()
         } else if text.is_empty() {
-            "Sin atajo".to_owned()
+            tr("No shortcut", "Sin atajo").to_owned()
         } else {
             text
         };
@@ -742,7 +743,7 @@ impl Explorer {
             .when(recording, |d| d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.settings.recording = Some(target.clone());
-                // Las teclas las recibe la ventana, no un campo de texto.
+                // The keys reach the window, not a text input.
                 window.focus(&this.focus, cx);
                 cx.notify();
             }))
@@ -750,7 +751,7 @@ impl Explorer {
 
     fn shortcuts_section(&mut self, c: &Config, p: &Palette, cx: &mut Context<Self>) -> Div {
         let conflicts = c.conflicts();
-        let mut card = self.card("Atajos de teclado", "Pulsa un atajo y luego la combinación nueva (Esc cancela). Las flechas, Esc y escribir para saltar a un nombre no se pueden cambiar.", p);
+        let mut card = self.card(tr("Keyboard shortcuts", "Atajos de teclado"), tr("Click a shortcut and then the new combination (Esc cancels). Arrows, Esc and typing to jump to a name cannot be changed.", "Pulsa un atajo y luego la combinación nueva (Esc cancela). Las flechas, Esc y escribir para saltar a un nombre no se pueden cambiar."), p);
         for id in SHORTCUT_ROWS {
             let Some((icon, label)) = builtin_meta(id) else { continue };
             let current: Vec<String> = c.shortcuts_of(id).iter().map(config::Shortcut::label).collect();
@@ -765,12 +766,12 @@ impl Explorer {
                     .gap(px(10.0))
                     .child(lucide(icon, 15.0).text_color(rgb(p.accent_text)))
                     .child(div().flex_1().min_w_0().child(label))
-                    .when(clash, |d| d.child(div().text_size(px(12.0)).text_color(rgb(p.danger)).child("Atajo repetido")))
-                    .child(self.shortcut_button(("atajo", id.len() * 100 + SHORTCUT_ROWS.iter().position(|r| *r == id).unwrap_or(0)), target, current.join(" / "), p, cx))
-                    .child(icon_button(("atajo-quitar", SHORTCUT_ROWS.iter().position(|r| *r == id).unwrap_or(0)), Lucide::X, "Quitar el atajo", !current.is_empty(), p).size(px(26.0)).on_click(
+                    .when(clash, |d| d.child(div().text_size(px(12.0)).text_color(rgb(p.danger)).child(tr("Duplicate shortcut", "Atajo repetido"))))
+                    .child(self.shortcut_button(("shortcut", id.len() * 100 + SHORTCUT_ROWS.iter().position(|r| *r == id).unwrap_or(0)), target, current.join(" / "), p, cx))
+                    .child(icon_button(("shortcut-remove", SHORTCUT_ROWS.iter().position(|r| *r == id).unwrap_or(0)), Lucide::X, tr("Remove the shortcut", "Quitar el atajo"), !current.is_empty(), p).size(px(26.0)).on_click(
                         cx.listener(move |this, _, window, cx| this.set_shortcut(window, cx, &clear, Some(String::new()))),
                     ))
-                    .child(icon_button(("atajo-reset", SHORTCUT_ROWS.iter().position(|r| *r == id).unwrap_or(0)), Lucide::RotateCcw, "Volver al de serie", changed, p).size(px(26.0)).on_click(
+                    .child(icon_button(("shortcut-reset", SHORTCUT_ROWS.iter().position(|r| *r == id).unwrap_or(0)), Lucide::RotateCcw, tr("Restore the default", "Volver al de serie"), changed, p).size(px(26.0)).on_click(
                         cx.listener(move |this, _, window, cx| this.set_shortcut(window, cx, &reset, None)),
                     )),
             );
@@ -801,7 +802,7 @@ impl Explorer {
     }
 
     fn apply_field(&mut self, id: &str, field: Field, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        // Los campos de los desplegables llevan el prefijo "g:" para no chocar con los de los comandos.
+        // Submenu fields carry the "g:" prefix so they do not clash with those of commands.
         if let Some(group_id) = id.strip_prefix("g:") {
             self.edit_config(window, cx, |c| {
                 let Some(group) = c.groups.iter_mut().find(|g| g.id == group_id) else { return };
@@ -827,7 +828,7 @@ impl Explorer {
         });
     }
 
-    /// Crea un comando y lo añade a esta lista, abierto para editarlo.
+    /// Creates a command and adds it to this list, open for editing.
     fn add_command(&mut self, window: &mut Window, cx: &mut Context<Self>, list: List, template: config::Command) {
         let index = list_ref(&self.app.config, list).len();
         let key = list_key(list);
@@ -865,13 +866,13 @@ impl Explorer {
     fn command_editor(&mut self, command: &config::Command, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
         let id = command.id.clone();
         let field_row = |label: &'static str, input: Div| div().flex().items_center().gap(px(10.0)).child(div().w(px(110.0)).flex_none().text_size(px(12.5)).text_color(rgb(p.dim)).child(label)).child(input);
-        let name = self.input_box(&id, Field::Name, command.name.clone(), "Nombre que se ve en el menú", window, cx, p);
-        let icon = self.input_box(&id, Field::Icon, command.icon.clone(), "Nombre de icono de Lucide, p. ej. terminal", window, cx, p);
-        let run = self.input_box(&id, Field::Run, command.run.clone(), "Programa, p. ej. code.cmd o C:\\ruta\\programa.exe", window, cx, p);
-        let args = self.input_box(&id, Field::Args, config::join_args(&command.args), "Argumentos, p. ej. {paths}", window, cx, p);
-        let extensions = self.input_box(&id, Field::Extensions, command.extensions.join(", "), "Solo estas extensiones (vacío: todas), p. ej. rs, toml", window, cx, p);
+        let name = self.input_box(&id, Field::Name, command.name.clone(), tr("Name shown in the menu", "Nombre que se ve en el menú"), window, cx, p);
+        let icon = self.input_box(&id, Field::Icon, command.icon.clone(), tr("Lucide icon name, e.g. terminal", "Nombre de icono de Lucide, p. ej. terminal"), window, cx, p);
+        let run = self.input_box(&id, Field::Run, command.run.clone(), tr("Program, e.g. code.cmd or C:\\path\\program.exe", "Programa, p. ej. code.cmd o C:\\ruta\\programa.exe"), window, cx, p);
+        let args = self.input_box(&id, Field::Args, config::join_args(&command.args), tr("Arguments, e.g. {paths}", "Argumentos, p. ej. {paths}"), window, cx, p);
+        let extensions = self.input_box(&id, Field::Extensions, command.extensions.join(", "), tr("Only these extensions (empty: all), e.g. rs, toml", "Solo estas extensiones (vacío: todas), p. ej. rs, toml"), window, cx, p);
         let target_id = id.clone();
-        let applies = self.segmented_on("aplica", &["Todo", "Archivos", "Carpetas"], command.applies_to as usize, p.field, p, cx, move |this, i, window, cx| {
+        let applies = self.segmented_on("applies", &[tr("All", "Todo"), tr("Files", "Archivos"), tr("Folders", "Carpetas")], command.applies_to as usize, p.field, p, cx, move |this, i, window, cx| {
             let id = target_id.clone();
             this.edit_config(window, cx, move |c| {
                 if let Some(command) = c.commands.iter_mut().find(|x| x.id == id) {
@@ -880,7 +881,7 @@ impl Explorer {
             });
         });
         let window_id = id.clone();
-        let show = self.toggle(("ventana", 0usize), command.show_window, "Mostrar la ventana del programa", p, cx, move |this, window, cx| {
+        let show = self.toggle(("window", 0usize), command.show_window, tr("Show the program window", "Mostrar la ventana del programa"), p, cx, move |this, window, cx| {
             let id = window_id.clone();
             this.edit_config(window, cx, move |c| {
                 if let Some(command) = c.commands.iter_mut().find(|x| x.id == id) {
@@ -899,25 +900,25 @@ impl Explorer {
             .ml(px(26.0))
             .rounded(px(8.0))
             .bg(rgb(p.surface))
-            .child(field_row("Nombre", name))
-            .child(field_row("Icono", icon))
-            .child(field_row("Programa", run))
-            .child(field_row("Argumentos", args))
-            .child(field_row("Se ofrece en", applies))
-            .child(field_row("Extensiones", extensions))
-            .child(field_row("Ventana", div().flex().items_center().gap(px(8.0)).child(show).child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child("Mostrar la ventana del programa (una consola, si no, no llega a verse)"))))
+            .child(field_row(tr("Name", "Nombre"), name))
+            .child(field_row(tr("Icon", "Icono"), icon))
+            .child(field_row(tr("Program", "Programa"), run))
+            .child(field_row(tr("Arguments", "Argumentos"), args))
+            .child(field_row(tr("Offered on", "Se ofrece en"), applies))
+            .child(field_row(tr("Extensions", "Extensiones"), extensions))
+            .child(field_row(tr("Window", "Ventana"), div().flex().items_center().gap(px(8.0)).child(show).child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(tr("Show the program window (otherwise a console is never seen)", "Mostrar la ventana del programa (una consola, si no, no llega a verse)")))))
             .child(field_row(
-                "Atajo",
+                tr("Shortcut", "Atajo"),
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(self.shortcut_button(("atajo-cmd", 0usize), target, shortcut.clone(), p, cx).bg(rgb(p.field)))
-                    .child(icon_button(("atajo-cmd-x", 0usize), Lucide::X, "Quitar el atajo", !shortcut.is_empty(), p).size(px(26.0)).on_click(cx.listener(move |this, _, window, cx| this.set_shortcut(window, cx, &clear, None)))),
+                    .child(self.shortcut_button(("shortcut-cmd", 0usize), target, shortcut.clone(), p, cx).bg(rgb(p.field)))
+                    .child(icon_button(("shortcut-cmd-x", 0usize), Lucide::X, tr("Remove the shortcut", "Quitar el atajo"), !shortcut.is_empty(), p).size(px(26.0)).on_click(cx.listener(move |this, _, window, cx| this.set_shortcut(window, cx, &clear, None)))),
             ))
             .child(
                 div().flex().justify_end().child(
-                    self.small_button_colored(("cmd-borrar", 0usize), "Eliminar este comando", Some(Lucide::Trash2), p.danger, p)
+                    self.small_button_colored(("cmd-delete", 0usize), tr("Delete this command", "Eliminar este comando"), Some(Lucide::Trash2), p.danger, p)
                         .text_color(rgb(p.danger))
                         .on_click(cx.listener(move |this, _, window, cx| this.delete_command(&delete_id, window, cx))),
                 ),
@@ -932,21 +933,21 @@ impl Explorer {
             .flex_wrap()
             .gap(px(8.0))
             .child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(format!("Talis Files {}", crate::update::VERSION)))
-            .child(self.small_button("cfg-abrir", "Abrir config.toml", Some(Lucide::FileText), p).on_click(cx.listener(|this, _, window, cx| {
+            .child(self.small_button("cfg-open", tr("Open config.toml", "Abrir config.toml"), Some(Lucide::FileText), p).on_click(cx.listener(|this, _, window, cx| {
                 let file = config::file();
-                // El archivo puede no existir aún (solo se crea al cambiar algo): se escribe el actual.
+                // The file may not exist yet (it is only created on a change): the current one is written.
                 if !file.exists() {
                     let config = this.app.config.clone();
                     this.app.set_config(config);
                 }
                 if let Err(e) = opener::open(&file) {
-                    this.app.dialog = Some(Dialog::Message(format!("No se pudo abrir {}: {e}", file.display())));
+                    this.app.dialog = Some(Dialog::Message(trf!("Could not open {}: {e}", "No se pudo abrir {}: {e}", file.display())));
                 }
                 let _ = window;
                 cx.notify();
             })))
             .child(
-                self.small_button_colored("cfg-reset", if confirm { "¿Seguro? Pulsa otra vez para borrar tus cambios" } else { "Restablecer toda la configuración" }, Some(Lucide::RotateCcw), if confirm { p.on_accent } else { p.danger }, p)
+                self.small_button_colored("cfg-reset", if confirm { tr("Sure? Click again to discard your changes", "¿Seguro? Pulsa otra vez para borrar tus cambios") } else { tr("Reset all settings", "Restablecer toda la configuración") }, Some(Lucide::RotateCcw), if confirm { p.on_accent } else { p.danger }, p)
                     .when(confirm, |d| d.bg(rgb(p.danger_fill)).text_color(rgb(p.on_accent)))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.settings.confirm_reset {
@@ -958,11 +959,11 @@ impl Explorer {
                         }
                     })),
             )
-            .child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(format!("Archivo: {}", config::file().display())))
+            .child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(trf!("File: {}", "Archivo: {}", config::file().display())))
     }
 }
 
-/// El atajo del comando, como texto, o vacío.
+/// The command shortcut, as text, or empty.
 fn c_shortcut_text(config: &Config, id: &str) -> String {
     config.command_shortcuts_of(id).first().map(config::Shortcut::label).unwrap_or_default()
 }

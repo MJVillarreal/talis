@@ -1,105 +1,104 @@
-# Sistema de diseño
+# Design system
 
-Sobrio y al estilo de Apple: superficies neutras, un solo acento azul, esquinas redondeadas, sin adornos y
-con animaciones cortas. Lo que sigue describe lo que hay en el código; si se cambia algo, se cambia aquí.
+Restrained, Apple style: neutral surfaces, a single blue accent, rounded corners, no ornaments and short
+animations. What follows describes what is in the code; if something changes, change it here.
 
-## Reglas
+## Rules
 
-1. **Ningún color suelto en la interfaz.** Todo sale de `Palette` (`src/theme.rs`), en claro y oscuro.
-2. **Contraste comprobado.** `contrastes_minimos` (en `cargo test`) falla si un par no llega: texto 4,5:1,
-   gráficos 3:1, ratón encima ≥1,25:1 y selección ≥1,6:1 sobre su base.
-3. **Lo que se pulsa se nota:** `hover` al pasar el ratón; mientras su menú contextual está abierto, sigue
-   resaltado.
-4. **Lo que se pulsa tiene nombre:** `Role::Button` y `aria_label`; un botón solo con icono, además, descripción.
-5. **Se respeta "sin animaciones"** (de Windows o de la configuración): la duración pasa a 0.
+1. **No loose colors in the interface.** Everything comes from `Palette` (`src/theme.rs`), light and dark.
+2. **Checked contrast.** `minimum_contrasts` (in `cargo test`) fails if a pair falls short: text 4.5:1,
+   graphics 3:1, hover ≥1.25:1 and selection ≥1.6:1 over its base.
+3. **What is pressed shows it:** `hover` under the mouse; while its context menu is open, it stays highlighted.
+4. **What is pressed has a name:** `Role::Button` and `aria_label`; an icon-only button also has a description.
+5. **"No animations" is respected** (from Windows or Settings): the duration becomes 0.
 
 ## Color
 
-| Token | Oscuro | Claro | Uso |
-|-------|--------|-------|-----|
-| `surface` | `#1c1c1e` | `#ffffff` | Contenido y barras |
-| `chrome` | `#252527` | `#f2f2f7` | Panel lateral, pestañas, menús |
-| `field` | `#303033` | `#e6e6ec` | Campos y tarjetas |
-| `track` | `#101012` | `#c0c0c8` | Fondo de una barra de progreso |
-| `hover` | `#3a3a3c` | `#d8d8da` | Ratón encima |
-| `selected` | `#4c4c4e` | `#bebec0` | Elegido en paneles, barras y menús |
-| `line` | `#38383c` | `#d2d2d8` | Bordes y separadores |
-| `text` | `#f2f2f7` | `#1c1c1e` | Texto |
-| `dim` | `#a8a8b0` | `#5a5a62` | Texto secundario |
-| `accent` | `#0a64c8` | `#0a64c8` | Archivos seleccionados (con `on_accent`) y barras |
-| `accent_text` | `#4aa3ff` | `#0a64c8` | Acento como texto, icono o línea |
-| `on_accent` | `#ffffff` | `#ffffff` | Texto sobre `accent` |
-| `danger` | `#ff5a50` | `#c8102e` | Acciones destructivas y errores |
-| `danger_fill` | `#c42b1c` | `#c42b1c` | Fondo del botón de cerrar ventana |
-| `git_staged` | `#8ab8ff` | `#1a55b0` | Git: preparado |
-| `git_new` | `#5fd39a` | `#0d5e36` | Git: nuevo |
-| `git_modified` | `#f0ac4c` | `#7a4700` | Git: modificado |
-| `git_conflict` | `#ff8a80` | `#a00d24` | Git: conflicto |
+| Token | Dark | Light | Use |
+|-------|------|-------|-----|
+| `surface` | `#1c1c1e` | `#ffffff` | Content and bars |
+| `chrome` | `#252527` | `#f2f2f7` | Sidebar, tabs, menus |
+| `field` | `#303033` | `#e6e6ec` | Fields and cards |
+| `track` | `#101012` | `#c0c0c8` | Background of a progress bar |
+| `hover` | `#3a3a3c` | `#d8d8da` | Mouse over |
+| `selected` | `#4c4c4e` | `#bebec0` | Chosen in panels, bars and menus |
+| `line` | `#38383c` | `#d2d2d8` | Borders and separators |
+| `text` | `#f2f2f7` | `#1c1c1e` | Text |
+| `dim` | `#a8a8b0` | `#5a5a62` | Secondary text |
+| `accent` | `#0a64c8` | `#0a64c8` | Selected files (with `on_accent`) and bars |
+| `accent_text` | `#4aa3ff` | `#0a64c8` | Accent as text, icon or line |
+| `on_accent` | `#ffffff` | `#ffffff` | Text on `accent` |
+| `danger` | `#ff5a50` | `#c8102e` | Destructive actions and errors |
+| `danger_fill` | `#c42b1c` | `#c42b1c` | Background of the close window button |
+| `git_staged` | `#8ab8ff` | `#1a55b0` | Git: staged |
+| `git_new` | `#5fd39a` | `#0d5e36` | Git: new |
+| `git_modified` | `#f0ac4c` | `#7a4700` | Git: modified |
+| `git_conflict` | `#ff8a80` | `#a00d24` | Git: conflict |
 
-**Etiquetas** (`tags::COLORS`, iguales en los dos temas): rojo `#E5484D`, naranja `#C96A1A`, verde `#259462`,
-azul `#4A80E8`, violeta `#9D6CE8`.
+**Tags** (`tags::COLORS`, the same in both themes): red `#E5484D`, orange `#C96A1A`, green `#259462`,
+blue `#4A80E8`, purple `#9D6CE8`.
 
-Fuera de la paleta a propósito: los dibujos de carpeta y archivo (`theme.rs`), que son ilustraciones.
+Outside the palette on purpose: the folder and file drawings (`theme.rs`), which are illustrations.
 
-## Letra
+## Type
 
-Inter (Regular, Medium, SemiBold), incluida en el programa. Los iconos son Lucide.
+Inter (Regular, Medium, SemiBold), bundled with the program. Icons are Lucide.
 
-| Tamaño | Uso |
-|--------|-----|
-| 20 SemiBold | Título de Configuración |
-| 13,5 | Texto general (base del tema) |
-| 12,5 | Botones con texto y texto de apoyo |
-| 11,5 | Datos secundarios y atajos en los menús (al 60 %) |
-| 10,5 | Marca de Git |
+| Size | Use |
+|------|-----|
+| 20 SemiBold | Settings title |
+| 13.5 | General text (theme base) |
+| 12.5 | Buttons with text and supporting text |
+| 11.5 | Secondary data and shortcuts in menus (at 60 %) |
+| 10.5 | Git mark |
 
-## Medidas
+## Sizes
 
-| | Valor |
+| | Value |
 |---|---|
-| Radio normal (botones, filas, campos) | 8 |
-| Radio grande (contenedores) | 12 |
-| Lanzador: barra y panel / filas | 16 / 10 |
-| Fila de la lista de archivos | 34 |
-| Panel lateral: ancho / fila | 216 / 30 |
-| Botón de icono | 32 × 30, icono de 16 |
-| Botón con texto | 30 de alto (28 en Configuración) |
-| Caja de búsqueda | 250 × 32 |
-| Lanzador | 620 de ancho, barra de 58, filas de 46, 10 de separación |
+| Normal radius (buttons, rows, fields) | 8 |
+| Large radius (containers) | 12 |
+| Launcher: bar and panel / rows | 16 / 10 |
+| File list row | 34 |
+| Sidebar: width / row | 216 / 30 |
+| Icon button | 32 × 30, 16 icon |
+| Button with text | 30 high (28 in Settings) |
+| Search box | 250 × 32 |
+| Launcher | 620 wide, 58 bar, 46 rows, 10 gap |
 
-Sin sombras en la ventana principal (`theme.shadow = false`); el lanzador, que flota solo, sí las lleva.
+No shadows in the main window (`theme.shadow = false`); the launcher, which floats alone, has them.
 
-## Componentes
+## Components
 
-Reutilizar antes de crear:
+Reuse before creating:
 
-| Componente | Función | Notas |
-|------------|---------|-------|
-| Botón de icono | `icon_button` (`ui.rs`) | Deshabilitado al 35 % |
-| Botón con texto | `pill` (`ui.rs`), `small_button` (`settings.rs`) | |
-| Fila de menú | `menu_item`, `menu_item_colored` (`ui.rs`) | Icono de 15, 12 de separación, atajo a la derecha |
-| Orden de Windows en el menú | `shell_item` (`ui.rs`) | Icono de 15, 8 de separación |
-| Punto de etiqueta | `tag_dot` (`ui.rs`) | 8 × 8 |
-| Pestaña | en `title_bar` (`ui.rs`) | Inactiva `field`, con el ratón `hover`, actual `selected` |
-| Marca de OneDrive | `cloud_mark` (`ui.rs`) | Icono de 13: nube, visto o doble visto |
-| Título de grupo | en `detail_rows` (`ui.rs`) | Alto de fila, 12,5 SemiBold en `accent_text` |
-| Icono de carpeta, archivo, disco | `theme::icon` | |
-| Instalador | `setup::run` con un `Product` (`setup.rs`) | 460 × 560; insignia de 84, filas de opción con radio 12, botón principal de 40. Para toda la suite |
+| Component | Function | Notes |
+|-----------|----------|-------|
+| Icon button | `icon_button` (`ui.rs`) | Disabled at 35 % |
+| Button with text | `pill` (`ui.rs`), `small_button` (`settings.rs`) | |
+| Menu row | `menu_item`, `menu_item_colored` (`ui.rs`) | 15 icon, 12 gap, shortcut on the right |
+| Windows command in the menu | `shell_item` (`ui.rs`) | 15 icon, 8 gap |
+| Tag dot | `tag_dot` (`ui.rs`) | 8 × 8 |
+| Tab | in `title_bar` (`ui.rs`) | Inactive `field`, hovered `hover`, current `selected` |
+| OneDrive mark | `cloud_mark` (`ui.rs`) | 13 icon: cloud, check or double check |
+| Group title | in `detail_rows` (`ui.rs`) | Row height, 12.5 SemiBold in `accent_text` |
+| Folder, file and drive icon | `theme::icon` | |
+| Installer | `setup::run` with a `Product` (`setup.rs`) | 460 × 560; 84 badge, option rows with radius 12, 40 primary button. For the whole suite |
 
-**Menús:** el icono va a la izquierda del texto; las destructivas, en `danger`. Los desplegables no admiten
-dibujar su fila: su icono es un SVG incluido en `ui.rs` (`IMAGE_ICON`, `TAG_ICON`, `ARCHIVE_ICON`, `GROUP_ICON`), porque el paquete de
-iconos de la librería no los trae todos y una ruta que falta se ve como un hueco.
+**Menus:** the icon goes left of the text; destructive ones in `danger`. Submenus do not allow drawing their
+row: their icon is an SVG included in `ui.rs` (`IMAGE_ICON`, `TAG_ICON`, `ARCHIVE_ICON`, `GROUP_ICON`), because
+the library's icon pack does not have them all and a missing path shows as a gap.
 
-## Movimiento
+## Motion
 
-La base son **180 ms**, con salida suave (`1 - (1-t)³`).
+The base is **180 ms**, with ease-out (`1 - (1-t)³`).
 
-| Qué | Duración |
-|-----|----------|
-| Lanzador (entrar, crecer, cambiar de modo) | base |
-| Diálogos | 1,3 × base |
-| Cambio de carpeta y cierre de un panel | 1,4 × base |
-| Reordenar favoritos | 200 ms |
+| What | Duration |
+|------|----------|
+| Launcher (enter, grow, change mode) | base |
+| Dialogs | 1.3 × base |
+| Folder change and closing a pane | 1.4 × base |
+| Reordering favorites | 200 ms |
 
-Al abrir la ventana no se anima la lista. Un mensaje que no cambia (p. ej. "Sin resultados") no se vuelve a
-animar.
+The list is not animated when the window opens. A message that does not change (e.g. "No results") is not
+animated again.

@@ -1,9 +1,10 @@
-//! Configuración del usuario: `%APPDATA%\Talis Files\config.toml`.
+//! User settings: `%APPDATA%\Talis Files\config.toml`.
 //!
-//! Todo lo configurable vive aquí y lo que falta en el archivo toma su valor por defecto, que es
-//! el comportamiento de serie. La lógica (qué entradas lleva un menú, qué atajo dispara qué,
-//! cómo se rellenan los comandos) no depende de la interfaz y se prueba sola.
+//! Everything configurable lives here and what is missing in the file takes its default value, which is
+//! the built-in behavior. The logic (which entries a menu has, which shortcut triggers what,
+//! how commands are filled in) does not depend on the interface and is tested on its own.
 
+use crate::i18n::{tr, trf};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -19,7 +20,7 @@ pub fn file() -> PathBuf {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
-    /// El de Windows.
+    /// That of Windows.
     #[default]
     Auto,
     Dark,
@@ -29,7 +30,7 @@ pub enum Theme {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Animations {
-    /// El ajuste "Mostrar animaciones" de Windows.
+    /// The Windows "Show animations" setting.
     #[default]
     Auto,
     On,
@@ -49,13 +50,13 @@ pub enum View {
 pub struct General {
     pub theme: Theme,
     pub animations: Animations,
-    /// Tamaño de los iconos en la vista de iconos (48 a 192).
+    /// Icon size in icon view (48 to 192).
     pub icon_size: f32,
     pub show_hidden: bool,
-    /// Tiempo máximo entre dos clics para que cuenten como doble clic.
+    /// Maximum time between two clicks to count as a double click.
     pub double_click_ms: u64,
     pub default_view: View,
-    /// Recorre los discos fijos en segundo plano para buscar al instante en todo el equipo.
+    /// Walks the fixed drives in the background to search the whole computer instantly.
     pub search_index: bool,
 }
 
@@ -65,7 +66,7 @@ impl Default for General {
     }
 }
 
-/// Sobre qué tipo de elemento se ofrece un comando.
+/// Which kind of item a command is offered on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Target {
@@ -75,26 +76,26 @@ pub enum Target {
     Folder,
 }
 
-/// Un comando propio: un programa con argumentos que puede llevar la selección.
+/// A custom command: a program with arguments that can take the selection.
 ///
-/// En los argumentos: `{path}` (el primer elemento elegido), `{paths}` (todos, como argumentos
-/// separados), `{name}`, `{stem}` (nombre sin extensión), `{ext}`, `{parent}` (carpeta del
-/// elemento) y `{dir}` (la carpeta que se está viendo). También se expanden `%VARIABLES%` de Windows.
+/// In the arguments: `{path}` (the first chosen item), `{paths}` (all, as separate
+/// arguments), `{name}`, `{stem}` (name without extension), `{ext}`, `{parent}` (the item's
+/// folder) and `{dir}` (the folder being viewed). Windows `%VARIABLES%` are expanded too.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Command {
-    /// Identificador estable: lo usan los menús, los atajos y la barra (`cmd:<id>`).
+    /// Stable identifier: used by menus, shortcuts and the toolbar (`cmd:<id>`).
     pub id: String,
     pub name: String,
-    /// Nombre de un icono de Lucide ("terminal", "code", "git-branch"...).
+    /// Name of a Lucide icon ("terminal", "code", "git-branch"...).
     pub icon: String,
-    /// Programa (en el PATH o con ruta completa).
+    /// Program (in the PATH or with a full path).
     pub run: String,
     pub args: Vec<String>,
     pub applies_to: Target,
-    /// Solo para estas extensiones (sin punto). Vacío: todas.
+    /// Only for these extensions (without dot). Empty: all.
     pub extensions: Vec<String>,
-    /// Muestra la ventana del programa. Desactivado, una consola no llega a verse.
+    /// Shows the program window. Off, a console is never seen.
     pub show_window: bool,
 }
 
@@ -104,31 +105,31 @@ impl Default for Command {
     }
 }
 
-/// Entrada de un menú: el nombre de una de serie, `cmd:<id>` para un comando, `group:<id>` para un
-/// desplegable propio, `windows` para las órdenes de Windows, o `-` para un separador.
+/// A menu entry: the name of a built-in one, `cmd:<id>` for a command, `group:<id>` for a
+/// custom submenu, `windows` for the Windows commands, or `-` for a separator.
 pub const SEPARATOR: &str = "-";
 pub const WINDOWS: &str = "windows";
-/// El desplegable "Nuevo" de Windows (documentos, accesos directos...), solo en el menú del hueco.
+/// The Windows "New" submenu (documents, shortcuts...), only in the background menu.
 pub const NEW: &str = "new";
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct MenuConfig {
-    /// Menú de un archivo o carpeta.
+    /// Menu of a file or folder.
     pub items: Vec<String>,
-    /// Menú del hueco vacío de la lista.
+    /// Menu of the empty space of the list.
     pub background: Vec<String>,
-    /// Entradas (de menú o de barra) que se pintan como destructivas, en rojo: el nombre de serie,
-    /// `cmd:<id>` o `group:<id>`.
+    /// Entries (menu or toolbar) painted as destructive, in red: the built-in name,
+    /// `cmd:<id>` or `group:<id>`.
     pub destructive: Vec<String>,
-    /// Versión de las listas de serie con las que se guardó este archivo: permite añadir entradas nuevas
-    /// a quien conserva la lista de serie anterior sin volver a ponerlas a quien las quitó a propósito.
+    /// Version of the default lists this file was saved with: allows adding new entries to whoever
+    /// keeps the previous default list without putting them back for whoever removed them on purpose.
     #[serde(default = "no_revision")]
     pub revision: u32,
 }
 
-/// Las listas de serie actuales. 2: el menú del hueco lleva "Nuevo". 3: y ya no "Nueva carpeta", que
-/// ese desplegable trae como "Carpeta".
+/// The current default lists. 2: the background menu has "New". 3: and no longer "New folder", which
+/// that submenu brings as "Folder".
 const MENU_REVISION: u32 = 3;
 
 fn no_revision() -> u32 {
@@ -153,7 +154,7 @@ impl Default for MenuConfig {
     }
 }
 
-/// Un desplegable propio del menú: contiene entradas como las de un menú (y puede contener otros).
+/// A custom submenu: holds entries like a menu's (and may hold others).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Group {
@@ -173,7 +174,7 @@ impl Default for Group {
 #[serde(default)]
 pub struct Toolbar {
     pub new_folder: bool,
-    /// Botones de la cápsula: nombres de serie o `cmd:<id>`.
+    /// Buttons of the capsule: built-in names or `cmd:<id>`.
     pub buttons: Vec<String>,
     pub hidden_toggle: bool,
     pub view_switch: bool,
@@ -191,9 +192,9 @@ pub struct Config {
     pub general: General,
     pub menu: MenuConfig,
     pub toolbar: Toolbar,
-    /// Atajos que cambian los de serie: `copy = "ctrl+c"`. Varios separados por coma; vacío lo quita.
+    /// Shortcuts that change the built-in ones: `copy = "ctrl+c"`. Several separated by comma; empty removes it.
     pub shortcuts: BTreeMap<String, String>,
-    /// Atajos de los comandos propios, por su `id`.
+    /// Shortcuts of custom commands, by their `id`.
     pub command_shortcuts: BTreeMap<String, String>,
     #[serde(rename = "command")]
     pub commands: Vec<Command>,
@@ -201,15 +202,15 @@ pub struct Config {
     pub groups: Vec<Group>,
 }
 
-/// Las acciones de serie que pueden ir en un menú o en la barra, o tener atajo.
+/// The built-in actions that can go in a menu or the toolbar, or have a shortcut.
 pub const BUILTINS: [&str; 33] = [
     "open", "open_in_tab", "open_with", "pin", "unpin", "cut", "copy", "paste", "compress", "extract", "copy_path", "rename", "delete",
     "properties", "new_folder", "undo", "select_all", "reload", "pin_here", "folder_properties", "back", "forward", "up", "edit_address",
     "new_tab", "close_tab", "toggle_hidden", "toggle_view", "settings", "preview", "deep_search", "search_everywhere", "split_view",
 ];
 
-/// Atajos de serie. Varios se separan con coma. Las flechas, Esc y escribir para saltar a un nombre
-/// no se pueden cambiar.
+/// Built-in shortcuts. Several are separated by comma. Arrows, Esc and typing to jump to a name
+/// cannot be changed.
 pub const DEFAULT_SHORTCUTS: [(&str, &str); 22] = [
     ("open", "enter"),
     ("properties", "alt+enter"),
@@ -244,7 +245,7 @@ pub struct Shortcut {
 }
 
 impl Shortcut {
-    /// "Ctrl+Shift+N" o "ctrl+shift+n": modificadores en cualquier orden y una tecla.
+    /// "Ctrl+Shift+N" or "ctrl+shift+n": modifiers in any order and one key.
     pub fn parse(text: &str) -> Option<Shortcut> {
         let mut shortcut = Shortcut { ctrl: false, shift: false, alt: false, key: String::new() };
         for part in text.split('+').map(|p| p.trim().to_lowercase()) {
@@ -259,21 +260,21 @@ impl Shortcut {
                 "esc" => shortcut.key = "escape".into(),
                 "espacio" => shortcut.key = "space".into(),
                 other if shortcut.key.is_empty() => shortcut.key = other.to_owned(),
-                // Dos teclas que no son modificadores: no es un atajo.
+                // Two keys that are not modifiers: not a shortcut.
                 _ => return None,
             }
         }
         (!shortcut.key.is_empty()).then_some(shortcut)
     }
 
-    /// "ctrl+shift+n" -> "Ctrl+Shift+N", para mostrar.
+    /// "ctrl+shift+n" -> "Ctrl+Shift+N", for display.
     pub fn label(&self) -> String {
         let key = match self.key.as_str() {
-            "enter" => "Intro".to_owned(),
-            "delete" => "Supr".to_owned(),
-            "backspace" => "Retroceso".to_owned(),
+            "enter" => tr("Enter", "Intro").to_owned(),
+            "delete" => tr("Del", "Supr").to_owned(),
+            "backspace" => tr("Backspace", "Retroceso").to_owned(),
             "escape" => "Esc".to_owned(),
-            "space" => "Espacio".to_owned(),
+            "space" => tr("Space", "Espacio").to_owned(),
             "left" => "←".to_owned(),
             "right" => "→".to_owned(),
             "up" => "↑".to_owned(),
@@ -285,7 +286,7 @@ impl Shortcut {
             parts.push("Ctrl".to_owned());
         }
         if self.shift {
-            parts.push("Mayús".to_owned());
+            parts.push(tr("Shift", "Mayús").to_owned());
         }
         if self.alt {
             parts.push("Alt".to_owned());
@@ -299,20 +300,20 @@ impl Shortcut {
     }
 }
 
-/// Varios atajos de una misma acción: "alt+left, backspace". Se separan con coma y espacio, porque
-/// la coma también puede ser la tecla ("ctrl+,").
+/// Several shortcuts of one action: "alt+left, backspace". Separated by comma and space, because
+/// the comma can also be the key ("ctrl+,").
 fn parse_many(text: &str) -> Vec<Shortcut> {
     text.split(", ").filter_map(Shortcut::parse).collect()
 }
 
-/// Qué dispara un atajo.
+/// What a shortcut triggers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Binding {
     Builtin(String),
     Command(String),
 }
 
-/// Lo que hace falta saber de un elemento para decidir si se le ofrece algo.
+/// What must be known of an item to decide whether something is offered for it.
 #[derive(Clone, Debug, Default)]
 pub struct Subject {
     pub is_dir: bool,
@@ -321,22 +322,22 @@ pub struct Subject {
     pub pinned: bool,
 }
 
-/// Una entrada de menú ya resuelta.
+/// A resolved menu entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
     Separator,
     Builtin(String),
     Command(String),
     Windows,
-    /// El "Nuevo" de Windows.
+    /// The Windows "New".
     New,
-    /// Un desplegable propio con sus entradas ya resueltas.
+    /// A custom submenu with its entries already resolved.
     Group { id: String, name: String, icon: String, items: Vec<Slot> },
 }
 
 impl Config {
-    /// Lee el archivo. Si no existe, sale la configuración de serie; si está mal escrito, también,
-    /// con el motivo para avisar al usuario.
+    /// Reads the file. If it does not exist, the default settings come out; if it is malformed, too,
+    /// with the reason to warn the user.
     pub fn load(path: &Path) -> (Config, Option<String>) {
         match std::fs::read_to_string(path) {
             Ok(text) => match toml::from_str::<Config>(&text) {
@@ -344,10 +345,10 @@ impl Config {
                     config.sanitize();
                     (config, None)
                 }
-                Err(e) => (Config::default(), Some(format!("config.toml no es válido, se usa la configuración de serie:\n{e}"))),
+                Err(e) => (Config::default(), Some(trf!("config.toml is not valid, using the default settings:\n{e}", "config.toml no es válido, se usa la configuración de serie:\n{e}"))),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::default(), None),
-            Err(e) => (Config::default(), Some(format!("No se pudo leer config.toml: {e}"))),
+            Err(e) => (Config::default(), Some(trf!("Could not read config.toml: {e}", "No se pudo leer config.toml: {e}"))),
         }
     }
 
@@ -356,16 +357,16 @@ impl Config {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        // Se escribe a un archivo vecino y se renombra: un corte a medias no deja el archivo roto.
+        // Written to a neighbor file and renamed: an interrupted write does not leave the file broken.
         let temp = path.with_extension("toml.tmp");
-        std::fs::write(&temp, format!("# Configuración de Talis Files. Se puede editar a mano; se recarga sola.\n\n{text}"))?;
+        std::fs::write(&temp, format!("# Talis Files settings. You can edit this file by hand; it reloads by itself.\n\n{text}"))?;
         std::fs::rename(temp, path)
     }
 
-    /// Deja valores seguros: rangos razonables y comandos con identificador único.
+    /// Leaves safe values: reasonable ranges and commands with a unique identifier.
     pub fn sanitize(&mut self) {
-        // Archivos con el menú del hueco de serie de una versión anterior: se pone el actual. Una lista
-        // que el usuario personalizó no se toca, y tras guardar con la revisión nueva no se vuelve a tocar.
+        // Files with the default background menu of an earlier version: the current one is set. A list
+        // the user customized is not touched, and after saving with the new revision it is not touched again.
         let past: [Vec<String>; 2] = [
             strings(&["new_folder", "paste", "undo", "select_all", "reload", "pin_here", "folder_properties"]),
             strings(&["new_folder", "new", "paste", "undo", "select_all", "reload", "pin_here", "folder_properties"]),
@@ -393,12 +394,12 @@ impl Config {
         self.groups.iter().find(|g| g.id == id)
     }
 
-    /// ¿Se pinta esta entrada (de serie, `cmd:` o `group:`) como destructiva?
+    /// Is this entry (built-in, `cmd:` or `group:`) painted as destructive?
     pub fn is_destructive(&self, id: &str) -> bool {
         self.menu.destructive.iter().any(|d| d == id)
     }
 
-    /// Los atajos de una acción de serie, con los cambios del usuario por encima de los de serie.
+    /// The shortcuts of a built-in action, with the user's changes over the built-in ones.
     pub fn shortcuts_of(&self, builtin: &str) -> Vec<Shortcut> {
         let text = self.shortcuts.get(builtin).map(String::as_str).or_else(|| DEFAULT_SHORTCUTS.iter().find(|d| d.0 == builtin).map(|d| d.1));
         text.map(parse_many).unwrap_or_default()
@@ -408,12 +409,12 @@ impl Config {
         self.command_shortcuts.get(id).map(|t| parse_many(t)).unwrap_or_default()
     }
 
-    /// El texto del primer atajo, para el menú ("Ctrl+C"); vacío si no tiene.
+    /// The text of the first shortcut, for the menu ("Ctrl+C"); empty if none.
     pub fn shortcut_label(&self, builtin: &str) -> String {
         self.shortcuts_of(builtin).first().map(Shortcut::label).unwrap_or_default()
     }
 
-    /// Qué dispara esta pulsación. Gana el comando propio si choca con uno de serie.
+    /// What this key press triggers. The custom command wins if it clashes with a built-in one.
     pub fn binding_for(&self, key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Binding> {
         for command in &self.commands {
             if self.command_shortcuts_of(&command.id).iter().any(|s| s.matches(key, ctrl, shift, alt)) {
@@ -423,7 +424,7 @@ impl Config {
         BUILTINS.iter().find(|b| self.shortcuts_of(b).iter().any(|s| s.matches(key, ctrl, shift, alt))).map(|b| Binding::Builtin((*b).to_owned()))
     }
 
-    /// Dos acciones con el mismo atajo (para avisar en la pantalla de configuración).
+    /// Two actions with the same shortcut (to warn on the settings screen).
     pub fn conflicts(&self) -> Vec<(String, String)> {
         let mut all: Vec<(String, Shortcut)> = Vec::new();
         for b in BUILTINS {
@@ -443,10 +444,10 @@ impl Config {
         out
     }
 
-    /// ¿Se ofrece este comando para este elemento?
+    /// Is this command offered for this item?
     pub fn offers(&self, command: &Command, subject: Option<&Subject>) -> bool {
         let Some(s) = subject else {
-            // En el hueco de la lista no hay elemento: solo valen los que sirven para cualquier cosa o carpetas.
+            // The empty space of the list has no item: only those for anything or for folders apply.
             return command.applies_to != Target::File && command.extensions.is_empty();
         };
         let kind_ok = match command.applies_to {
@@ -457,14 +458,14 @@ impl Config {
         kind_ok && (command.extensions.is_empty() || command.extensions.iter().any(|e| e.eq_ignore_ascii_case(&s.extension)))
     }
 
-    /// Las entradas del menú de un elemento (`Some`) o del hueco de la lista (`None`), sin separadores
-    /// de más y sin lo que no corresponde a ese elemento. Los desplegables vacíos se omiten.
+    /// The entries of an item's menu (`Some`) or of the list's empty space (`None`), without extra
+    /// separators and without what does not apply to that item. Empty submenus are left out.
     pub fn menu_for(&self, subject: Option<&Subject>) -> Vec<Slot> {
         let list = if subject.is_some() { &self.menu.items } else { &self.menu.background };
         self.resolve(list, subject, &mut Vec::new())
     }
 
-    /// `open` lleva los desplegables que se están abriendo: uno que ya está dentro de sí mismo se corta.
+    /// `open` holds the submenus being opened: one already inside itself is cut.
     fn resolve(&self, list: &[String], subject: Option<&Subject>, open: &mut Vec<String>) -> Vec<Slot> {
         let mut out: Vec<Slot> = Vec::new();
         for id in list {
@@ -508,10 +509,10 @@ impl Config {
     }
 }
 
-/// Niveles máximos de desplegables dentro de desplegables.
+/// Maximum levels of submenus inside submenus.
 pub const MAX_DEPTH: usize = 4;
 
-/// ¿Tiene sentido esta acción de serie para este elemento?
+/// Does this built-in action make sense for this item?
 fn applies_builtin(id: &str, subject: Option<&Subject>) -> bool {
     match (id, subject) {
         ("open_in_tab" | "pin" | "unpin", Some(s)) if !s.is_dir => false,
@@ -519,14 +520,14 @@ fn applies_builtin(id: &str, subject: Option<&Subject>) -> bool {
         ("unpin", Some(s)) => s.pinned,
         ("open_with", Some(s)) => !s.is_dir,
         ("extract", Some(s)) => s.is_archive,
-        // Solo valen en el menú del elemento, o solo en el del hueco.
+        // Only valid in the item menu, or only in the empty space one.
         ("open" | "open_in_tab" | "open_with" | "pin" | "unpin" | "extract" | "copy_path" | "rename" | "delete" | "properties", None) => false,
         ("pin_here" | "folder_properties" | "new_folder" | "undo" | "select_all" | "reload", Some(_)) => false,
         _ => true,
     }
 }
 
-/// "a b \"c d\"" -> ["a", "b", "c d"]: separa por espacios respetando las comillas dobles.
+/// "a b \"c d\"" -> ["a", "b", "c d"]: splits on spaces respecting double quotes.
 pub fn split_args(text: &str) -> Vec<String> {
     let (mut out, mut current, mut quoted, mut started) = (Vec::new(), String::new(), false, false);
     for c in text.chars() {
@@ -553,12 +554,12 @@ pub fn split_args(text: &str) -> Vec<String> {
     out
 }
 
-/// Lo contrario de `split_args`: pone comillas a lo que tiene espacios.
+/// The opposite of `split_args`: quotes what has spaces.
 pub fn join_args(args: &[String]) -> String {
     args.iter().map(|a| if a.is_empty() || a.contains(char::is_whitespace) { format!("\"{a}\"") } else { a.clone() }).collect::<Vec<_>>().join(" ")
 }
 
-/// Un comando ya listo para lanzar: programa y argumentos con la selección puesta.
+/// A command ready to launch: program and arguments with the selection filled in.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Launch {
     pub program: String,
@@ -567,7 +568,7 @@ pub struct Launch {
     pub show_window: bool,
 }
 
-/// Sustituye `%VARIABLES%` de Windows. Una que no existe se deja tal cual.
+/// Replaces Windows `%VARIABLES%`. A missing one is left as is.
 fn expand_env(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -595,7 +596,7 @@ fn expand_env(text: &str) -> String {
     out
 }
 
-/// Rellena el comando con la selección. Sin selección, `{path}` es la carpeta que se está viendo.
+/// Fills the command with the selection. Without selection, `{path}` is the folder being viewed.
 pub fn expand(command: &Command, selected: &[PathBuf], dir: &Path) -> Launch {
     let subject = selected.first().map_or(dir, PathBuf::as_path);
     let text = |p: &Path| p.display().to_string();
@@ -634,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn la_configuracion_de_serie_es_la_de_antes() {
+    fn default_settings_match_the_old_behavior() {
         let config = Config::default();
         let file = Subject { is_dir: false, extension: "txt".into(), ..Subject::default() };
         let menu = config.menu_for(Some(&file));
@@ -642,17 +643,17 @@ mod tests {
         assert!(menu.contains(&Slot::Builtin("open_with".into())) && !menu.contains(&Slot::Builtin("open_in_tab".into())));
         assert_eq!(menu.last(), Some(&Slot::Windows));
         assert_eq!(config.shortcut_label("copy"), "Ctrl+C");
-        assert_eq!(config.shortcut_label("delete"), "Supr");
-        // Tras escribir a mano `back`, "backspace" también sigue siendo "atrás".
+        assert_eq!(config.shortcut_label("delete"), tr("Del", "Supr"));
+        // After typing `back` by hand, "backspace" is still "back" too.
         assert!(config.binding_for("backspace", false, false, false) == Some(Binding::Builtin("back".into())));
         assert!(config.conflicts().is_empty(), "{:?}", config.conflicts());
-        // La coma es a la vez separador de varios atajos y una tecla: "ctrl+," ha de seguir siendo uno.
+        // The comma is both the separator of several shortcuts and a key: "ctrl+," must stay one.
         assert_eq!(config.binding_for(",", true, false, false), Some(Binding::Builtin("settings".into())));
         assert_eq!(config.shortcuts_of("back").len(), 2);
     }
 
     #[test]
-    fn el_menu_depende_del_elemento() {
+    fn the_menu_depends_on_the_item() {
         let config = Config::default();
         let folder = Subject { is_dir: true, pinned: false, ..Subject::default() };
         let pinned = Subject { is_dir: true, pinned: true, ..Subject::default() };
@@ -662,21 +663,21 @@ mod tests {
         assert!(!config.menu_for(Some(&pinned)).contains(&Slot::Builtin("pin".into())));
         assert!(config.menu_for(Some(&zip)).contains(&Slot::Builtin("extract".into())));
         assert!(!config.menu_for(Some(&folder)).contains(&Slot::Builtin("extract".into())));
-        // El hueco tiene su propio menú, sin lo de un elemento ni las órdenes de Windows.
+        // The empty space has its own menu, without item things or Windows commands.
         let background = config.menu_for(None);
-        // "Nueva carpeta" ya no está: el "Nuevo ▸" de Windows trae "Carpeta", y es lo primero del menú.
+        // "New folder" is gone: Windows' "New ▸" brings "Folder", and it is first in the menu.
         assert!(!background.contains(&Slot::Builtin("new_folder".into())) && !background.contains(&Slot::Windows));
         assert_eq!(background.first(), Some(&Slot::New));
-        // "Nuevo" de Windows: solo en el hueco, nunca en el menú de un elemento.
+        // Windows "New": only on the empty space, never in an item's menu.
         assert!(background.contains(&Slot::New) && !config.menu_for(Some(&folder)).contains(&Slot::New));
         assert!(!background.contains(&Slot::Builtin("delete".into())));
     }
 
     #[test]
-    fn los_comandos_se_ofrecen_segun_tipo_y_extension() {
+    fn commands_are_offered_by_kind_and_extension() {
         let mut config = Config::default();
         config.commands = vec![cmd("term", Target::Folder, &[]), cmd("edit", Target::File, &["rs", "toml"]), cmd("any", Target::Any, &[])];
-        config.menu.items = strings(&["cmd:term", "cmd:edit", "-", "cmd:any", "cmd:no_existe"]);
+        config.menu.items = strings(&["cmd:term", "cmd:edit", "-", "cmd:any", "cmd:missing"]);
         let folder = Subject { is_dir: true, ..Subject::default() };
         let rust = Subject { extension: "RS".into(), ..Subject::default() };
         let text = Subject { extension: "txt".into(), ..Subject::default() };
@@ -686,33 +687,33 @@ mod tests {
     }
 
     #[test]
-    fn los_desplegables_se_resuelven_anidados_y_sin_vacios() {
+    fn submenus_resolve_nested_and_without_empty_ones() {
         let mut config = Config::default();
         config.commands = vec![cmd("term", Target::Folder, &[]), cmd("edit", Target::File, &[])];
         config.groups = vec![
-            Group { id: "git".into(), name: "Git".into(), items: strings(&["cmd:term", "-", "group:mas"]), ..Group::default() },
-            Group { id: "mas".into(), name: "Más".into(), items: strings(&["copy"]), ..Group::default() },
-            Group { id: "vacio".into(), name: "Vacío".into(), items: strings(&["cmd:edit"]), ..Group::default() },
-            Group { id: "bucle".into(), name: "Bucle".into(), items: strings(&["group:bucle", "delete"]), ..Group::default() },
+            Group { id: "git".into(), name: "Git".into(), items: strings(&["cmd:term", "-", "group:more"]), ..Group::default() },
+            Group { id: "more".into(), name: "More".into(), items: strings(&["copy"]), ..Group::default() },
+            Group { id: "empty".into(), name: "Empty".into(), items: strings(&["cmd:edit"]), ..Group::default() },
+            Group { id: "loop".into(), name: "Loop".into(), items: strings(&["group:loop", "delete"]), ..Group::default() },
         ];
-        config.menu.items = strings(&["group:git", "group:vacio", "group:no_existe", "-", "group:bucle"]);
+        config.menu.items = strings(&["group:git", "group:empty", "group:missing", "-", "group:loop"]);
         let folder = Subject { is_dir: true, ..Subject::default() };
         let menu = config.menu_for(Some(&folder));
         let Slot::Group { name, items, .. } = &menu[0] else { panic!("{menu:?}") };
         assert_eq!(name, "Git");
-        assert!(matches!(&items[0], Slot::Command(c) if c == "term") && matches!(&items[2], Slot::Group { name, .. } if name == "Más"));
-        // "vacio" solo tiene un comando de archivos y esto es una carpeta: no se ofrece. "bucle" se contiene a sí mismo: solo queda "delete".
+        assert!(matches!(&items[0], Slot::Command(c) if c == "term") && matches!(&items[2], Slot::Group { name, .. } if name == "More"));
+        // "empty" only has a file command and this is a folder: not offered. "loop" contains itself: only "delete" stays.
         assert_eq!(menu.len(), 3, "{menu:?}");
         assert!(matches!(&menu[2], Slot::Group { items, .. } if items == &vec![Slot::Builtin("delete".into())]));
-        // Para un archivo, "Git" pierde el comando de carpetas (queda su subgrupo) y "vacio" ya sí se ofrece.
+        // For a file, "Git" loses the folder command (its subgroup stays) and "empty" is now offered.
         let file = Subject::default();
         let menu = config.menu_for(Some(&file));
-        assert!(matches!(&menu[0], Slot::Group { id, items, .. } if id == "git" && matches!(&items[..], [Slot::Group { id, .. }] if id == "mas")));
-        assert!(matches!(&menu[1], Slot::Group { id, .. } if id == "vacio"));
+        assert!(matches!(&menu[0], Slot::Group { id, items, .. } if id == "git" && matches!(&items[..], [Slot::Group { id, .. }] if id == "more")));
+        assert!(matches!(&menu[1], Slot::Group { id, .. } if id == "empty"));
     }
 
     #[test]
-    fn el_menu_del_hueco_antiguo_recibe_nuevo_una_sola_vez() {
+    fn the_old_background_menu_gets_new_only_once() {
         let old = r#"[menu]
 background = ["new_folder", "paste", "undo", "select_all", "reload", "pin_here", "folder_properties"]
 "#;
@@ -720,18 +721,18 @@ background = ["new_folder", "paste", "undo", "select_all", "reload", "pin_here",
         config.sanitize();
         assert_eq!(config.menu.background, MenuConfig::default().background);
         assert!(config.menu.background.first().is_some_and(|e| e == NEW) && !config.menu.background.iter().any(|e| e == "new_folder"));
-        // Lo mismo para la lista de serie de la versión intermedia (con "Nuevo" detrás de "Nueva carpeta").
+        // The same for the default list of the intermediate version (with "New" after "New folder").
         let middle = "[menu]\nrevision = 2\nbackground = [\"new_folder\", \"new\", \"paste\", \"undo\", \"select_all\", \"reload\", \"pin_here\", \"folder_properties\"]\n";
         let mut intermediate: Config = toml::from_str(middle).unwrap();
         intermediate.sanitize();
         assert_eq!(intermediate.menu.background, MenuConfig::default().background);
-        // Si el usuario la quita después, ya con la revisión nueva guardada, no vuelve.
+        // If the user removes it later, with the new revision already saved, it does not come back.
         config.menu.background.retain(|e| e != NEW);
         let text = toml::to_string_pretty(&config).unwrap();
         let mut again: Config = toml::from_str(&text).unwrap();
         again.sanitize();
         assert!(!again.menu.background.iter().any(|e| e == NEW));
-        // Una lista personalizada de un archivo antiguo no se toca.
+        // A customized list from an old file is not touched.
         let mut custom: Config = toml::from_str("[menu]
 background = [\"paste\"]
 ").unwrap();
@@ -740,22 +741,22 @@ background = [\"paste\"]
     }
 
     #[test]
-    fn lo_destructivo_se_configura() {
+    fn destructive_entries_are_configurable() {
         let mut config = Config::default();
         assert!(config.is_destructive("delete") && !config.is_destructive("copy"));
-        config.menu.destructive = strings(&["cmd:borrar", "group:peligro"]);
-        assert!(!config.is_destructive("delete") && config.is_destructive("group:peligro"));
-        // Ida y vuelta por el archivo, con desplegables.
-        config.groups = vec![Group { id: "peligro".into(), name: "Peligro".into(), items: strings(&["delete"]), ..Group::default() }];
+        config.menu.destructive = strings(&["cmd:erase", "group:danger"]);
+        assert!(!config.is_destructive("delete") && config.is_destructive("group:danger"));
+        // Round trip through the file, with submenus.
+        config.groups = vec![Group { id: "danger".into(), name: "Danger".into(), items: strings(&["delete"]), ..Group::default() }];
         let text = toml::to_string_pretty(&config).unwrap();
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
-        // Un archivo antiguo, sin `destructive` ni grupos, sigue valiendo y marca Eliminar.
+        // An old file, without `destructive` or groups, still works and marks Delete.
         let old: Config = toml::from_str("[menu]\nitems = [\"delete\"]\n").unwrap();
         assert!(old.is_destructive("delete") && old.groups.is_empty());
     }
 
     #[test]
-    fn los_atajos_se_cambian_y_se_detectan_choques() {
+    fn shortcuts_can_change_and_clashes_are_detected() {
         let mut config = Config::default();
         config.shortcuts.insert("copy".into(), "ctrl+alt+k".into());
         config.shortcuts.insert("cut".into(), String::new());
@@ -768,52 +769,52 @@ background = [\"paste\"]
         assert!(config.conflicts().is_empty());
         config.command_shortcuts.insert("term".into(), "ctrl+v".into());
         assert_eq!(config.conflicts(), vec![("paste".to_owned(), "cmd:term".to_owned())]);
-        // El comando gana al de serie.
+        // The command wins over the built-in one.
         assert_eq!(config.binding_for("v", true, false, false), Some(Binding::Command("term".into())));
     }
 
     #[test]
-    fn separa_y_une_argumentos() {
+    fn splits_and_joins_arguments() {
         assert_eq!(split_args(r#"/c copy "{path}" {dir}\x.txt"#), ["/c", "copy", "{path}", r"{dir}\x.txt"]);
         assert_eq!(split_args("  a   b  "), ["a", "b"]);
         assert_eq!(split_args(r#"a "" b"#), ["a", "", "b"]);
         assert_eq!(split_args(""), Vec::<String>::new());
-        let args = split_args(r#"-d "C:\mi carpeta" x"#);
+        let args = split_args(r#"-d "C:\my folder" x"#);
         assert_eq!(split_args(&join_args(&args)), args);
         assert_eq!(join_args(&["a b".to_owned(), "c".to_owned()]), r#""a b" c"#);
     }
 
     #[test]
-    fn interpreta_atajos() {
+    fn parses_shortcuts() {
         assert_eq!(Shortcut::parse("Ctrl+Shift+N"), Some(Shortcut { ctrl: true, shift: true, alt: false, key: "n".into() }));
         assert_eq!(Shortcut::parse("alt + Intro").map(|s| s.key), Some("enter".into()));
         assert_eq!(Shortcut::parse("ctrl+,").map(|s| s.key), Some(",".into()));
         assert_eq!(Shortcut::parse("ctrl++").map(|s| s.key), Some("+".into()));
         assert_eq!(Shortcut::parse("ctrl+a+b"), None);
         assert_eq!(Shortcut::parse("ctrl"), None);
-        assert_eq!(Shortcut::parse("ctrl+shift+n").unwrap().label(), "Ctrl+Mayús+N");
+        assert_eq!(Shortcut::parse("ctrl+shift+n").unwrap().label(), format!("Ctrl+{}+N", tr("Shift", "Mayús")));
         assert_eq!(Shortcut::parse("ctrl+,").unwrap().label(), "Ctrl+,");
     }
 
     #[test]
-    fn rellena_los_comandos_con_la_seleccion() {
+    fn fills_commands_with_the_selection() {
         let command = Command { id: "t".into(), run: "%COMSPEC%".into(), args: strings(&["/c", "echo", "{name}|{stem}|{ext}|{parent}|{dir}", "{paths}"]), ..Command::default() };
-        let picked = vec![PathBuf::from(r"C:\x\foto.png"), PathBuf::from(r"C:\x\otra.jpg")];
+        let picked = vec![PathBuf::from(r"C:\x\photo.png"), PathBuf::from(r"C:\x\other.jpg")];
         let launch = expand(&command, &picked, Path::new(r"C:\x"));
         assert_ne!(launch.program, "%COMSPEC%");
-        assert_eq!(launch.args[2], r"foto.png|foto|png|C:\x|C:\x");
-        assert_eq!(&launch.args[3..], [r"C:\x\foto.png", r"C:\x\otra.jpg"]);
-        // Sin selección, la carpeta que se ve hace de elemento.
-        let launch = expand(&Command { args: strings(&["{path}", "{paths}"]), ..command.clone() }, &[], Path::new(r"D:\carpeta"));
-        assert_eq!(launch.args, [r"D:\carpeta", r"D:\carpeta"]);
-        // Los argumentos van separados: un nombre con espacios o símbolos no se parte ni se interpreta.
+        assert_eq!(launch.args[2], r"photo.png|photo|png|C:\x|C:\x");
+        assert_eq!(&launch.args[3..], [r"C:\x\photo.png", r"C:\x\other.jpg"]);
+        // Without selection, the folder in view acts as the item.
+        let launch = expand(&Command { args: strings(&["{path}", "{paths}"]), ..command.clone() }, &[], Path::new(r"D:\folder"));
+        assert_eq!(launch.args, [r"D:\folder", r"D:\folder"]);
+        // Arguments go separately: a name with spaces or symbols is neither split nor interpreted.
         let weird = vec![PathBuf::from(r"C:\x\a b & c.txt")];
         assert_eq!(expand(&Command { args: strings(&["{path}"]), ..command }, &weird, Path::new(r"C:\x")).args, [r"C:\x\a b & c.txt"]);
-        assert_eq!(expand_env("%NO_EXISTE_JAMAS% 100%"), "%NO_EXISTE_JAMAS% 100%");
+        assert_eq!(expand_env("%NEVER_EXISTS% 100%"), "%NEVER_EXISTS% 100%");
     }
 
     #[test]
-    fn guarda_y_lee_y_tolera_errores() {
+    fn saves_loads_and_tolerates_errors() {
         let root = std::env::temp_dir().join(format!("talis-config-{}", std::process::id()));
         let path = root.join("config.toml");
         let mut config = Config::default();
@@ -824,20 +825,20 @@ background = [\"paste\"]
         let (loaded, error) = Config::load(&path);
         assert_eq!(error, None);
         assert_eq!(loaded, config);
-        // Un archivo roto no impide arrancar: vuelve a la configuración de serie y lo dice.
+        // A broken file does not prevent starting: it goes back to the default settings and says so.
         std::fs::write(&path, "[general\ntheme = ").unwrap();
         let (loaded, error) = Config::load(&path);
         assert_eq!(loaded, Config::default());
         assert!(error.is_some());
-        // Valores fuera de rango o comandos sin programa se corrigen.
+        // Out of range values or commands without a program are corrected.
         std::fs::write(&path, "[general]\nicon_size = 9999\ndouble_click_ms = 1\n[[command]]\nid = \"a\"\n[[command]]\nid = \"b\"\nrun = \"x\"\n[[command]]\nid = \"b\"\nrun = \"y\"\n").unwrap();
         let (loaded, error) = Config::load(&path);
         assert_eq!(error, None);
         assert_eq!((loaded.general.icon_size, loaded.general.double_click_ms), (192.0, 150));
         assert_eq!(loaded.commands.len(), 1);
         assert_eq!(loaded.commands[0].run, "x");
-        // Falta el archivo: configuración de serie, sin error.
-        assert_eq!(Config::load(&root.join("no_hay.toml")), (Config::default(), None));
+        // Missing file: default settings, no error.
+        assert_eq!(Config::load(&root.join("none.toml")), (Config::default(), None));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

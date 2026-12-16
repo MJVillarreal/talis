@@ -1,6 +1,7 @@
-//! La ventana del instalador. No sabe nada del explorador: cada programa de la suite la usa dándole un
-//! `Product` (nombre, versión, icono, opciones y cómo instalarse).
+//! The installer window. It knows nothing about the explorer: each program of the suite uses it by giving it a
+//! `Product` (name, version, icon, options and how to install itself).
 
+use crate::i18n::{tr, trf};
 use std::{io, time::Duration};
 
 use gpui::{
@@ -26,10 +27,10 @@ pub struct Product {
     pub name: &'static str,
     pub version: &'static str,
     pub icon: Lucide,
-    /// Ya hay una versión instalada.
+    /// A version is already installed.
     pub installed: bool,
     pub choices: Vec<Choice>,
-    /// Recibe qué opciones quedaron marcadas, en el orden de `choices`. Corre fuera del hilo de la ventana.
+    /// Receives which options ended up checked, in the order of `choices`. Runs off the window thread.
     pub install: fn(&[bool]) -> io::Result<()>,
     pub open: fn() -> io::Result<()>,
 }
@@ -53,7 +54,7 @@ pub fn run(product: Product) {
         theme::load_fonts(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx))),
-            titlebar: Some(TitlebarOptions { title: Some(format!("Instalar {}", product.name).into()), appears_transparent: true, ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some(trf!("Install {}", "Instalar {}", product.name).into()), appears_transparent: true, ..Default::default() }),
             is_resizable: false,
             ..Default::default()
         };
@@ -61,7 +62,7 @@ pub fn run(product: Product) {
             let view = cx.new(|cx| Setup { product, stage: Stage::Choosing, focus: cx.focus_handle() });
             view.read(cx).focus.clone().focus(window, cx);
             let closing = view.downgrade();
-            // Cerrar a medias dejaría la instalación incompleta.
+            // Closing halfway would leave the installation incomplete.
             window.on_window_should_close(cx, move |_, cx| closing.upgrade().is_none_or(|v| v.read(cx).stage != Stage::Working));
             view
         })
@@ -77,7 +78,7 @@ pub fn run(product: Product) {
 }
 
 impl Setup {
-    /// El botón principal (y Intro).
+    /// The main button (and Enter).
     fn go(&mut self, cx: &mut Context<Self>) {
         match self.stage {
             Stage::Working => return,
@@ -120,11 +121,11 @@ impl Setup {
             .bg(rgb(if on { p.accent } else { p.track }))
             .when(on, |d| d.justify_end())
             .child(div().size(px(18.0)).rounded(px(9.0)).bg(rgb(p.on_accent)));
-        // Toda la fila marca y desmarca.
+        // The whole row checks and unchecks.
         div()
-            .id(("opcion", index))
+            .id(("option", index))
             .role(Role::Button)
-            .aria_label(format!("{}: {}", choice.title, if on { "sí" } else { "no" }))
+            .aria_label(format!("{}: {}", choice.title, if on { tr("on", "sí") } else { tr("off", "no") }))
             .flex()
             .items_center()
             .gap(px(12.0))
@@ -162,9 +163,9 @@ impl Render for Setup {
         let name = self.product.name;
 
         let close = lucide(Lucide::X, 17.5)
-            .id("cerrar")
+            .id("close")
             .role(Role::Button)
-            .aria_label("Cerrar")
+            .aria_label(tr("Close", "Cerrar"))
             .flex()
             .items_center()
             .justify_center()
@@ -192,44 +193,44 @@ impl Render for Setup {
                     .text_color(rgb(p.on_accent)),
             )
             .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(24.0)).child(name))
-            .child(note(format!("Versión {}", self.product.version), p.dim));
+            .child(note(trf!("Version {}", "Versión {}", self.product.version), p.dim));
 
         let body = div().flex().flex_col().flex_1().justify_center().gap(px(10.0));
         let body = match &self.stage {
             Stage::Choosing => body
                 .children((0..self.product.choices.len()).map(|i| self.choice(i, &p, cx)))
-                .child(note("Puedes cambiarlo cuando quieras en Configuración.", p.dim).pt(px(4.0))),
+                .child(note(tr("You can change this any time in Settings.", "Puedes cambiarlo cuando quieras en Configuración."), p.dim).pt(px(4.0))),
             Stage::Working => {
                 let fill = div().absolute().top_0().h_full().rounded(px(2.0)).bg(rgb(p.accent));
                 let fill = match animated {
                     true => fill
                         .w(px(BAR * 0.4))
-                        .with_animation("barra", Animation::new(Duration::from_millis(1100)).repeat(), |d, t| d.left(px(t * BAR * 1.4 - BAR * 0.4)))
+                        .with_animation("bar", Animation::new(Duration::from_millis(1100)).repeat(), |d, t| d.left(px(t * BAR * 1.4 - BAR * 0.4)))
                         .into_any_element(),
                     false => fill.w_full().into_any_element(),
                 };
                 body.items_center()
                     .child(div().relative().overflow_hidden().w(px(BAR)).h(px(4.0)).rounded(px(2.0)).bg(rgb(p.track)).child(fill))
-                    .child(note("Instalando…", p.dim))
+                    .child(note(tr("Installing…", "Instalando…"), p.dim))
             }
             Stage::Done => body
-                .child(div().w_full().text_center().font_weight(FontWeight::MEDIUM).text_size(px(16.0)).child("Todo listo"))
-                .child(note("Para quitarlo: Aplicaciones instaladas de Windows.", p.dim)),
+                .child(div().w_full().text_center().font_weight(FontWeight::MEDIUM).text_size(px(16.0)).child(tr("All set", "Todo listo")))
+                .child(note(tr("To remove it: Installed apps in Windows.", "Para quitarlo: Aplicaciones instaladas de Windows."), p.dim)),
             Stage::Failed(why) => body
-                .child(div().w_full().text_center().font_weight(FontWeight::MEDIUM).text_size(px(16.0)).child("No se pudo instalar"))
+                .child(div().w_full().text_center().font_weight(FontWeight::MEDIUM).text_size(px(16.0)).child(tr("Could not install", "No se pudo instalar")))
                 .child(note(why.clone(), p.danger)),
         };
 
         let label: SharedString = match &self.stage {
-            Stage::Choosing if self.product.installed => "Actualizar".into(),
-            Stage::Choosing => "Instalar".into(),
-            Stage::Working => "Instalando…".into(),
-            Stage::Done => format!("Abrir {name}").into(),
-            Stage::Failed(_) => "Reintentar".into(),
+            Stage::Choosing if self.product.installed => tr("Update", "Actualizar").into(),
+            Stage::Choosing => tr("Install", "Instalar").into(),
+            Stage::Working => tr("Installing…", "Instalando…").into(),
+            Stage::Done => trf!("Open {name}", "Abrir {name}").into(),
+            Stage::Failed(_) => tr("Retry", "Reintentar").into(),
         };
         let working = self.stage == Stage::Working;
         let button = div()
-            .id("principal")
+            .id("main")
             .role(Role::Button)
             .aria_label(label.clone())
             .flex()
@@ -247,12 +248,12 @@ impl Render for Setup {
                 false => d.hover(|s| s.opacity(0.85)).on_click(cx.listener(|this, _, _, cx| this.go(cx))),
             });
 
-        // Cada paso entra con un fundido.
+        // Each step fades in.
         let stage: &'static str = match self.stage {
-            Stage::Choosing => "elegir",
-            Stage::Working => "instalando",
-            Stage::Done => "listo",
-            Stage::Failed(_) => "fallo",
+            Stage::Choosing => "choose",
+            Stage::Working => "working",
+            Stage::Done => "done",
+            Stage::Failed(_) => "failed",
         };
         let content = div().flex().flex_col().flex_1().gap(px(20.0)).px(px(32.0)).pb(px(28.0)).child(head).child(body).child(button);
         let content = match animated {

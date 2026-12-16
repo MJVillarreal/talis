@@ -1,4 +1,4 @@
-/// El icono del .exe (GPUI usa el recurso 1 también para la ventana).
+/// The .exe icon (GPUI also uses resource 1 for the window).
 fn main() {
     println!("cargo:rerun-if-changed=assets/talis-files.rc");
     println!("cargo:rerun-if-changed=assets/talis-files.ico");

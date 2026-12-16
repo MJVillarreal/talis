@@ -1,6 +1,6 @@
-# Compila los sombreadores HLSL de GPUI con la DLL de Windows, en lugar de fxc.exe (kit de Microsoft).
-# Hay que repetirlo si cambia la versión de GPUI:
-#   python build/sombreadores.py <registro de cargo>/gpui_renderer_d3d11-X.Y.Z/src/shaders.hlsl build/shaders
+# Compiles the GPUI HLSL shaders with the Windows DLL instead of fxc.exe (Microsoft SDK).
+# Must be repeated if the GPUI version changes:
+#   python build/shaders.py <cargo registry>/gpui_renderer_d3d11-X.Y.Z/src/shaders.hlsl build/shaders
 import ctypes as c, sys
 from pathlib import Path
 

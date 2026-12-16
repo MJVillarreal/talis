@@ -1,4 +1,4 @@
 /target
 /target-claude
-# Binario de 118 MB: se descarga aparte (compilación oficial de shinchiro/mpv-winbuild-cmake).
+# 118 MB binary: downloaded separately (official build from shinchiro/mpv-winbuild-cmake).
 /mpv

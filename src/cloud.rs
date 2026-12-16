@@ -1,5 +1,5 @@
-//! Dónde está lo que vive en OneDrive: solo en la nube o también en este equipo. Sin OneDrive no se marca nada.
-//! Saberlo sale de los atributos del archivo: mirarlos no lo descarga.
+//! Where what lives in OneDrive is: online only or also on this PC. Without OneDrive nothing is marked.
+//! It comes from the file attributes: reading them does not download the file.
 
 use std::{
     path::{Path, PathBuf},
@@ -13,20 +13,20 @@ const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum State {
-    /// Solo en la nube: abrirlo lo descarga.
+    /// Online only: opening it downloads it.
     Online,
-    /// Descargado; Windows puede liberarlo si hace falta sitio.
+    /// Downloaded; Windows may free it if space is needed.
     Local,
-    /// "Mantener siempre en este dispositivo".
+    /// "Always keep on this device".
     Pinned,
 }
 
-/// Leer el contenido lo descargaría (de OneDrive o de cualquier otra nube).
+/// Reading the content would download it (from OneDrive or any other cloud).
 pub fn online_only(attributes: u32) -> bool {
     attributes & (OFFLINE | RECALL_ON_DATA_ACCESS) != 0
 }
 
-/// Las carpetas de OneDrive de este usuario; ninguna si no lo tiene.
+/// This user's OneDrive folders; none if there is no OneDrive.
 fn roots() -> &'static [String] {
     static ROOTS: LazyLock<Vec<String>> = LazyLock::new(|| {
         ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"]
@@ -44,7 +44,7 @@ fn folded(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
 }
 
-/// La marca de `path`; `None` fuera de OneDrive.
+/// The mark of `path`; `None` outside OneDrive.
 pub fn state(path: &Path, attributes: u32, is_dir: bool) -> Option<State> {
     let roots = roots();
     if roots.is_empty() {
@@ -69,11 +69,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn los_atributos_dicen_donde_esta() {
+    fn attributes_say_where_it_is() {
         assert_eq!(classify(0x20, false), State::Local);
         assert_eq!(classify(0x20 | RECALL_ON_DATA_ACCESS | UNPINNED, false), State::Online);
         assert_eq!(classify(0x20 | PINNED, false), State::Pinned);
-        // Un archivo marcado para liberar que aún está en disco sigue siendo local.
+        // A file marked to be freed that is still on disk is still local.
         assert_eq!(classify(0x20 | UNPINNED, false), State::Local);
         assert!(!online_only(0x20 | PINNED) && online_only(OFFLINE));
     }

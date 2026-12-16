@@ -1,8 +1,9 @@
-//! Actualizaciones desde las "releases" de GitHub. La versión es la de `Cargo.toml`: si la última publicada es
-//! mayor, se ofrece; se descarga, se comprueba su SHA-256 y se instala encima. Usa el `curl.exe` de Windows.
+//! Updates from GitHub releases. The version is the one in `Cargo.toml`: if the latest published one is
+//! greater, it is offered; it is downloaded, its SHA-256 is checked and it installs over this one. Uses Windows' `curl.exe`.
 //!
-//! shortcut: el .exe no va firmado; el SHA-256 detecta una descarga dañada, no una cuenta comprometida.
+//! shortcut: the .exe is not signed; the SHA-256 detects a damaged download, not a compromised account.
 
+use crate::i18n::tr;
 use std::{
     fs, io,
     os::windows::process::CommandExt as _,
@@ -12,9 +13,9 @@ use std::{
 
 use sha2::{Digest as _, Sha256};
 
-/// El repositorio tiene que ser público: se consulta sin credenciales.
+/// The repository must be public: it is queried without credentials.
 const REPO: &str = "juanigarciadev/talis-files";
-/// El archivo de cada release que se descarga (y que, abierto a mano, instala).
+/// The file of each release that is downloaded (and that, opened by hand, installs).
 const ASSET: &str = "TalisFiles-Setup.exe";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -25,14 +26,14 @@ pub struct Release {
     sha256: String,
 }
 
-/// En qué va la actualización de esta ventana.
+/// Where this window's update is at.
 #[derive(Default)]
 pub enum State {
     #[default]
     Idle,
     Ready(Release),
     Working,
-    /// Instalada: hay que reabrir.
+    /// Installed: it has to reopen.
     Done,
     Failed(Release, String),
 }
@@ -44,13 +45,13 @@ fn curl() -> Command {
     command
 }
 
-/// La última versión publicada, si es más nueva que esta. Sin red (o sin releases) no hay nada.
+/// The latest published version, if newer than this one. Without network (or releases) there is nothing.
 pub fn check() -> Option<Release> {
     let out = curl().args(["--max-time", "20", "-H", "Accept: application/vnd.github+json"]).arg(format!("https://api.github.com/repos/{REPO}/releases/latest")).output().ok()?;
     parse(&out.stdout, VERSION)
 }
 
-/// "v1.2.3" o "1.2.3".
+/// "v1.2.3" or "1.2.3".
 fn numbers(version: &str) -> Option<[u64; 3]> {
     let mut parts = version.strip_prefix('v').unwrap_or(version).split('.').map(|p| p.parse().ok());
     let all = [parts.next()??, parts.next()??, parts.next()??];
@@ -66,7 +67,7 @@ fn parse(json: &[u8], current: &str) -> Option<Release> {
     let asset = release["assets"].as_array()?.iter().find(|a| a["name"] == ASSET)?;
     let url = asset["browser_download_url"].as_str()?;
     let sha256 = asset["digest"].as_str()?.strip_prefix("sha256:")?;
-    // Solo se descarga de las releases de este repositorio.
+    // Only downloads from the releases of this repository.
     url.starts_with(&format!("https://github.com/{REPO}/releases/download/")).then(|| Release {
         version: tag.trim_start_matches('v').to_owned(),
         url: url.to_owned(),
@@ -78,20 +79,20 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Descarga y comprueba la release, y deja que ella misma se instale sobre la actual.
+/// Downloads and checks the release, and lets it install itself over the current one.
 pub fn apply(release: &Release) -> io::Result<()> {
     let dir = std::env::temp_dir().join(format!("talis-update-{}", std::process::id()));
     fs::create_dir_all(&dir)?;
     let file = dir.join(ASSET);
     let done = (|| {
         if !curl().args(["--max-time", "600", "-o"]).arg(&file).arg(&release.url).status()?.success() {
-            return Err(io::Error::other("no se pudo descargar"));
+            return Err(io::Error::other(tr("download failed", "no se pudo descargar")));
         }
         if hex(&Sha256::digest(fs::read(&file)?)) != release.sha256 {
-            return Err(io::Error::other("lo descargado no coincide con lo publicado"));
+            return Err(io::Error::other(tr("the download does not match what was published", "lo descargado no coincide con lo publicado")));
         }
-        if !Command::new(&file).arg("--actualizar").status()?.success() {
-            return Err(io::Error::other("no se pudo instalar"));
+        if !Command::new(&file).arg("--update").status()?.success() {
+            return Err(io::Error::other(tr("installation failed", "no se pudo instalar")));
         }
         Ok(())
     })();
@@ -108,7 +109,7 @@ mod tests {
     }
 
     #[test]
-    fn solo_ofrece_versiones_mayores_de_este_repositorio() {
+    fn only_offers_newer_versions_from_this_repository() {
         let url = format!("https://github.com/{REPO}/releases/download/v0.10.0/{ASSET}");
         let found = parse(&answer("v0.10.0", &url), "0.9.1").unwrap();
         assert_eq!((found.version.as_str(), found.sha256.as_str()), ("0.10.0", "ab12"));

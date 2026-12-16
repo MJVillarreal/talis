@@ -1,4 +1,4 @@
-//! Colores, letra e iconos. Todo va dentro del programa: no depende de fuentes del sistema.
+//! Colors, font and icons. Everything ships inside the program: nothing depends on system fonts.
 
 use std::borrow::Cow;
 
@@ -8,30 +8,30 @@ use gpui::{
 };
 use gpui_component::{Theme, ThemeMode};
 
-/// Iconos Lucide (licencia ISC).
+/// Lucide icons (ISC license).
 pub use lucide_icons::Icon as Lucide;
 
-// SISTEMA DE DISEÑO
+// DESIGN SYSTEM
 //
-// Todo color de la interfaz sale de `Palette`; no se escriben colores sueltos en `ui.rs`.
-// Cada token tiene un uso y un contraste mínimo que `contrastes_minimos` (al final de este
-// archivo) comprueba en el tema claro y en el oscuro. Mínimos (WCAG 2.1): texto 4,5:1,
-// gráficos e iconos 3:1; para estados (pasar el ratón, selección) se exige una diferencia
-// visible sobre la base en la que se usan.
+// Every interface color comes from `Palette`; no loose colors are written in `ui.rs`.
+// Each token has a use and a minimum contrast that `minimum_contrasts` (at the end of this
+// file) checks in the light and dark themes. Minimums (WCAG 2.1): text 4.5:1,
+// graphics and icons 3:1; for states (hover, selection) a visible difference from the
+// base they are used on is required.
 //
-//   Superficies   surface  contenido y barras      chrome  panel lateral, pestañas, menús
-//                 field    campos, tarjetas        track   fondo hundido de una barra
-//   Estados       hover    ratón encima (sobre surface o chrome, ≥1,25:1)
-//                 selected elemento elegido o ratón encima de un field (≥1,6:1 sobre chrome)
-//   Texto         text     principal               dim     secundario (≥4,5:1 en todas las bases)
-//   Acento        accent   relleno con texto `on_accent` encima, y barras de progreso
-//                 accent_text  acento como texto, icono o línea sobre una superficie
-//   Peligro       danger   texto y barras de error, danger_fill el cierre de ventana
-//   Git           git_*    la marca de estado de cada fila (texto pequeño: ≥4,5:1 en surface y hover)
-//   Otros         line     bordes y separadores (decorativos, sin mínimo)
+//   Surfaces      surface  content and bars        chrome  sidebar, tabs, menus
+//                 field    inputs, cards           track   sunken background of a bar
+//   States        hover    pointer over (on surface or chrome, ≥1.25:1)
+//                 selected chosen item, or pointer over a field (≥1.6:1 on chrome)
+//   Text          text     main                    dim     secondary (≥4.5:1 on every base)
+//   Accent        accent   fill with `on_accent` text on it, and progress bars
+//                 accent_text  accent as text, icon or line on a surface
+//   Danger        danger   error text and bars, danger_fill the window close button
+//   Git           git_*    the status mark of each row (small text: ≥4.5:1 on surface and hover)
+//   Others        line     borders and separators (decorative, no minimum)
 //
-// El resto del sistema (medidas, letra, componentes, movimiento) está en DESIGN.md.
-// Al añadir un color: ponerlo aquí, con su regla en el test; nunca un `0x…` en la interfaz.
+// The rest of the system (sizes, type, components, motion) is in DESIGN.md.
+// To add a color: put it here, with its rule in the test; never a `0x…` in the interface.
 
 pub struct Palette {
     pub chrome: u32,
@@ -100,12 +100,12 @@ pub fn palette(dark: bool) -> Palette {
     }
 }
 
-/// Velo translúcido del color de acento, para marcar dónde se puede soltar.
+/// Translucent wash of the accent color, to mark where something can be dropped.
 pub fn drop_wash(p: &Palette) -> Rgba {
     rgba(p.accent << 8 | 0x66)
 }
 
-/// El ajuste de Windows "Mostrar animaciones".
+/// The Windows "Show animations" setting.
 pub fn animations_enabled() -> bool {
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -117,7 +117,7 @@ pub fn animations_enabled() -> bool {
     on != 0
 }
 
-/// Inter (licencia OFL, en assets/fonts) para el texto y Lucide para los iconos.
+/// Inter (OFL license, in assets/fonts) for text and Lucide for icons.
 pub fn load_fonts(cx: &App) {
     let fonts = vec![
         Cow::Borrowed(&include_bytes!("../assets/fonts/Inter-Regular.otf")[..]),
@@ -125,17 +125,17 @@ pub fn load_fonts(cx: &App) {
         Cow::Borrowed(&include_bytes!("../assets/fonts/Inter-SemiBold.otf")[..]),
         Cow::Borrowed(lucide_icons::LUCIDE_FONT_BYTES),
     ];
-    // Si fallara, el texto saldría con la letra del sistema.
+    // If it failed, text would use the system font.
     let _ = cx.text_system().add_fonts(fonts);
 }
 
-/// Colores de los componentes (menús y campos de texto).
+/// Colors of the components (menus and text inputs).
 pub fn apply(dark: bool, window: &mut Window, cx: &mut App) {
     let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
     Theme::change(mode, Some(window), cx);
     let p = palette(dark);
-    // `update` (no `global_mut`) mantiene en sintonía los "tokens" que usan menús y listas;
-    // con `global_mut` el resalte de los menús se quedaba con el color por defecto.
+    // `update` (not `global_mut`) keeps in sync the "tokens" used by menus and lists;
+    // with `global_mut` the menu highlight stayed with the default color.
     Theme::update(cx, |theme| {
         theme.font_family = "Inter".into();
         theme.font_size = px(13.5);
@@ -151,7 +151,7 @@ pub fn apply(dark: bool, window: &mut Window, cx: &mut App) {
         c.border = color(p.line);
         c.input = color(p.line);
         c.muted_foreground = color(p.dim);
-        // Resalte de las filas de un menú: neutro y bien visible sobre el fondo del menú.
+        // Highlight of menu rows: neutral and clearly visible on the menu background.
         c.accent = color(p.selected);
         c.accent_foreground = color(p.text);
         c.caret = color(p.accent_text);
@@ -161,8 +161,8 @@ pub fn apply(dark: bool, window: &mut Window, cx: &mut App) {
 }
 
 pub fn lucide(icon: Lucide, size: f32) -> gpui::Div {
-    // GPUI mide la línea con su primera fuente y exige que tenga espacio: Lucide no lo trae
-    // y la línea saldría vacía. Un carácter de ancho nulo en Inter va por delante.
+    // GPUI measures the line with its first font and requires it to have a space: Lucide has none
+    // and the line would come out empty. A zero-width character in Inter goes first.
     const LEAD: &str = "\u{200b}";
     let glyph = char::from(icon);
     let text = format!("{LEAD}{glyph}");
@@ -172,10 +172,10 @@ pub fn lucide(icon: Lucide, size: f32) -> gpui::Div {
         .font_weight(FontWeight::NORMAL)
         .text_size(px(size))
         .child(
-            // El dibujo ocupa de la línea base hacia arriba y el texto se centra contando los
-            // descendentes de Inter: sin bajarlo queda 0,136 veces su tamaño demasiado alto.
+            // The drawing goes from the baseline up and text is centered counting Inter's descenders:
+            // without lowering it, it sits 0.136 times its size too high.
             div().relative().top(px(size * 0.136)).child(
-            // El cambio de familia solo afecta a tramos enteros: el resaltado vacío parte el texto.
+            // The family change only applies to whole runs: the empty highlight splits the text.
             StyledText::new(text)
                 .with_highlights([(0..LEAD.len(), HighlightStyle::default())])
                 .with_font_family_overrides([(range, "lucide".into())]),
@@ -186,20 +186,20 @@ pub fn lucide(icon: Lucide, size: f32) -> gpui::Div {
 #[derive(Clone, Copy)]
 pub enum Icon {
     Folder,
-    /// Página con una franja del color del tipo de archivo.
+    /// Page with a stripe of the file type color.
     File(u32),
     Drive,
-    /// Icono de línea en el color de acento, para los accesos rápidos.
+    /// Line icon in the accent color, for quick access.
     Symbol(Lucide),
 }
 
-/// El icono en un cuadrado de `size` puntos.
+/// The icon in a square of `size` points.
 pub fn icon(icon: Icon, size: f32, accent: u32) -> AnyElement {
     draw_icon(icon, size, accent, None)
 }
 
-/// El icono desvanecido hacia el color de fondo `background`. No se usa opacidad: las capas del icono se
-/// superponen y con ella se transparentarían unas a otras.
+/// The icon faded towards the background color `background`. Opacity is not used: the icon layers
+/// overlap and would show through each other.
 pub fn icon_faded(icon: Icon, size: f32, accent: u32, background: u32) -> AnyElement {
     draw_icon(icon, size, accent, Some(background))
 }
@@ -241,7 +241,7 @@ fn draw_icon(icon: Icon, size: f32, accent: u32, fade: Option<u32>) -> AnyElemen
             .child(block(1.0, 6.0, 16.0, 10.0, 2.4, 0x69c2f6))
             .into_any_element(),
         Icon::File(band) => {
-            // Hoja con la esquina superior derecha doblada.
+            // Sheet with the top right corner folded.
             let page = canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
@@ -290,17 +290,17 @@ mod tests {
     }
 
     #[test]
-    fn contrastes_minimos() {
+    fn minimum_contrasts() {
         for dark in [true, false] {
             let p = palette(dark);
             let mut failures = Vec::new();
             let mut need = |name: &str, a: u32, b: u32, min: f64| {
                 let got = ratio(a, b);
                 if got < min {
-                    failures.push(format!("{} {name}: {got:.2} < {min}", if dark { "oscuro" } else { "claro" }));
+                    failures.push(format!("{} {name}: {got:.2} < {min}", if dark { "dark" } else { "light" }));
                 }
             };
-            // Texto: 4,5:1.
+            // Text: 4.5:1.
             for (n, base) in [("surface", p.surface), ("chrome", p.chrome), ("field", p.field), ("hover", p.hover), ("selected", p.selected)] {
                 need(&format!("text/{n}"), p.text, base, 4.5);
             }
@@ -318,15 +318,15 @@ mod tests {
                 need(&format!("{n}/surface"), color, p.surface, 4.5);
                 need(&format!("{n}/hover"), color, p.hover, 4.5);
             }
-            // Los puntos de etiqueta son los mismos en los dos temas.
+            // Tag dots are the same in both themes.
             for (n, color) in crate::tags::COLORS {
-                need(&format!("etiqueta {n}/surface"), color, p.surface, 3.0);
-                need(&format!("etiqueta {n}/chrome"), color, p.chrome, 3.0);
+                need(&format!("tag {n}/surface"), color, p.surface, 3.0);
+                need(&format!("tag {n}/chrome"), color, p.chrome, 3.0);
             }
-            // Gráficos: 3:1 contra el fondo de la barra.
+            // Graphics: 3:1 against the bar background.
             need("accent/track", p.accent, p.track, 3.0);
             need("danger/track", p.danger, p.track, 3.0);
-            // Estados y superficies: diferencia visible con su base.
+            // States and surfaces: visible difference from their base.
             need("hover/chrome", p.hover, p.chrome, 1.25);
             need("hover/surface", p.hover, p.surface, 1.25);
             need("selected/chrome", p.selected, p.chrome, 1.6);

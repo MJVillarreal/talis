@@ -1,174 +1,174 @@
 # Talis Files
 
-Explorador de archivos para Windows escrito en Rust, pensado como reemplazo del Explorador de
-Windows. El objetivo es que abra mucho más rápido y gaste menos memoria, con una estética cuidada y
-animaciones fluidas.
+A file explorer for Windows written in Rust, meant to replace Windows Explorer. The goal is to open much
+faster and use less memory, with a careful look and smooth animations. It is the first program of the Talis suite.
 
-La interfaz está hecha con [GPUI](https://crates.io/crates/gpui), que dibuja en la GPU con
-Direct3D 11.
+The interface is built with [GPUI](https://crates.io/crates/gpui), which draws on the GPU with Direct3D 11.
 
-## Estado
+It speaks English, or Spanish when Windows is in Spanish.
 
-La aplicación está hecha con GPUI; la versión anterior, sobre egui, es el primer commit del historial.
-Las pruebas automáticas (`cargo test --release`) cubren la lógica; la interfaz se prueba a mano.
+## Status
 
-## Funciones
+The application is built with GPUI; the previous version, on egui, is the first commit in the history.
+Automated tests (`cargo test --release`) cover the logic; the interface is tested by hand.
 
-### Navegación
-- Pestañas (se cierran con la rueda; arrastrándolas cambian de sitio y, soltadas fuera de la ventana, se abren en
-  una nueva), historial atrás y adelante, subir de nivel.
-- **Recientes**, en el panel lateral: los últimos archivos abiertos, también desde otros programas. Se quita con clic derecho
-  y vuelve desde el clic derecho en "Favoritos".
-- **Agrupar por** tipo, fecha o tamaño (clic derecho en el hueco; solo en la vista de lista).
-- Ruta por tramos que se puede escribir a mano.
-- Panel lateral con favoritos y unidades, cada disco con su nombre y una barra de espacio usado.
-- Arrastrando desde el hueco de la lista (o desde la fecha, el tipo o el tamaño) se seleccionan varias cosas
-  con un recuadro; con `Ctrl` se suman a lo ya seleccionado.
-- Una sola barra arriba; los botones sobre archivos salen abajo a la derecha al seleccionar.
-- Las imágenes se ven en miniatura y los programas y accesos directos, con su icono.
-- Lista de detalles con columnas ordenables y de ancho ajustable, o vista de iconos con miniaturas.
-  `Ctrl` + rueda cambia el tamaño de los iconos.
-- Filtro mientras se escribe en el buscador; con `Intro` busca también en subcarpetas
-  (hasta 5.000 resultados).
-- Al escribir en la lista se salta al nombre que empieza así.
-- La carpeta se actualiza sola cuando cambia.
+## Features
 
-### Archivos
-- Copiar, cortar y pegar, compatible con el portapapeles del Explorador de Windows.
-- Copia en segundo plano con progreso y cancelación. No se puede cerrar la ventana a media copia.
-- Ante nombres repetidos se elige: reemplazar, conservar ambos u omitir. Nada se sobrescribe sin
-  preguntar, y lo reemplazado va a la papelera.
-- Eliminar manda a la papelera. En discos sin papelera (USB o red) puede borrarse para siempre.
-- **Papelera** en el panel lateral: ver, restaurar, eliminar para siempre y vaciar.
-- `Ctrl+Z` deshace movimientos y cambios de nombre.
-- Cambiar varios nombres a la vez con `{n}` (número) y `{nombre}` (nombre actual).
-- Arrastrar y soltar dentro del explorador (`Ctrl` copia en vez de mover). Al esperar sobre una
-  carpeta, se abre. También se puede arrastrar desde y hacia otros programas.
-- ZIP, RAR, 7z, TAR, TAR.GZ y GZ se abren como carpetas de solo lectura. Se comprime en ZIP, 7z, TAR y TAR.GZ.
-- En OneDrive cada archivo dice dónde está (solo en la nube, descargado o siempre en el equipo) y de lo que está
-  solo en la nube no se hacen miniaturas, para no descargarlo. Sin OneDrive no se ve nada de esto.
+### Navigation
+- Tabs (middle click closes them; drag them to reorder, or release outside the window to open a new one), back
+  and forward history, go up a level.
+- **Recent** in the sidebar: the last files opened, also from other programs. Right click removes it, and right
+  click on "Favorites" brings it back.
+- **Group by** type, date or size (right click on empty space; list view only).
+- Path by segments that can also be typed. Typing the path of a file opens it.
+- Sidebar with favorites and drives, each disk with its name and a used-space bar.
+- Dragging from the empty space of the list (or from the date, type or size) selects several items with a
+  rectangle; with `Ctrl` they are added to the selection.
+- A single bar on top; file buttons appear at the bottom right when something is selected.
+- Images show as thumbnails, programs and shortcuts with their icon.
+- Detail list with sortable, resizable columns, or an icon view with thumbnails. `Ctrl` + wheel resizes icons.
+- Filter as you type in the search box; `Enter` also searches subfolders (up to 5,000 results).
+- Typing in the list jumps to the name that starts like that.
+- The folder refreshes by itself when it changes.
 
-### Convertir imágenes
-Con clic derecho sobre una o varias imágenes, **Convertir a** JPEG, PNG o WebP (sin pérdida). La copia queda al
-lado, sin pisar nada.
+### Files
+- Copy, cut and paste, compatible with the Windows Explorer clipboard.
+- Background copy with progress and cancel. The window cannot be closed halfway through a copy.
+- On repeated names you choose: replace, keep both or skip. Nothing is overwritten without asking, and what is
+  replaced goes to the recycle bin.
+- Delete sends to the recycle bin. On drives without one (USB or network) it may be deleted permanently.
+- **Recycle Bin** in the sidebar: view, restore, delete permanently and empty.
+- `Ctrl+Z` undoes moves and renames.
+- Rename several at once with `{n}` (number) and `{name}` (current name).
+- Drag and drop inside the explorer (`Ctrl` copies instead of moving). Waiting over a folder opens it. You can
+  also drag from and to other programs.
+- ZIP, RAR, 7z, TAR, TAR.GZ and GZ open as read-only folders. Compression to ZIP, 7z, TAR and TAR.GZ.
+- In OneDrive each file says where it is (online only, downloaded or always on this PC), and no thumbnails are
+  made of online-only files, so they are not downloaded. Without OneDrive none of this shows.
 
-### Etiquetas
-Clic derecho → **Etiqueta** pone un punto de color (rojo, naranja, verde, azul o violeta). Las que estén en uso salen en el panel lateral; al pulsar una
-se ve todo lo que la lleva. Se guardan en `%APPDATA%\Talis Files\etiquetas.txt`; lo que se mueva fuera del
-explorador la pierde.
+### Image conversion
+Right click one or more images, **Convert to** JPEG, PNG or WebP (lossless). The copy stays next to the
+original, overwriting nothing.
+
+### Tags
+Right click → **Tag** adds a colored dot (red, orange, green, blue or purple). Tags in use show in the sidebar;
+click one to see everything that carries it. They are kept in `%APPDATA%\Talis Files\tags.txt`; what is moved
+outside the explorer loses its tag.
 
 ### Git
-Dentro de un repositorio, cada archivo o carpeta con cambios lleva su marca (Nuevo, Modificado, Preparado o
-Conflicto). Usa el `git` instalado, se ve en la vista de lista y en un repositorio sin cambios no aparece nada.
+Inside a repository, each changed file or folder is marked (New, Modified, Staged or Conflict). It uses the
+installed `git`, shows in list view, and a repository without changes shows nothing.
 
-### Búsqueda en todo el equipo
-- El selector **Aquí / Equipo** de la caja de búsqueda (o `Ctrl+Mayús+F`) busca en todos los discos fijos
-  mientras escribes, con un índice de nombres en memoria. Se guarda en
-  `%LOCALAPPDATA%\Talis Files\indice.bin`, así la vez siguiente responde al momento. Se arma recién en la primera búsqueda en todo el
-  equipo (unos segundos; unos 55 MB por 1,3 millones de archivos), así que abrir el explorador no cuesta nada.
-  Se refresca cada 15 minutos; lo creado o renombrado entre medias sale al momento.
-- Varias palabras: todas deben aparecer en el nombre, sin distinguir mayúsculas. Una palabra con `\` se
-  busca en la ruta (`program files\micro`).
-- Se puede desactivar en Configuración. No necesita permisos de administrador.
+### Whole-computer search
+- The **Here / PC** selector of the search box (or `Ctrl+Shift+F`) searches all fixed drives as you type, with
+  an in-memory index of names. It is saved to `%LOCALAPPDATA%\Talis Files\index.bin`, so next time it answers
+  at once. It is built on the first whole-computer search (a few seconds; about 55 MB per 1.3 million files),
+  so opening the explorer costs nothing. It refreshes every 15 minutes; what is created or renamed in between
+  shows at once.
+- Several words: all must appear in the name, ignoring case. A word with `\` is looked up in the path
+  (`program files\micro`).
+- It can be turned off in Settings. No administrator permissions needed.
 
-### Talis Launcher (`Win+Alt+Espacio`)
-- Una barra flotante para buscar y abrir programas, también los de la Microsoft Store. Flechas para
-  elegir, `Intro` para abrir, `Esc` o clic fuera para cerrar.
-- Con `→` pasa a **Archivos** (todo el equipo) y con `←` vuelve. El índice de archivos se arma la primera vez
-  que se pide y se queda; lo que se crea después sale al momento.
-- Queda en segundo plano y arranca con la sesión (`--lanzador`). Se activa al instalar y se cambia en Configuración.
+### Talis Launcher (`Win+Alt+Space`)
+- A floating bar to find and open programs, Microsoft Store ones too. Arrows to choose, `Enter` to open,
+  `Esc` or a click outside to close.
+- `→` switches to **Files** (whole computer) and `←` goes back. The file index is built the first time it is
+  asked for and stays; what is created later shows at once.
+- It stays in the background and starts with the session (`--launcher`). It is enabled when installing and can
+  be changed in Settings.
 
-### Vista dividida (`Ctrl+Mayús+S`)
-- Dos paneles, cada uno con su carpeta, pestañas, selección y orden. El panel con la línea de color
-  es el activo: la barra de direcciones, la caja de búsqueda y los atajos actúan sobre él.
-- Para pasar archivos de un panel al otro, **arrástralos** (mover; con `Ctrl`, copiar). También se
-  puede soltar sobre una carpeta de la lista.
-- No se recuerda al cerrar el programa, y una búsqueda de un panel se cierra al pasar al otro.
+### Split view (`Ctrl+Shift+S`)
+- Two panes, each with its folder, tabs, selection and sort order. The one with the colored line is active: the
+  address bar, the search box and the shortcuts act on it.
+- To move files from one pane to the other, **drag them** (move; with `Ctrl`, copy). They can also be dropped
+  on a folder in the list.
+- It is not remembered after closing, and a pane's search closes when switching to the other.
 
-### Vista previa (`Espacio`)
+### Preview (`Space`)
 
-| Tipo | Qué muestra |
-|------|-------------|
-| PNG, JPG, BMP, TIFF, ICO, SVG | La imagen |
-| GIF, WebP | El primer fotograma al instante y la animación completa después (hasta 192 MB de fotogramas) |
-| PDF | Todas las páginas: se dibujan según te desplazas (la que ves, las 2 siguientes y las 2 anteriores) |
-| DOCX, PPTX, ODT, ODP | Solo el texto |
-| XLSX, XLS, XLSM, XLSB, ODS | Todas las hojas en pestañas, como cuadrícula con desplazamiento (hasta 200.000 filas por hoja) |
-| Vídeo y audio | Reproductor con pausa, línea de tiempo y silencio |
-| Texto y código | Se lee por tramos de 256 KB según te desplazas (hasta 48 MB). En HTML, además, "Abrir en el navegador" |
+| Type | What it shows |
+|------|---------------|
+| PNG, JPG, BMP, TIFF, ICO, SVG | The image |
+| GIF, WebP | The first frame instantly and the full animation afterwards (up to 192 MB of frames) |
+| PDF | All pages, drawn as you scroll (the visible one, the next 2 and the previous 2) |
+| DOCX, PPTX, ODT, ODP | Text only |
+| XLSX, XLS, XLSM, XLSB, ODS | All sheets in tabs, as a scrollable grid (up to 200,000 rows per sheet) |
+| Video and audio | Player with pause, timeline and mute |
+| Text and code | Read in 256 KB chunks as you scroll (up to 48 MB). HTML also offers "Open in browser" |
 
-No admite HEIC ni AVIF.
+HEIC and AVIF are not supported.
 
-## Atajos
+## Shortcuts
 
-| Tecla | Acción |
-|-------|--------|
-| `Intro` / `Alt+Intro` | Abrir / propiedades |
-| `Espacio` | Vista previa; en vídeo y audio, pausa |
-| `Esc` | Cerrar la vista previa o el diálogo |
-| `Alt+←` `Alt+→` `Alt+↑` | Atrás, adelante, subir |
-| `Retroceso` | Atrás |
-| `Ctrl+T` / `Ctrl+W` | Abrir / cerrar pestaña |
-| `Ctrl+L` | Escribir la ruta |
-| `Ctrl+Shift+N` | Carpeta nueva |
-| `Ctrl+Shift+F` / `Ctrl+Shift+S` | Buscar en todo el equipo / vista dividida |
-| `Ctrl+H` / `Ctrl+Shift+C` | Ver ocultos / copiar ruta |
-| `Ctrl+,` | Configuración |
-| `Ctrl+C` `Ctrl+X` `Ctrl+V` | Copiar, cortar, pegar |
-| `Ctrl+A` / `Ctrl+Z` | Seleccionar todo / deshacer |
-| `F2` / `F5` / `Supr` | Cambiar nombre / actualizar / eliminar |
+| Key | Action |
+|-----|--------|
+| `Enter` / `Alt+Enter` | Open / properties |
+| `Space` | Preview; pause in video and audio |
+| `Esc` | Close the preview or dialog |
+| `Alt+←` `Alt+→` `Alt+↑` | Back, forward, up |
+| `Backspace` | Back |
+| `Ctrl+T` / `Ctrl+W` | Open / close tab |
+| `Ctrl+L` | Type the path |
+| `Ctrl+Shift+N` | New folder |
+| `Ctrl+Shift+F` / `Ctrl+Shift+S` | Search the whole computer / split view |
+| `Ctrl+H` / `Ctrl+Shift+C` | Show hidden / copy path |
+| `Ctrl+,` | Settings |
+| `Ctrl+C` `Ctrl+X` `Ctrl+V` | Copy, cut, paste |
+| `Ctrl+A` / `Ctrl+Z` | Select all / undo |
+| `F2` / `F5` / `Del` | Rename / refresh / delete |
 
-## Compilar
+## Building
 
-Se desarrolla en Windows 10 con Rust 1.100 (toolchain `x86_64-pc-windows-gnu`). No hace falta
-Visual Studio ni el SDK de Windows.
+Developed on Windows 10 with Rust 1.100 (`x86_64-pc-windows-gnu` toolchain). No Visual Studio or Windows SDK
+needed.
 
-1. Instalar Rust con [rustup](https://rustup.rs) y el toolchain GNU.
-2. Descomprimir [w64devkit](https://github.com/skeeto/w64devkit) en `%USERPROFILE%\w64devkit` y
-   añadir su `bin` al `PATH` (aporta `gcc`, `dlltool`, `windres` y `ar`).
-3. Ajustar las dos rutas absolutas de `.cargo/config.toml` (`dlltool` y `windres`) al usuario.
-4. Para vídeo y audio, poner `mpv.exe` en `mpv\mpv.exe`, en la raíz del proyecto o junto al
-   ejecutable. No va en el repositorio (118 MB); se usa la compilación de
-   [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases).
-5. `cargo build --release` (queda en `target\release\talis-files.exe`).
+1. Install Rust with [rustup](https://rustup.rs) and the GNU toolchain.
+2. Unpack [w64devkit](https://github.com/skeeto/w64devkit) into `%USERPROFILE%\w64devkit` and add its `bin` to
+   the `PATH` (it provides `gcc`, `dlltool`, `windres` and `ar`).
+3. Adjust the two absolute paths in `.cargo/config.toml` (`dlltool` and `windres`) to your user.
+4. For video and audio, put `mpv.exe` at `mpv\mpv.exe`, in the project root or next to the executable. It is
+   not in the repository (118 MB); the build from
+   [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases) is used.
+5. `cargo build --release` (the result is `target\release\talis-files.exe`).
 
-Para abrir archivos RAR hace falta tener WinRAR instalado.
+Opening RAR files requires WinRAR.
 
-### Qué hay en `build/`
+### What is in `build/`
 
-GPUI no compila tal cual con este toolchain; esta carpeta lo resuelve:
+GPUI does not build as is with this toolchain; this folder solves it:
 
-- `shaders/`: sombreadores HLSL de GPUI ya compilados. Normalmente los compila `fxc.exe`, del SDK
-  de Windows. `sombreadores.py` los genera con `d3dcompiler_47.dll`, que ya trae Windows. Hay que
-  volver a ejecutarlo si cambia la versión de GPUI (la orden está al principio del script).
-- `lib/libgcc_eh.a`: biblioteca vacía (`ar rcs libgcc_eh.a`). El enlazador la pide y w64devkit no
-  la incluye.
+- `shaders/`: GPUI's HLSL shaders, precompiled. Normally `fxc.exe` from the Windows SDK compiles them.
+  `shaders.py` generates them with `d3dcompiler_47.dll`, which Windows ships. Run it again if the GPUI version
+  changes (the command is at the top of the script).
+- `lib/libgcc_eh.a`: an empty library (`ar rcs libgcc_eh.a`). The linker asks for it and w64devkit does not
+  include it.
+- `icon.py`: generates `assets/talis-files.ico`.
 
-## Configuración
+## Settings
 
-Todo se puede cambiar desde la pantalla de Configuración (engranaje de la barra, o `Ctrl+,`) y se
-guarda en `%APPDATA%\Talis Files\config.toml`, un archivo de texto que también se puede editar a
-mano: se recarga solo al guardarlo y, si está mal escrito, avisa y conserva lo anterior.
+Everything can be changed from the Settings screen (the gear on the bar, or `Ctrl+,`) and is saved to
+`%APPDATA%\Talis Files\config.toml`, a text file that can also be edited by hand: it reloads on save and, if
+malformed, warns and keeps the previous one.
 
-- **General:** tema, animaciones, vista inicial, archivos ocultos, tamaño de iconos y velocidad del doble clic.
-- **Menú contextual:** qué entradas lleva (de serie, tus comandos y las órdenes de Windows en
-  «Más opciones»), en qué orden (arrastrando) y cómo es el menú del hueco de la lista.
-- **Barra de herramientas:** los botones de acción y cuáles de los demás se ven.
-- **Atajos:** todos los de serie se pueden cambiar o quitar (se graban pulsando las teclas), con aviso si dos se repiten.
-- **Comandos propios:** lanzan un programa con lo seleccionado. En los argumentos valen `{path}`,
-  `{paths}` (todos, como argumentos separados), `{name}`, `{stem}`, `{ext}`, `{parent}`, `{dir}` y
-  `%VARIABLES%` de Windows. Cada argumento va por separado, sin pasar por ninguna consola, así que
-  un nombre con espacios o símbolos no se interpreta. Pueden ofrecerse solo en archivos, solo en
-  carpetas o solo para ciertas extensiones, y tener atajo y botón en la barra.
+- **General:** theme, animations, initial view, hidden files, icon size and double-click speed.
+- **Context menu:** which entries it has (built-in, your commands and the Windows commands under "More
+  options"), their order (by dragging) and the menu of the list's empty space.
+- **Toolbar:** the action buttons and which of the others show.
+- **Shortcuts:** all built-in ones can be changed or removed (recorded by pressing the keys), with a warning on
+  duplicates.
+- **Custom commands:** launch a program with the selection. Arguments accept `{path}`, `{paths}` (all, as
+  separate arguments), `{name}`, `{stem}`, `{ext}`, `{parent}`, `{dir}` and Windows `%VARIABLES%`. Each
+  argument goes separately, without any console, so a name with spaces or symbols is not interpreted. They can
+  be offered only on files, only on folders or only for some extensions, and have a shortcut and a toolbar button.
 
 ```toml
 [[command]]
 id = "terminal"
-name = "Abrir terminal aquí"
-icon = "terminal"            # cualquier nombre de icono de Lucide
+name = "Open terminal here"
+icon = "terminal"            # any Lucide icon name
 run = "powershell.exe"
 args = ["-NoExit", "-Command", "Set-Location -LiteralPath '{dir}'"]
-applies_to = "any"           # any, file o folder
+applies_to = "any"           # any, file or folder
 
 [command_shortcuts]
 terminal = "ctrl+shift+t"
@@ -177,101 +177,103 @@ terminal = "ctrl+shift+t"
 items = ["open", "-", "cmd:terminal", "-", "copy", "delete", "windows"]
 ```
 
-## Integración con Windows
+## Windows integration
 
-- **Una sola ventana.** Abrir el programa de nuevo (o `talis-files.exe D:\fotos`) reutiliza la ventana
-  que ya está abierta y abre la carpeta en una pestaña nueva. `--nueva-ventana` fuerza una aparte.
-- **Instalar:** `talis-files.exe --instalar` lo copia a `%LOCALAPPDATA%\Programs\Talis Files` y lo añade al menú
-  Inicio. El explorador predeterminado y Talis Launcher quedan como estuvieran (de cero, activados). Para actualizar, repetirlo con el `.exe` nuevo. `--desinstalar` lo quita.
-- **"Abrir en Talis Files"** en el menú de carpetas, fondos de carpeta y discos de Windows. No se instala
-  solo; se pide, y se puede quitar:
-  - `talis-files.exe --registrar`: añade la entrada al menú.
-  - `talis-files.exe --predeterminado`: además la pone como acción por defecto de carpetas y discos, y hace que `Win+E` abra este programa.
-  - `talis-files.exe --quitar-registro`: lo deshace todo.
+- **A single window.** Opening the program again (or `talis-files.exe D:\photos`) reuses the open window and
+  opens the folder in a new tab. `--new-window` forces a separate one.
+- **Install:** `talis-files.exe --install` copies it to `%LOCALAPPDATA%\Programs\Talis Files` and adds it to the
+  Start menu. The default explorer and Talis Launcher stay as they were (from scratch, enabled). To update,
+  repeat it with the new `.exe`. `--uninstall` removes it.
+- **"Open in Talis Files"** in the menu of folders, folder backgrounds and drives. It can also be managed alone:
+  - `talis-files.exe --register`: adds the menu entry.
+  - `talis-files.exe --set-default`: also makes it the default action of folders and drives, and makes `Win+E`
+    open this program.
+  - `talis-files.exe --unregister`: undoes it all.
 
-  Solo escribe bajo `HKCU\Software\Classes` (el usuario actual, sin permisos de administrador).
-  El registro guarda la ruta del `.exe`: si lo movés, hay que volver a registrarlo.
-- **Órdenes de Windows en el menú de archivos** (7-Zip, Git, Compartir, "Enviar a", Defender...): se leen de la shell y se pintan en el propio menú, con sus submenús, tras las órdenes propias. Se omiten las que el programa ya tiene (Abrir, Cortar, Copiar, Eliminar, Propiedades...). No llevan icono.
-- **Arrastrar hacia otros programas**, y **Expulsar** unidades extraíbles (clic derecho en la unidad, con el resto de órdenes de Windows).
+  It only writes under `HKCU\Software\Classes` (the current user, no administrator permissions). The registry
+  stores the path of the `.exe`: if you move it, register it again.
+- **Windows commands in the file menu** (7-Zip, Git, Share, "Send to", Defender...): read from the shell and
+  painted in our own menu, with their submenus, after our own commands. Those the program already has are left
+  out. They carry no icon.
+- **Drag to other programs**, and **Eject** removable drives (right click the drive).
 
-## Versiones y actualizaciones
+## Versions and updates
 
-La versión es la de `Cargo.toml`. `./publicar.sh 0.2.0` la sube, compila, prueba y publica una release en
-GitHub con `TalisFiles-Setup.exe`. La aplicación instalada la consulta al abrirse y, si es mayor, muestra
-**Actualizar** abajo a la izquierda: descarga, comprueba el SHA-256, instala y se reabre. Necesita que el
-repositorio sea público.
+The version is the one in `Cargo.toml`. `./publish.sh 0.2.0` bumps it, builds, tests and publishes a GitHub
+release with `TalisFiles-Setup.exe`. The installed application checks it on startup and, if greater, shows
+**Update** at the bottom left: it downloads, checks the SHA-256, installs and reopens. The repository must be
+public for this.
 
-`TalisFiles-Setup.exe` es el mismo programa: abierto a mano, muestra el instalador, donde se elige si
-queda como explorador predeterminado y si se activa Talis Launcher. No va firmado, así que Windows
-avisa la primera vez. No incluye mpv (sin él no hay vista previa de vídeo ni audio).
+`TalisFiles-Setup.exe` is the same program: opened by hand it shows the installer, where you choose whether it
+becomes the default file explorer and whether Talis Launcher is enabled. It is not signed, so Windows warns the
+first time. It does not include mpv (without it there is no video or audio preview).
 
-## Pruebas
+## Tests
 
 ```
 cargo test
 ```
 
-Cubren las operaciones de archivos, los comprimidos, las vistas previas y el control de mpv. Las
-pruebas que necesitan mpv o WinRAR se saltan si no están.
+They cover file operations, archives, previews and mpv control. Tests that need mpv or WinRAR are skipped if
+missing.
 
-## Estructura
+## Layout
 
-| Archivo | Contenido |
-|---------|-----------|
-| `src/main.rs` | Estado y lógica: pestañas, selección, acciones, diálogos, trabajos en segundo plano |
-| `src/ui.rs` | La interfaz en GPUI |
-| `src/ops.rs` | Copiar, mover y renombrar sin sobrescribir |
-| `src/recycle.rs` | La papelera |
-| `src/git.rs` | Estado de Git de cada entrada |
-| `src/tags.rs` | Etiquetas de color |
-| `src/recent.rs` | Archivos recientes de Windows |
-| `src/cloud.rs` | Estado de lo que está en OneDrive |
-| `src/launcher.rs` | El lanzador |
-| `src/setup.rs` | La ventana del instalador (sirve para cualquier programa de la suite) |
-| `src/zips.rs` | Comprimidos como carpetas, extraer y comprimir |
-| `src/extras.rs` | Portapapeles, vistas previas, miniaturas, búsqueda y vigilancia de carpetas |
-| `src/player.rs` | mpv incrustado en una ventana hija, controlado por una tubería |
-| `src/theme.rs` | Colores, tipografía e iconos |
-| `src/config.rs` | Configuración: archivo, atajos, comandos propios y qué entradas lleva cada menú |
-| `src/ui/settings.rs` | La pantalla de Configuración |
-| `src/index.rs` | Índice de nombres de todos los discos para la búsqueda instantánea |
-| `src/system.rs`, `src/shellmenu.rs` | Una sola ventana, registro en Windows y órdenes del menú de Windows |
+| File | Contents |
+|------|----------|
+| `src/main.rs` | State and logic: tabs, selection, actions, dialogs, background jobs |
+| `src/ui.rs` | The GPUI interface |
+| `src/i18n.rs` | English or Spanish: `tr` and `trf!` |
+| `src/ops.rs` | Copy, move and rename without overwriting |
+| `src/recycle.rs` | The recycle bin |
+| `src/git.rs` | Git status of each entry |
+| `src/tags.rs` | Color tags |
+| `src/recent.rs` | Windows recent files |
+| `src/cloud.rs` | State of what is in OneDrive |
+| `src/launcher.rs` | The launcher |
+| `src/setup.rs` | The installer window (works for any program of the suite) |
+| `src/update.rs` | Updates from GitHub releases |
+| `src/zips.rs` | Archives as folders, extract and compress |
+| `src/extras.rs` | Clipboard, previews, thumbnails, search and folder watching |
+| `src/player.rs` | mpv embedded in a child window, controlled through a pipe |
+| `src/theme.rs` | Colors, type and icons |
+| `src/config.rs` | Settings: file, shortcuts, custom commands and what each menu holds |
+| `src/ui/settings.rs` | The Settings screen |
+| `src/index.rs` | Name index of all drives for instant search |
+| `src/system.rs`, `src/shellmenu.rs` | Single window, Windows registration and Windows menu commands |
 
-Las pestañas, el orden, la vista y la posición de la ventana se guardan en
-`%APPDATA%\Talis Files\estado.txt`.
+Tabs, sort order, view and window position are saved to `%APPDATA%\Talis Files\state.txt`.
 
-## Rendimiento
+## Performance
 
-Medido en Windows 10 con un Ryzen 5 5600G, contra el Explorador de Windows:
+Measured on Windows 10 with a Ryzen 5 5600G, against Windows Explorer:
 
-| | Este | Explorador |
-|---|------|------------|
-| Ventana visible | unos 125 ms | 260-280 ms |
-| Lista para usar | 217 ms | 315-327 ms |
+| | Talis Files | Explorer |
+|---|-------------|----------|
+| Window visible | about 125 ms | 260-280 ms |
+| Ready to use | 217 ms | 315-327 ms |
 
-Memoria: entre 57 y 65 MB. El índice de 1,3 millones de nombres se carga del disco en 57 ms y responde en
-5-45 ms.
+Memory: 57 to 65 MB. The index of 1.3 million names loads from disk in 57 ms and answers in 5-45 ms.
 
-## Diseño
+## Design
 
-Colores, medidas, componentes y movimiento: [DESIGN.md](DESIGN.md).
+Colors, sizes, components and motion: [DESIGN.md](DESIGN.md).
 
-## Detalles de GPUI
+## GPUI notes
 
-- GPUI descarta sin avisar un texto cuya primera fuente no tenga el carácter espacio. La fuente de
-  iconos Lucide no lo tiene, así que `theme::lucide` antepone un carácter de ancho nulo en Inter y
-  baja el dibujo para que quede centrado.
-- La ventana de vídeo de mpv es hija de la de GPUI y se ve por encima; por eso no se puede
-  desvanecer y aparece cuando termina la animación de entrada.
+- GPUI silently drops a text whose first font lacks the space character. The Lucide icon font lacks it, so
+  `theme::lucide` puts a zero-width character in Inter in front and lowers the drawing to center it.
+- The mpv video window is a child of GPUI's and shows on top; that is why it cannot fade and appears when the
+  entry animation ends.
 
-## Licencia
+## License
 
 [MIT](LICENSE).
 
-## Licencias de terceros
+## Third-party licenses
 
-- [Inter](https://rsms.me/inter/): SIL Open Font License, en `assets/fonts/LICENSE-Inter.txt`.
-- [Lucide](https://lucide.dev): licencia ISC.
-- GPUI (cuyos sombreadores compilados están en `build/shaders`) y
+- [Inter](https://rsms.me/inter/): SIL Open Font License, in `assets/fonts/LICENSE-Inter.txt`.
+- [Lucide](https://lucide.dev): ISC license.
+- GPUI (whose compiled shaders are in `build/shaders`) and
   [gpui-component](https://github.com/longbridge/gpui-kit): Apache-2.0.
-- mpv y WinRAR son programas aparte, con sus propias licencias.
+- mpv and WinRAR are separate programs with their own licenses.

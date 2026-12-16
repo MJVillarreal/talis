@@ -1,6 +1,7 @@
-//! El lanzador: un proceso en segundo plano (`--lanzador`) que con Win+Alt+Espacio abre una barra
-//! flotante para buscar programas y abrirlos. Con la flecha derecha pasa a buscar archivos.
+//! The launcher: a background process (`--launcher`) that with Win+Alt+Space opens a floating
+//! bar to find programs and open them. The right arrow switches to searching files.
 
+use crate::i18n::{tr, trf};
 use std::{cell::RefCell, os::windows::process::CommandExt as _, path::PathBuf, process::Command, rc::Rc, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 use futures::{StreamExt as _, channel::mpsc::{UnboundedSender, unbounded}};
@@ -20,15 +21,15 @@ const WIDTH: f32 = 620.0;
 const BAR: f32 = 58.0;
 const ROW: f32 = 46.0;
 const SHOWN: usize = 8;
-/// Aire entre la barra y los resultados.
+/// Air between the bar and the results.
 const GAP: f32 = 10.0;
-/// Margen transparente alrededor, para la sombra.
+/// Transparent margin around, for the shadow.
 const MARGIN: f32 = 24.0;
-/// El selector de arriba y cada una de sus dos pestañas.
+/// The selector on top and each of its two tabs.
 const TABS: f32 = 36.0;
 const TAB: f32 = 134.0;
-/// Alto de la ventana: fijo y transparente, así los resultados crecen sin que dé saltos.
-/// Lo que el panel de resultados añade a sus filas: 6 de margen y 1 de borde, arriba y abajo.
+/// Window height: fixed and transparent, so results grow without jumps.
+/// What the results panel adds to its rows: 6 of margin and 1 of border, top and bottom.
 const FRAME: f32 = 14.0;
 const HEIGHT: f32 = MARGIN * 2.0 + TABS + GAP + BAR + GAP + SHOWN as f32 * ROW + FRAME;
 #[derive(Clone, Copy, PartialEq)]
@@ -37,21 +38,21 @@ enum Mode {
     Files,
 }
 
-/// El índice de archivos: no existe hasta que alguien pide buscar archivos, y después se queda.
+/// The file index: it does not exist until someone asks to search files, and then it stays.
 type Files = Rc<RefCell<Option<Index>>>;
 
-/// Una fila de resultados.
+/// A result row.
 #[derive(Clone)]
 struct Hit {
     name: String,
-    /// La carpeta donde está, en los archivos.
+    /// The folder it is in, for files.
     detail: Option<String>,
     path: PathBuf,
-    /// Dibujo si no hay miniatura (los programas siempre tienen la suya).
+    /// Drawing if there is no thumbnail (programs always have their own).
     icon: Option<Icon>,
 }
 
-/// Un programa tal como lo lista el menú Inicio (también los de la Microsoft Store).
+/// A program as the Start menu lists it (Microsoft Store ones too).
 #[derive(Clone)]
 struct Program {
     name: String,
@@ -59,7 +60,7 @@ struct Program {
 }
 
 impl Program {
-    /// El nombre con el que la shell lo abre y le da icono.
+    /// The name the shell opens it with and gives it an icon.
     fn shell_path(&self) -> PathBuf {
         PathBuf::from(format!(r"shell:AppsFolder\{}", self.id))
     }
@@ -79,7 +80,7 @@ fn installed() -> Vec<Program> {
         .collect()
 }
 
-/// Vuelve a leer la lista en otro hilo (tarda cerca de un segundo): así aparece lo recién instalado.
+/// Reads the list again on another thread (about a second): that way newly installed ones show up.
 fn refresh(programs: &Programs, wake: Wake) {
     let programs = programs.clone();
     std::thread::spawn(move || {
@@ -91,7 +92,7 @@ fn refresh(programs: &Programs, wake: Wake) {
     });
 }
 
-/// Minúsculas y sin tildes, para que "camara" encuentre "Cámara".
+/// Lowercase and without accents, so "camara" finds "Cámara".
 fn fold(text: &str) -> String {
     text.to_lowercase()
         .chars()
@@ -106,8 +107,8 @@ fn fold(text: &str) -> String {
         .collect()
 }
 
-/// Cuánto se parece: cuanto menor, mejor. Empieza así, empieza así alguna palabra, lo contiene, o son
-/// sus iniciales ("vsc" para Visual Studio Code).
+/// How close it is: the lower, the better. Starts like that, some word starts like that, contains it, or
+/// they are its initials ("vsc" for Visual Studio Code).
 fn rank(name: &str, query: &str) -> Option<u8> {
     let (name, query) = (fold(name), fold(query));
     let initials: String = name.split_whitespace().filter_map(|w| w.chars().next()).collect();
@@ -122,7 +123,7 @@ fn rank(name: &str, query: &str) -> Option<u8> {
     }
 }
 
-/// Los mejores `SHOWN` para lo escrito. Sin texto no se muestra nada: solo la barra.
+/// The best `SHOWN` for what was typed. With no text nothing is shown: just the bar.
 fn matching(programs: &[Program], query: &str) -> Vec<Program> {
     let query = query.trim();
     if query.is_empty() {
@@ -138,7 +139,7 @@ struct Launcher {
     thumbs: Rc<RefCell<extras::Thumbs>>,
     input: Entity<InputState>,
     mode: Mode,
-    /// Cuándo se cambió de pestaña: el resaltado se desliza.
+    /// When the tab was switched: the highlight slides.
     switched: Instant,
     files: Files,
     search: Option<extras::Search>,
@@ -146,15 +147,15 @@ struct Launcher {
     results: Vec<Hit>,
     selected: usize,
     dark: bool,
-    /// Duración de las animaciones (0 si están desactivadas).
+    /// Length of the animations (0 if they are disabled).
     animation: f32,
     opened: Instant,
     closing: Option<Instant>,
-    /// Alto del cuadro de resultados desde el que se anima, y cuándo cambió.
+    /// Height of the results box the animation starts from, and when it changed.
     grow: (f32, Instant),
-    /// Hay algo escrito esperando a que el índice esté listo.
+    /// There is something typed waiting for the index to be ready.
     query_waiting: bool,
-    /// La última búsqueda de archivos terminó sin nada.
+    /// The last file search ended with nothing.
     none: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -174,9 +175,9 @@ impl Launcher {
             config::Theme::Auto => matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark),
         };
         theme::apply(dark, window, cx);
-        // La ventana es transparente: solo se ven la barra y los resultados. Este proceso es solo del lanzador.
+        // The window is transparent: only the bar and the results show. This process is the launcher's alone.
         Theme::update(cx, |theme| theme.colors.background = gpui::transparent_black());
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar programas"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search programs", "Buscar programas")));
         input.update(cx, |input, cx| input.focus(window, cx));
         let subscriptions = vec![
             cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
@@ -188,7 +189,7 @@ impl Launcher {
                 InputEvent::PressEnter { .. } => this.launch(this.selected, window, cx),
                 _ => {}
             }),
-            // Al hacer clic fuera se cierra, como el de Mac.
+            // Clicking outside closes it, like the Mac one.
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.close(window, cx);
@@ -200,13 +201,13 @@ impl Launcher {
         Launcher { programs, thumbs, input, mode: Mode::Programs, switched: now - Duration::from_secs(1), files, search: None, wake, results: Vec::new(), selected: 0, dark, animation, opened: now, closing: None, grow: (0.0, now), query_waiting: false, none: false, _subscriptions: subscriptions }
     }
 
-    /// De 0 a 1 desde `since`, frenando al final.
+    /// From 0 to 1 since `since`, easing out.
     fn progress(&self, since: Instant) -> f32 {
         let t = (since.elapsed().as_secs_f32() / self.animation.max(0.001)).min(1.0);
         1.0 - (1.0 - t).powi(3)
     }
 
-    /// Alto del cuadro de resultados en este instante.
+    /// Height of the results box right now.
     fn card_height(&self) -> f32 {
         let rows = self.results.len() + usize::from(self.indexing() || self.none);
         let target = if rows == 0 { 0.0 } else { rows as f32 * ROW + FRAME };
@@ -214,12 +215,12 @@ impl Launcher {
         from + (target - from) * self.progress(since)
     }
 
-    /// Se ha escrito algo en Archivos y el índice aún se está construyendo.
+    /// Something was typed in Files and the index is still being built.
     fn indexing(&self) -> bool {
         self.mode == Mode::Files && self.results.is_empty() && self.search.is_none() && self.files.borrow().as_ref().is_some_and(|i| !i.status().0) && self.query_waiting
     }
 
-    /// Los resultados de `query` en la pestaña actual.
+    /// The results of `query` in the current tab.
     fn find(&mut self, query: &str) {
         let from = self.card_height();
         self.search = None;
@@ -234,7 +235,7 @@ impl Launcher {
                 self.selected = 0;
             }
             Mode::Files => match self.files.borrow().as_ref().filter(|i| i.status().0 && !query.trim().is_empty()) {
-                // Lo que había se queda hasta tener la respuesta: vaciarlo haría saltar el cuadro en cada letra.
+                // What was there stays until the answer arrives: emptying it would make the box jump on each letter.
                 Some(index) => self.search = Some(index.search(query, false, SHOWN, self.wake.clone())),
                 None => {
                     self.results.clear();
@@ -246,14 +247,14 @@ impl Launcher {
         self.grow = (from, Instant::now());
     }
 
-    /// Recoge lo que la búsqueda de archivos ha ido encontrando.
+    /// Collects what the file search has been finding.
     fn receive(&mut self, cx: &mut Context<Self>) {
-        // El índice acabó de construirse con algo ya escrito: se busca ahora.
+        // The index finished building with something already typed: search now.
         if self.query_waiting && self.files.borrow().as_ref().is_some_and(|i| i.status().0) {
             let query = self.input.read(cx).value().to_string();
             self.find(&query);
         }
-        // Los resultados se cambian de una vez, al terminar.
+        // Results are swapped all at once, at the end.
         if !self.search.as_ref().is_some_and(extras::Search::finished) {
             return;
         }
@@ -281,7 +282,7 @@ impl Launcher {
         if self.mode == mode {
             return;
         }
-        // Lo de la otra pestaña no se queda.
+        // What belongs to the other tab does not stay.
         let from = self.card_height();
         self.results.clear();
         self.none = false;
@@ -292,14 +293,14 @@ impl Launcher {
             let wake = self.wake.clone();
             self.files.borrow_mut().get_or_insert_with(|| Index::start(wake));
         }
-        let placeholder = if mode == Mode::Files { "Buscar archivos" } else { "Buscar programas" };
+        let placeholder = if mode == Mode::Files { tr("Search files", "Buscar archivos") } else { tr("Search programs", "Buscar programas") };
         self.input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
         let query = self.input.read(cx).value().to_string();
         self.find(&query);
         cx.notify();
     }
 
-    /// Las flechas laterales cambian de pestaña solo con el cursor en esa punta; si no, mueven el cursor.
+    /// The side arrows switch tab only with the cursor at that end; otherwise they move the cursor.
     fn arrow(&mut self, to: Mode, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.input.read(cx);
         let edge = if to == Mode::Files { input.value().len() } else { 0 };
@@ -309,7 +310,7 @@ impl Launcher {
         }
     }
 
-    /// Las dos pestañas, con un resaltado que se desliza, como el selector de vista del explorador.
+    /// The two tabs, with a sliding highlight, like the explorer view selector.
     fn tabs(&self, p: &theme::Palette, cx: &mut Context<Self>) -> gpui::Div {
         let moved = self.progress(self.switched);
         let at = if self.mode == Mode::Files { moved } else { 1.0 - moved };
@@ -342,9 +343,9 @@ impl Launcher {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().absolute().top(px(3.0)).bottom(px(3.0)).left(px(3.0 + TAB * at)).w(px(TAB)).rounded(px(9.0)).bg(rgb(p.selected)))
-            .child(div().relative().flex().h_full().child(tab("programas", Mode::Programs, "Programas")).child(tab("archivos", Mode::Files, "Archivos")));
-        // La tecla que lleva a la otra pestaña, en un cuadradito a ese lado. Las dos ocupan siempre su
-        // sitio para que el selector no se mueva; una sale de detrás de él mientras la otra se guarda.
+            .child(div().relative().flex().h_full().child(tab("programs", Mode::Programs, tr("Programs", "Programas"))).child(tab("files", Mode::Files, tr("Files", "Archivos"))));
+        // The key that leads to the other tab, in a little square on that side. Both always take up their
+        // space so the selector does not move; one comes out from behind it while the other goes away.
         let key = |id: &'static str, icon, to: Mode, shown: f32, from: f32| {
             div()
                 .id(id)
@@ -375,12 +376,12 @@ impl Launcher {
             .flex_none()
             .items_center()
             .gap(px(8.0))
-            .child(key("tecla-izquierda", Lucide::ArrowLeft, Mode::Programs, at, 14.0))
+            .child(key("left-key", Lucide::ArrowLeft, Mode::Programs, at, 14.0))
             .child(group)
-            .child(key("tecla-derecha", Lucide::ArrowRight, Mode::Files, 1.0 - at, -14.0))
+            .child(key("right-key", Lucide::ArrowRight, Mode::Files, 1.0 - at, -14.0))
     }
 
-    /// Se desvanece y después se cierra la ventana.
+    /// Fades out and then the window closes.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing.is_some() {
             return;
@@ -396,7 +397,7 @@ impl Launcher {
     }
 
     fn launch(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        // Con una búsqueda en curso, lo que se ve es de lo escrito antes: no se abre.
+        // With a search in progress, what shows belongs to what was typed before: it is not opened.
         if self.search.is_some() {
             return;
         }
@@ -418,9 +419,9 @@ impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.receive(cx);
         let p = theme::palette(self.dark);
-        // Entra bajando y apareciendo; sale al revés.
+        // It comes in moving down and appearing; it leaves the other way round.
         let shown = match self.closing {
-            // Acelerando: frenando (como al entrar) casi todo el desvanecido caía en los primeros cuadros.
+            // Accelerating: easing out (as on entry) put almost all of the fade in the first frames.
             Some(since) => 1.0 - (since.elapsed().as_secs_f32() / self.animation.max(0.001)).min(1.0).powi(2),
             None => self.progress(self.opened),
         };
@@ -428,7 +429,7 @@ impl Render for Launcher {
         if moving {
             window.request_animation_frame();
         }
-        // Las dos piezas: redondeadas, con su sombra, y un clic dentro no cierra.
+        // The two pieces: rounded, with their shadow, and a click inside does not close.
         let panel = || {
             div()
                 .flex_none()
@@ -446,11 +447,11 @@ impl Render for Launcher {
         if self.indexing() {
             let seen = self.files.borrow().as_ref().map_or(0, |i| i.status().1);
             list = list.child(
-                div().flex().flex_none().items_center().h(px(ROW)).px(px(10.0)).text_color(rgb(p.dim)).child(format!("Preparando la búsqueda de archivos… {seen} vistos")),
+                div().flex().flex_none().items_center().h(px(ROW)).px(px(10.0)).text_color(rgb(p.dim)).child(trf!("Getting file search ready… {seen} seen", "Preparando la búsqueda de archivos… {seen} vistos")),
             );
         }
         if self.none {
-            list = list.child(div().flex().flex_none().items_center().h(px(ROW)).px(px(10.0)).text_color(rgb(p.dim)).child("Sin resultados"));
+            list = list.child(div().flex().flex_none().items_center().h(px(ROW)).px(px(10.0)).text_color(rgb(p.dim)).child(tr("No results", "Sin resultados")));
         }
         for (i, hit) in self.results.clone().into_iter().enumerate() {
             let chosen = i == self.selected;
@@ -462,7 +463,7 @@ impl Render for Launcher {
             };
             list = list.child(
                 div()
-                    .id(("resultado", i))
+                    .id(("result", i))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -500,9 +501,9 @@ impl Render for Launcher {
             .opacity(shown)
             .text_color(rgb(p.text))
             .font_family("Inter")
-            // La ventana es más grande que lo que se ve: un clic en lo transparente también cierra.
+            // The window is bigger than what shows: a click on the transparent part closes too.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close(window, cx)))
-            // El campo de texto convierte estas teclas en acciones suyas: se interceptan antes que él.
+            // The text field turns these keys into its own actions: they are intercepted before it.
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
                 this.selected = (this.selected + 1).min(this.results.len().saturating_sub(1));
                 cx.stop_propagation();
@@ -531,7 +532,7 @@ impl Render for Launcher {
     }
 }
 
-/// Win+Alt+Espacio, avisado desde un hilo con su propio bucle de mensajes.
+/// Win+Alt+Space, reported from a thread with its own message loop.
 fn listen(pressed: UnboundedSender<()>) {
     #[repr(C)]
     struct Message {
@@ -552,7 +553,7 @@ fn listen(pressed: UnboundedSender<()>) {
         const SPACE: u32 = 0x20;
         const HOTKEY: u32 = 0x312;
         unsafe {
-            // Si otro programa ya tiene la combinación, no hay nada que hacer: el proceso se cierra.
+            // If another program already has the combination, there is nothing to do: the process exits.
             if RegisterHotKey(0, 1, ALT_WIN_NOREPEAT, SPACE) == 0 {
                 std::process::exit(1);
             }
@@ -566,7 +567,7 @@ fn listen(pressed: UnboundedSender<()>) {
     });
 }
 
-/// Lo que sobrevive entre una apertura y la siguiente.
+/// What survives from one opening to the next.
 #[derive(Clone)]
 struct Shared {
     programs: Programs,
@@ -575,13 +576,13 @@ struct Shared {
     wake: Wake,
 }
 
-/// La ventana abierta, si la hay.
+/// The open window, if any.
 type Open = Rc<RefCell<Option<AnyWindowHandle>>>;
 
-/// Abre la barra; si ya estaba abierta, la cierra.
+/// Opens the bar; if it was already open, closes it.
 fn toggle(open: &Open, shared: &Shared, cx: &mut App) {
     let previous = open.borrow_mut().take();
-    // Si ya se había cerrado sola (Esc o clic fuera), `update` falla y se abre una nueva.
+    // If it had already closed itself (Esc or click outside), `update` fails and a new one is opened.
     if let Some(window) = previous
         && window.update(cx, |_, window, _| window.remove_window()).is_ok()
     {
@@ -593,11 +594,11 @@ fn toggle(open: &Open, shared: &Shared, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, window_size))),
         window_background: WindowBackgroundAppearance::Transparent,
-        // Al salir ya no tiene el foco, y GPUI limitaría la animación a 30 fps.
+        // On the way out it no longer has focus, and GPUI would limit the animation to 30 fps.
         inactive_frame_interval: None,
         titlebar: None,
         kind: WindowKind::PopUp,
-        // Se crea oculta y se muestra ya sin marco: si no, el marco parpadea un instante.
+        // It is created hidden and shown already without a frame: otherwise the frame flickers for an instant.
         show: false,
         is_movable: false,
         ..Default::default()
@@ -616,7 +617,7 @@ fn toggle(open: &Open, shared: &Shared, cx: &mut App) {
             if let Ok(RawWindowHandle::Win32(native)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
                 system::remove_frame(native.hwnd.get());
             }
-            // La muestra y le da el foco.
+            // Shows it and gives it focus.
             window.activate_window();
         });
         *open.borrow_mut() = Some(handle.into());
@@ -625,8 +626,8 @@ fn toggle(open: &Open, shared: &Shared, cx: &mut App) {
 }
 
 pub fn run() {
-    // Uno solo: un segundo proceso no podría registrar la combinación.
-    if !system::claim("Talis Files-lanzador") {
+    // Only one: a second process could not register the combination.
+    if !system::claim("Talis Files-launcher") {
         return;
     }
     gpui_platform::application().with_assets(gpui_kit_assets::Assets).with_quit_mode(QuitMode::Explicit).run(|cx: &mut App| {
@@ -638,7 +639,7 @@ pub fn run() {
         let programs: Programs = Arc::default();
         refresh(&programs, Wake(wake.clone()));
         let thumbs = Rc::new(RefCell::new(extras::Thumbs::new(Wake(wake.clone()))));
-        // Iconos y lista llegan de otros hilos: se repinta.
+        // Icons and the list arrive from other threads: repaint.
         cx.spawn(async move |cx| {
             while woken.next().await.is_some() {
                 while woken.try_recv().is_ok() {}
@@ -665,17 +666,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn primero_lo_que_empieza_asi() {
-        let programs: Vec<Program> = ["Bloc de notas", "Cámara", "Notion", "Visual Studio Code"].map(|n| Program { name: n.into(), id: n.into() }).into();
+    fn what_starts_like_that_comes_first() {
+        let programs: Vec<Program> = ["Sticky notes", "Cámara", "Notion", "Visual Studio Code"].map(|n| Program { name: n.into(), id: n.into() }).into();
         let names = |q| matching(&programs, q).into_iter().map(|p| p.name).collect::<Vec<_>>();
-        assert_eq!(names("not"), ["Notion", "Bloc de notas"]);
+        assert_eq!(names("not"), ["Notion", "Sticky notes"]);
         assert_eq!(names("camara"), ["Cámara"]);
         assert_eq!(names("vsc"), ["Visual Studio Code"]);
         assert!(names("  ").is_empty() && names("zzz").is_empty());
     }
 
     #[test]
-    fn hay_programas_instalados_y_tienen_icono() {
+    fn installed_programs_have_icons() {
         #[link(name = "ole32")]
         unsafe extern "system" {
             fn OleInitialize(reserved: *mut std::ffi::c_void) -> i32;
@@ -684,6 +685,6 @@ mod tests {
         let programs = installed();
         assert!(programs.len() > 5, "{}", programs.len());
         let with_icon = programs.iter().take(10).filter(|p| extras::shell_icon(&p.shell_path()).is_some()).count();
-        assert!(with_icon >= 8, "{with_icon} de 10");
+        assert!(with_icon >= 8, "{with_icon} of 10");
     }
 }

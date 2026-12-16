@@ -1,5 +1,6 @@
-//! Operaciones de disco. Ninguna sobrescribe un archivo existente.
+//! Disk operations. None overwrites an existing file.
 
+use crate::i18n::{tr, trf};
 use std::{
     ffi::c_void,
     fs, io,
@@ -8,7 +9,7 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
 };
 
-/// A qué se puede convertir una imagen: (nombre, extensión).
+/// What an image can be converted to: (name, extension).
 pub const CONVERSIONS: [(&str, &str); 3] = [("JPEG", "jpg"), ("PNG", "png"), ("WebP", "webp")];
 
 pub fn is_image(path: &Path) -> bool {
@@ -16,8 +17,8 @@ pub fn is_image(path: &Path) -> bool {
     ["png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff", "ico"].contains(&ext.as_str())
 }
 
-/// Guarda junto a `source` una copia en el formato de `ext`, derecha (según lo que anotó la cámara) y sin
-/// pisar nada. De una animación sale el primer fotograma; el WebP es sin pérdida.
+/// Saves next to `source` a copy in the `ext` format, upright (as the camera noted) and without
+/// overwriting anything. An animation yields its first frame; WebP is lossless.
 pub fn convert_image(source: &Path, ext: &str) -> Result<PathBuf, String> {
     use image::{DynamicImage, ImageDecoder as _};
     let fail = |e: image::ImageError| e.to_string();
@@ -27,7 +28,7 @@ pub fn convert_image(source: &Path, ext: &str) -> Result<PathBuf, String> {
     let mut picture = DynamicImage::from_decoder(decoder).map_err(fail)?;
     picture.apply_orientation(turn);
     let picture = match ext {
-        // JPEG no tiene transparencia: lo transparente queda blanco, no negro.
+        // JPEG has no transparency: transparent areas become white, not black.
         "jpg" => {
             let mut flat = picture.to_rgba8();
             for pixel in flat.pixels_mut() {
@@ -38,7 +39,7 @@ pub fn convert_image(source: &Path, ext: &str) -> Result<PathBuf, String> {
             }
             DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(flat).to_rgb8())
         }
-        // El WebP solo admite 8 bits por canal.
+        // WebP only takes 8 bits per channel.
         "webp" => DynamicImage::ImageRgba8(picture.to_rgba8()),
         _ => picture,
     };
@@ -48,7 +49,7 @@ pub fn convert_image(source: &Path, ext: &str) -> Result<PathBuf, String> {
     Ok(target)
 }
 
-/// Lo que la interfaz lee mientras se copia en otro hilo.
+/// What the interface reads while copying on another thread.
 #[derive(Default)]
 pub struct Progress {
     pub files: AtomicU64,
@@ -56,7 +57,7 @@ pub struct Progress {
     pub bytes: AtomicU64,
     pub total_bytes: AtomicU64,
     pub cancel: AtomicBool,
-    /// Qué se está haciendo ("Copiando", "Comprimiendo"…), para mostrarlo.
+    /// What is being done ("Copying", "Compressing"…), to show it.
     label: std::sync::Mutex<String>,
 }
 
@@ -75,7 +76,7 @@ impl Progress {
 type ProgressRoutine =
     unsafe extern "system" fn(i64, i64, i64, i64, u32, u32, isize, isize, *mut c_void) -> u32;
 
-// std no expone la copia con progreso ni permite marcar una carpeta como oculta.
+// std does not expose copy with progress nor lets you mark a folder as hidden.
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn CopyFileExW(
@@ -109,15 +110,15 @@ unsafe extern "system" fn on_progress(
     _: isize,
     data: *mut c_void,
 ) -> u32 {
-    // `data` es el FileCopy de `copy_file`, vivo mientras dura la llamada.
+    // `data` is the FileCopy of `copy_file`, alive as long as the call lasts.
     let file = unsafe { &mut *data.cast::<FileCopy>() };
     let copied = copied as u64;
     file.progress.bytes.fetch_add(copied.saturating_sub(file.seen), Relaxed);
     file.seen = copied;
-    u32::from(file.progress.cancel.load(Relaxed)) // 0 sigue, 1 cancela y borra lo parcial
+    u32::from(file.progress.cancel.load(Relaxed)) // 0 continues, 1 cancels and deletes the partial file
 }
 
-/// Copia contenido, fecha y atributos; falla si el destino existe.
+/// Copies content, date and attributes; fails if the destination exists.
 fn copy_file(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
     const FAIL_IF_EXISTS: u32 = 1;
     let (from, to) = (wide(src), wide(dst));
@@ -138,7 +139,7 @@ fn copy_file(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
     Ok(())
 }
 
-/// Primer nombre libre en `dir`: "a.txt", "a - copia.txt", "a - copia (2).txt"...
+/// First free name in `dir`: "a.txt", "a - copy.txt", "a - copy (2).txt"...
 pub fn free_name(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
     let plain = dir.join(name);
     if !taken(&plain) {
@@ -150,19 +151,19 @@ pub fn free_name(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
     };
     (1..)
         .map(|n| match n {
-            1 => dir.join(format!("{stem} - copia{ext}")),
-            n => dir.join(format!("{stem} - copia ({n}){ext}")),
+            1 => dir.join(format!("{stem} - {}{ext}", tr("copy", "copia"))),
+            n => dir.join(format!("{stem} - {} ({n}){ext}", tr("copy", "copia"))),
         })
         .find(|p| !taken(p))
-        .expect("hay infinitos nombres")
+        .expect("there are endless names")
 }
 
-/// Como `exists`, pero también cuenta los enlaces rotos.
+/// Like `exists`, but broken links count too.
 fn taken(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok()
 }
 
-/// Suma a `progress` lo que hay que copiar. No sigue enlaces.
+/// Adds to `progress` what has to be copied. Does not follow links.
 pub fn measure(path: &Path, progress: &Progress) {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return;
@@ -180,7 +181,7 @@ pub fn measure(path: &Path, progress: &Progress) {
     }
 }
 
-/// Copia lo que puede y anota en `errors` lo que no.
+/// Copies what it can and notes in `errors` what it cannot.
 fn copy_tree(src: &Path, dst: &Path, progress: &Progress, errors: &mut Vec<String>) {
     if progress.cancel.load(Relaxed) {
         return;
@@ -191,8 +192,8 @@ fn copy_tree(src: &Path, dst: &Path, progress: &Progress, errors: &mut Vec<Strin
         Err(e) => return errors.push(fail(e)),
     };
     if meta.file_type().is_symlink() {
-        // Seguirlos podría copiar otro disco entero o entrar en un bucle.
-        return errors.push(fail(io::Error::other("es un enlace y no se copia")));
+        // Following them could copy a whole other drive or loop forever.
+        return errors.push(fail(io::Error::other(tr("it is a link and is not copied", "es un enlace y no se copia"))));
     }
     if !meta.is_dir() {
         match copy_file(src, dst, progress) {
@@ -214,19 +215,19 @@ fn copy_tree(src: &Path, dst: &Path, progress: &Progress, errors: &mut Vec<Strin
             Err(e) => errors.push(fail(e)),
         }
     }
-    // Solo lectura, oculto y sistema.
+    // Read only, hidden and system.
     let marks = meta.file_attributes() & 0x7;
     if marks != 0 && unsafe { SetFileAttributesW(wide(dst).as_ptr(), marks) } == 0 {
         errors.push(fail(io::Error::last_os_error()));
     }
 }
 
-/// Mover a otro disco: copiar y borrar el origen solo si la copia fue completa.
+/// Moving to another drive: copy, and delete the source only if the copy was complete.
 fn move_across(src: &Path, dst: &Path, progress: &Progress, errors: &mut Vec<String>) {
     let before = errors.len();
     copy_tree(src, dst, progress, errors);
     if errors.len() > before || progress.cancel.load(Relaxed) {
-        errors.push("El origen se ha conservado porque la copia no está completa.".into());
+        errors.push(tr("The source was kept because the copy is not complete.", "El origen se ha conservado porque la copia no está completa.").into());
         return;
     }
     let removed = if src.is_dir() {
@@ -235,21 +236,21 @@ fn move_across(src: &Path, dst: &Path, progress: &Progress, errors: &mut Vec<Str
         fs::remove_file(src)
     };
     if let Err(e) = removed {
-        errors.push(format!("Copiado, pero no se pudo borrar el origen: {e}"));
+        errors.push(trf!("Copied, but the source could not be deleted: {e}", "Copiado, pero no se pudo borrar el origen: {e}"));
     }
 }
 
-/// Lo que `src` pisaría al pegarlo en `dir`, si reemplazarlo es seguro.
+/// What `src` would overwrite when pasted into `dir`, if replacing it is safe.
 pub fn conflict(src: &Path, dir: &Path) -> Option<PathBuf> {
     let target = dir.join(src.file_name()?);
     let real = |p: &Path| p.canonicalize().ok();
     let (from, to, into) = (real(src)?, real(&target)?, real(dir)?);
-    // Ni sobre sí mismo, ni si al quitar el destino desaparecería el origen.
+    // Neither over itself, nor if removing the destination would make the source vanish.
     let unsafe_to_replace = from.starts_with(&to) || into.starts_with(&from);
     (!unsafe_to_replace).then_some(target)
 }
 
-/// Devuelve un elemento movido o renombrado a su ruta anterior, sin pisar nada.
+/// Puts a moved or renamed item back at its previous path, without overwriting anything.
 pub fn move_back(now: &Path, original: &Path, progress: &Progress) -> Vec<String> {
     let fail = |e: io::Error| vec![format!("{}: {e}", now.display())];
     if now.parent() == original.parent() {
@@ -259,7 +260,7 @@ pub fn move_back(now: &Path, original: &Path, progress: &Progress) -> Vec<String
         return rename(now, &name.to_string_lossy()).err().map_or_else(Vec::new, fail);
     }
     if taken(original) {
-        return fail(io::Error::other("ya hay otro elemento en la ruta original"));
+        return fail(io::Error::other(tr("there is already another item at the original path", "ya hay otro elemento en la ruta original")));
     }
     match fs::rename(now, original) {
         Ok(()) => Vec::new(),
@@ -272,7 +273,7 @@ pub fn move_back(now: &Path, original: &Path, progress: &Progress) -> Vec<String
     }
 }
 
-/// Copia o mueve `src` dentro de `dir`. Devuelve la ruta creada y lo que ha fallado.
+/// Copies or moves `src` into `dir`. Returns the path created and what failed.
 pub fn transfer(
     src: &Path,
     dir: &Path,
@@ -282,14 +283,14 @@ pub fn transfer(
     let mut errors = Vec::new();
     let prepared = (|| {
         let (Some(name), Some(parent)) = (src.file_name(), src.parent()) else {
-            return Err(io::Error::other("no se puede copiar un disco entero"));
+            return Err(io::Error::other(tr("a whole drive cannot be copied", "no se puede copiar un disco entero")));
         };
-        // Rutas canónicas para superar los 260 caracteres. El último tramo del origen no se
-        // resuelve: si es un enlace, no hay que tocar su destino.
+        // Canonical paths to get past 260 characters. The last part of the source is not
+        // resolved: if it is a link, its target must not be touched.
         let from = parent.canonicalize()?.join(name);
         let into = dir.canonicalize()?;
         if into.starts_with(&from) {
-            return Err(io::Error::other("el destino está dentro del origen"));
+            return Err(io::Error::other(tr("the destination is inside the source", "el destino está dentro del origen")));
         }
         if cut && src.parent() == Some(dir) {
             return Ok(None);
@@ -319,7 +320,7 @@ pub fn transfer(
 
 fn check_name(name: &str) -> io::Result<()> {
     if name.trim().is_empty() || name == "." || name == ".." || name.contains(['/', '\\', ':']) {
-        return Err(io::Error::other("nombre no válido"));
+        return Err(io::Error::other(tr("invalid name", "nombre no válido")));
     }
     Ok(())
 }
@@ -327,19 +328,19 @@ fn check_name(name: &str) -> io::Result<()> {
 pub fn rename(src: &Path, name: &str) -> io::Result<()> {
     check_name(name)?;
     let dst = src.with_file_name(name);
-    // fs::rename sustituye el destino; solo se permite si es el mismo archivo (cambio de mayúsculas).
+    // fs::rename replaces the destination; only allowed if it is the same file (case change).
     let same = src.file_name().is_some_and(|old| {
         old.to_string_lossy().to_lowercase() == name.to_lowercase()
     });
     if !same && taken(&dst) {
-        return Err(io::Error::other("ya existe un elemento con ese nombre"));
+        return Err(io::Error::other(tr("an item with that name already exists", "ya existe un elemento con ese nombre")));
     }
     fs::rename(src, dst)
 }
 
-/// Nombres nuevos para un lote: `{n}` es el número y `{nombre}` el original. Se conserva la extensión.
+/// New names for a batch: `{n}` is the number and `{name}` (or `{nombre}`) the original. The extension is kept.
 pub fn bulk_names(paths: &[PathBuf], pattern: &str) -> Vec<(PathBuf, String)> {
-    let numbered = pattern.contains("{n}") || pattern.contains("{nombre}");
+    let numbered = pattern.contains("{n}") || pattern.contains("{name}") || pattern.contains("{nombre}");
     let pattern = if numbered { pattern.to_owned() } else { format!("{pattern} ({{n}})") };
     let width = paths.len().to_string().len();
     paths
@@ -353,7 +354,7 @@ pub fn bulk_names(paths: &[PathBuf], pattern: &str) -> Vec<(PathBuf, String)> {
                 (part(path.file_stem()), part(path.extension()))
             };
             let mut name = pattern
-                .replace("{nombre}", &stem.unwrap_or_default())
+                .replace("{nombre}", "{name}").replace("{name}", &stem.unwrap_or_default())
                 .replace("{n}", &format!("{:0width$}", i + 1));
             if let Some(ext) = ext {
                 name = format!("{name}.{ext}");
@@ -363,7 +364,7 @@ pub fn bulk_names(paths: &[PathBuf], pattern: &str) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// Renombra todo o nada ante conflictos. Devuelve pares (nuevo, anterior) y los fallos.
+/// Renames all or nothing on conflicts. Returns (new, previous) pairs and the failures.
 pub fn bulk_rename(paths: &[PathBuf], pattern: &str) -> (Vec<(PathBuf, PathBuf)>, Vec<String>) {
     let plan = bulk_names(paths, pattern);
     let mut seen = std::collections::HashSet::new();
@@ -373,7 +374,7 @@ pub fn bulk_rename(paths: &[PathBuf], pattern: &str) -> (Vec<(PathBuf, PathBuf)>
             .file_name()
             .is_some_and(|n| n.to_string_lossy().to_lowercase() == name.to_lowercase());
         if check_name(name).is_err() || !seen.insert(name.to_lowercase()) || (!own && taken(&new)) {
-            let why = format!("No se ha renombrado nada: «{name}» no es válido o ya existe.");
+            let why = trf!("Nothing was renamed: «{name}» is invalid or already exists.", "No se ha renombrado nada: «{name}» no es válido o ya existe.");
             return (Vec::new(), vec![why]);
         }
     }
@@ -397,17 +398,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn convierte_imagenes_sin_pisar_y_con_fondo_blanco() {
-        let root = scratch("convertir");
-        let png = root.join("foto.png");
+    fn converts_images_without_overwriting_on_white() {
+        let root = scratch("convert");
+        let png = root.join("photo.png");
         image::RgbaImage::from_pixel(4, 2, image::Rgba([0, 0, 0, 0])).save(&png).unwrap();
-        fs::write(root.join("foto.jpg"), "ya estaba").unwrap();
+        fs::write(root.join("photo.jpg"), "already there").unwrap();
         let jpg = convert_image(&png, "jpg").unwrap();
-        assert_eq!(jpg, root.join("foto - copia.jpg"));
+        assert_eq!(jpg, root.join(format!("photo - {}.jpg", tr("copy", "copia"))));
         let back = image::open(&jpg).unwrap().to_rgb8();
         assert!(back.dimensions() == (4, 2) && back.get_pixel(0, 0)[0] > 250);
         assert_eq!(image::open(convert_image(&jpg, "webp").unwrap()).unwrap().to_rgb8().dimensions(), (4, 2));
-        assert!(convert_image(&root.join("foto.jpg"), "png").is_err());
+        assert!(convert_image(&root.join("photo.jpg"), "png").is_err());
         assert!(is_image(Path::new("A.JPEG")) && !is_image(Path::new("a.txt")));
         let _ = fs::remove_dir_all(root);
     }
@@ -423,44 +424,44 @@ mod tests {
     }
 
     #[test]
-    fn nunca_sobrescribe() {
-        let root = scratch("nombres");
+    fn never_overwrites() {
+        let root = scratch("names");
         fs::create_dir_all(root.join("a/sub")).unwrap();
-        fs::write(root.join("a/sub/f.txt"), "uno").unwrap();
-        fs::write(root.join("g.txt"), "dos").unwrap();
+        fs::write(root.join("a/sub/f.txt"), "one").unwrap();
+        fs::write(root.join("g.txt"), "two").unwrap();
 
         assert!(copy(&root.join("g.txt"), &root).is_empty());
-        assert_eq!(fs::read_to_string(root.join("g - copia.txt")).unwrap(), "dos");
-        assert!(rename(&root.join("g - copia.txt"), "g.txt").is_err());
-        assert!(rename(&root.join("g.txt"), "../fuera.txt").is_err());
+        assert_eq!(fs::read_to_string(root.join(format!("g - {}.txt", tr("copy", "copia")))).unwrap(), "two");
+        assert!(rename(&root.join(format!("g - {}.txt", tr("copy", "copia"))), "g.txt").is_err());
+        assert!(rename(&root.join("g.txt"), "../outside.txt").is_err());
         assert!(!copy(&root.join("a"), &root.join("a/sub")).is_empty());
 
         assert!(copy(&root.join("a"), &root).is_empty());
-        assert_eq!(fs::read_to_string(root.join("a - copia/sub/f.txt")).unwrap(), "uno");
+        assert_eq!(fs::read_to_string(root.join(format!("a - {}/sub/f.txt", tr("copy", "copia")))).unwrap(), "one");
 
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn conserva_marcas_y_mueve_entre_discos() {
-        let root = scratch("marcas");
-        let src = root.join("origen");
-        fs::create_dir_all(src.join("oculta")).unwrap();
-        fs::write(src.join("oculta/f"), "x").unwrap();
+    fn keeps_attributes_and_moves_across_drives() {
+        let root = scratch("marks");
+        let src = root.join("source");
+        fs::create_dir_all(src.join("hidden")).unwrap();
+        fs::write(src.join("hidden/f"), "x").unwrap();
         let mark = |p: &Path, m| assert_ne!(unsafe { SetFileAttributesW(wide(p).as_ptr(), m) }, 0);
-        mark(&src.join("oculta/f"), 0x3);
-        mark(&src.join("oculta"), 0x2);
+        mark(&src.join("hidden/f"), 0x3);
+        mark(&src.join("hidden"), 0x2);
 
         let progress = Progress::default();
         measure(&src, &progress);
         let mut errors = Vec::new();
-        move_across(&src, &root.join("destino"), &progress, &mut errors);
+        move_across(&src, &root.join("target"), &progress, &mut errors);
 
         assert!(errors.is_empty(), "{errors:?}");
         assert!(!src.exists());
         let attrs = |p: &str| fs::metadata(root.join(p)).unwrap().file_attributes() & 0x3;
-        assert_eq!(attrs("destino/oculta/f"), 0x3);
-        assert_eq!(attrs("destino/oculta"), 0x2);
+        assert_eq!(attrs("target/hidden/f"), 0x3);
+        assert_eq!(attrs("target/hidden"), 0x2);
         assert_eq!(progress.files.load(Relaxed), 1);
         assert_eq!(progress.bytes.load(Relaxed), progress.total_bytes.load(Relaxed));
 
@@ -468,10 +469,10 @@ mod tests {
     }
 
     #[test]
-    fn un_fallo_no_corta_la_copia_ni_borra_el_origen() {
+    fn a_failure_neither_stops_the_copy_nor_deletes_the_source() {
         use std::os::windows::fs::OpenOptionsExt;
-        let root = scratch("fallo");
-        let src = root.join("origen");
+        let root = scratch("failure");
+        let src = root.join("source");
         fs::create_dir_all(&src).unwrap();
         for name in ["a", "b", "c"] {
             fs::write(src.join(name), name).unwrap();
@@ -479,35 +480,35 @@ mod tests {
         let lock = fs::OpenOptions::new().read(true).share_mode(0).open(src.join("b")).unwrap();
 
         let mut errors = Vec::new();
-        move_across(&src, &root.join("destino"), &Progress::default(), &mut errors);
+        move_across(&src, &root.join("target"), &Progress::default(), &mut errors);
         drop(lock);
 
         assert_eq!(errors.len(), 2, "{errors:?}");
-        assert!(root.join("destino/a").exists() && root.join("destino/c").exists());
+        assert!(root.join("target/a").exists() && root.join("target/c").exists());
         assert!(src.join("a").exists() && src.join("b").exists() && src.join("c").exists());
 
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn no_reemplaza_lo_que_borraria_el_origen() {
-        let root = scratch("conflicto");
+    fn does_not_replace_what_would_delete_the_source() {
+        let root = scratch("conflict");
         fs::create_dir_all(root.join("a/a")).unwrap();
         fs::create_dir_all(root.join("b")).unwrap();
         fs::write(root.join("b/f"), "1").unwrap();
         fs::write(root.join("f"), "2").unwrap();
 
         assert_eq!(conflict(&root.join("b/f"), &root), Some(root.join("f")));
-        assert_eq!(conflict(&root.join("f"), &root), None); // sobre sí mismo
-        assert_eq!(conflict(&root.join("a/a"), &root), None); // el origen está dentro
-        assert_eq!(conflict(&root.join("a"), &root.join("a")), None); // en sí mismo
+        assert_eq!(conflict(&root.join("f"), &root), None); // over itself
+        assert_eq!(conflict(&root.join("a/a"), &root), None); // the source is inside
+        assert_eq!(conflict(&root.join("a"), &root.join("a")), None); // into itself
 
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn deshacer_devuelve_sin_pisar() {
-        let root = scratch("deshacer");
+    fn undo_puts_back_without_overwriting() {
+        let root = scratch("undo");
         fs::create_dir_all(root.join("d")).unwrap();
         fs::write(root.join("f"), "x").unwrap();
         let progress = Progress::default();
@@ -515,7 +516,7 @@ mod tests {
         let created = created.unwrap();
         assert!(errors.is_empty() && !root.join("f").exists());
 
-        fs::write(root.join("f"), "otro").unwrap();
+        fs::write(root.join("f"), "other").unwrap();
         assert!(!move_back(&created, &root.join("f"), &progress).is_empty());
         fs::remove_file(root.join("f")).unwrap();
         assert!(move_back(&created, &root.join("f"), &progress).is_empty());
@@ -525,32 +526,32 @@ mod tests {
     }
 
     #[test]
-    fn renombrar_en_lote_es_todo_o_nada() {
-        let root = scratch("lote");
+    fn bulk_rename_is_all_or_nothing() {
+        let root = scratch("batch");
         let paths = [root.join("a.txt"), root.join("b.txt")];
         for p in &paths {
             fs::write(p, "x").unwrap();
         }
-        fs::write(root.join("foto 2.txt"), "ajeno").unwrap();
+        fs::write(root.join("photo 2.txt"), "not ours").unwrap();
 
-        assert!(!bulk_rename(&paths, "foto {n}").1.is_empty());
-        assert!(paths[0].exists() && !root.join("foto 1.txt").exists());
+        assert!(!bulk_rename(&paths, "photo {n}").1.is_empty());
+        assert!(paths[0].exists() && !root.join("photo 1.txt").exists());
 
-        let (done, errors) = bulk_rename(&paths, "viaje");
+        let (done, errors) = bulk_rename(&paths, "trip");
         assert!(errors.is_empty() && done.len() == 2);
-        assert!(root.join("viaje (1).txt").exists() && root.join("viaje (2).txt").exists());
+        assert!(root.join("trip (1).txt").exists() && root.join("trip (2).txt").exists());
 
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn cancelar_no_copia_mas() {
-        let root = scratch("cancelar");
+    fn cancel_stops_the_copy() {
+        let root = scratch("cancel");
         fs::write(root.join("f"), "x").unwrap();
         let progress = Progress::default();
         progress.cancel.store(true, Relaxed);
         assert!(transfer(&root.join("f"), &root, false, &progress).1.is_empty());
-        assert!(!root.join("f - copia").exists());
+        assert!(!root.join(format!("f - {}", tr("copy", "copia"))).exists());
         fs::remove_dir_all(root).unwrap();
     }
 }

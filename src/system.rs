@@ -1,6 +1,7 @@
-//! Integración con Windows: una sola ventana (las demás aperturas le pasan la carpeta y se
-//! cierran) y registro en el menú de carpetas.
+//! Windows integration: a single window (other launches pass it the folder and
+//! close) and registration in the folder menu.
 
+use crate::i18n::{tr, trf};
 use std::{
     ffi::c_void,
     fs,
@@ -14,15 +15,15 @@ use std::{
 
 use crate::extras::Wake;
 
-/// Lo que mandaron otras aperturas y la ventana aún no ha recogido.
+/// What other launches sent and the window has not picked up yet.
 static INBOX: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static OWNER: AtomicBool = AtomicBool::new(false);
 
 const APP: &str = "Talis Files";
-/// El nombre del lanzador.
+/// The launcher's name.
 pub const LAUNCHER_NAME: &str = "Talis Launcher";
 const EXE: &str = "talis-files.exe";
-/// El nombre que tuvo antes: al instalar se retira lo suyo y sus datos pasan a este.
+/// The previous name: installing removes what it left and moves its data to the new one.
 const OLD: &str = "Lumifile";
 const OLD_EXE: &str = "lumifile.exe";
 
@@ -53,7 +54,7 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-/// `true` si ningún otro proceso del usuario tiene ya esta marca. Dura hasta que el proceso termina.
+/// `true` if no other process of the user holds this mark yet. Lasts until the process ends.
 pub fn claim(what: &str) -> bool {
     let name = wide(&format!("Local\\{what}-{}", user()));
     unsafe {
@@ -63,16 +64,16 @@ pub fn claim(what: &str) -> bool {
     }
 }
 
-/// `true` si esta es la primera ventana del usuario.
+/// `true` if this is the user's first window.
 pub fn first_instance() -> bool {
     let first = claim(APP);
     OWNER.store(first, Relaxed);
     first
 }
 
-/// Le pasa la carpeta (o nada) a la ventana que ya está abierta. `false` si no contesta.
+/// Passes the folder (or nothing) to the window already open. `false` if it does not answer.
 pub fn forward(arg: &str) -> bool {
-    // Este proceso acaba de recibir el foco del usuario: se lo cede a la ventana abierta.
+    // This process just got the focus from the user: it hands it over to the open window.
     unsafe { AllowSetForegroundWindow(u32::MAX) };
     for _ in 0..20 {
         if let Ok(mut pipe) = fs::OpenOptions::new().write(true).open(pipe_name()) {
@@ -83,7 +84,7 @@ pub fn forward(arg: &str) -> bool {
     false
 }
 
-/// La ventana propietaria escucha a las demás aperturas.
+/// The owner window listens to the other launches.
 pub fn listen(wake: Wake) {
     if !OWNER.load(Relaxed) {
         return;
@@ -98,9 +99,9 @@ pub fn listen(wake: Wake) {
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
             }
-            const PIPE_CONNECTED: u32 = 535; // el cliente se conectó antes de esperarlo
+            const PIPE_CONNECTED: u32 = 535; // the client connected before we waited for it
             let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) != 0 || GetLastError() == PIPE_CONNECTED };
-            // El `File` cierra el extremo al soltarse.
+            // The `File` closes the end when dropped.
             let mut file = unsafe { fs::File::from_raw_handle(pipe) };
             let mut text = String::new();
             if connected && file.read_to_string(&mut text).is_ok() {
@@ -117,8 +118,8 @@ pub fn take_inbox() -> Vec<String> {
     INBOX.lock().map(|mut i| std::mem::take(&mut *i)).unwrap_or_default()
 }
 
-/// Deja la ventana sin el marco que Windows pone a una creada sin estilo (lo hace GPUI con las
-/// emergentes): sin esto se ve un borde alrededor de lo transparente.
+/// Removes the frame Windows gives a window created without a style (GPUI does this with
+/// popups): without this a border shows around the transparent part.
 pub fn remove_frame(hwnd: isize) {
     const GWL_STYLE: i32 = -16;
     const WS_POPUP: u32 = 0x8000_0000;
@@ -132,16 +133,16 @@ pub fn remove_frame(hwnd: isize) {
 
 const CLASSES: &str = r"HKCU\Software\Classes";
 const VERB: &str = APP;
-/// Lo que lanzan Win+E y el icono del Explorador: definirlo en HKCU tapa el de Windows solo para este usuario.
+/// What Win+E and the Explorer icon launch: defining it in HKCU overrides Windows' for this user only.
 const WIN_E: &str = r"HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow";
 
-/// Las órdenes de `reg.exe` que registran "Abrir en Talis Files" en carpetas, fondos de carpeta y
-/// discos. Con `default`, además lo hacen la acción por defecto de carpetas y discos, y de Win+E.
+/// The `reg.exe` commands that register "Open in Talis Files" on folders, folder backgrounds and
+/// drives. With `default`, they also make it the default action of folders and drives, and of Win+E.
 pub fn register_commands(exe: &str, default: bool) -> Vec<Vec<String>> {
     let mut all = Vec::new();
     for (place, arg) in [("Directory", "%1"), ("Directory\\Background", "%V"), ("Drive", "%1")] {
         let key = format!(r"{CLASSES}\{place}\shell\{VERB}");
-        all.push(vec!["add".into(), key.clone(), "/ve".into(), "/d".into(), format!("Abrir en {APP}"), "/f".into()]);
+        all.push(vec!["add".into(), key.clone(), "/ve".into(), "/d".into(), trf!("Open in {APP}", "Abrir en {APP}"), "/f".into()]);
         all.push(vec!["add".into(), format!(r"{key}\command"), "/ve".into(), "/d".into(), format!("\"{exe}\" \"{arg}\""), "/f".into()]);
     }
     if default {
@@ -150,13 +151,13 @@ pub fn register_commands(exe: &str, default: bool) -> Vec<Vec<String>> {
         }
         let command = format!(r"{WIN_E}\command");
         all.push(vec!["add".into(), command.clone(), "/ve".into(), "/d".into(), format!("\"{exe}\""), "/f".into()]);
-        // Vacío: sin esto Windows sigue usando su propio manejador e ignora la orden.
+        // Empty: without this Windows keeps using its own handler and ignores the command.
         all.push(vec!["add".into(), command, "/v".into(), "DelegateExecute".into(), "/d".into(), "".into(), "/f".into()]);
     }
     all
 }
 
-/// Lo contrario: quita todo lo que añade `register_commands`, sin tocar nada más.
+/// The opposite: removes everything `register_commands` adds, touching nothing else.
 pub fn unregister_commands() -> Vec<Vec<String>> {
     let mut all = Vec::new();
     for place in ["Directory", "Directory\\Background", "Drive"] {
@@ -166,29 +167,29 @@ pub fn unregister_commands() -> Vec<Vec<String>> {
     all
 }
 
-/// Devuelve carpetas, discos y Win+E a Windows; las entradas "Abrir en" se quedan.
+/// Gives folders, drives and Win+E back to Windows; the "Open in" entries stay.
 fn default_off_commands() -> Vec<Vec<String>> {
     let mut all: Vec<_> = ["Directory", "Drive"].iter().map(|place| words(&["delete", &format!(r"{CLASSES}\{place}\shell"), "/ve", "/f"])).collect();
     all.push(words(&["delete", WIN_E, "/f"]));
     all
 }
 
-/// Ejecuta las órdenes. Al desregistrar, que algo no exista no es un fallo.
+/// Runs the commands. When unregistering, something not existing is not a failure.
 pub fn run_registry(commands: Vec<Vec<String>>, tolerant: bool) -> io::Result<()> {
     for args in commands {
         let status = Command::new("reg.exe").args(&args).creation_flags(0x0800_0000).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status()?;
         if !status.success() && !tolerant {
-            return Err(io::Error::other(format!("reg {} falló", args.join(" "))));
+            return Err(io::Error::other(trf!("reg {} failed", "reg {} falló", args.join(" "))));
         }
     }
     Ok(())
 }
 
 fn env_dir(name: &str) -> io::Result<PathBuf> {
-    std::env::var_os(name).map(PathBuf::from).ok_or_else(|| io::Error::other(format!("falta {name}")))
+    std::env::var_os(name).map(PathBuf::from).ok_or_else(|| io::Error::other(trf!("{name} is missing", "falta {name}")))
 }
 
-/// Dónde queda instalado: una carpeta del usuario, sin permisos de administrador.
+/// Where it gets installed: a user folder, no administrator rights.
 fn install_dir(name: &str) -> io::Result<PathBuf> {
     Ok(env_dir("LOCALAPPDATA")?.join("Programs").join(name))
 }
@@ -197,43 +198,43 @@ fn start_menu_link(name: &str) -> io::Result<PathBuf> {
     Ok(env_dir("APPDATA")?.join(format!(r"Microsoft\Windows\Start Menu\Programs\{name}.lnk")))
 }
 
-/// Este ejecutable es el instalado (no una compilación ni una descarga).
+/// This executable is the installed one (not a build nor a download).
 pub fn installed() -> bool {
     std::env::current_exe().is_ok_and(|exe| install_dir(APP).is_ok_and(|dir| exe.starts_with(dir)))
 }
 
-/// Lo que arranca con la sesión del usuario.
+/// What starts with the user session.
 const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-const LAUNCHER: &str = "TalisFilesLanzador";
-/// La entrada de "Aplicaciones instaladas".
+const LAUNCHER: &str = "TalisFilesLauncher";
+/// The "Installed apps" entry.
 const UNINSTALL: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Talis Files";
 
 fn words(args: &[&str]) -> Vec<String> {
     args.iter().map(|a| (*a).to_owned()).collect()
 }
 
-/// Cierra el lanzador en marcha (y nada más), para poder reemplazar el ejecutable.
+/// Closes the running launcher (and nothing else), so the executable can be replaced.
 fn stop_launcher(exe: &str) {
-    let script = format!("Get-CimInstance Win32_Process -Filter \"name='{exe}'\" | Where-Object CommandLine -like '*--lanzador*' | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; Wait-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }}");
+    let script = format!("Get-CimInstance Win32_Process -Filter \"name='{exe}'\" | Where-Object CommandLine -like '*--launcher*' | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; Wait-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }}");
     let _ = Command::new("powershell.exe").args(["-NoProfile", "-Command", &script]).creation_flags(0x0800_0000).status();
 }
 
-/// Los datos (configuración, pestañas, etiquetas e índice) pasan de la carpeta con el nombre anterior a la nueva.
+/// The data (settings, tabs, tags and index) moves from the folder with the previous name to the new one.
 fn migrate(base: &Path) {
     let (old, new) = (base.join(OLD), base.join(APP));
     if !old.is_dir() {
         return;
     }
-    // Una carpeta nueva vacía (basta con haber abierto el programa sin instalar) no debe impedirlo; solo se
-    // borra si de verdad no tiene nada.
+    // An empty new folder (opening the program without installing is enough) must not prevent it; it is only
+    // removed if it really has nothing.
     let _ = fs::remove_dir(&new);
     if !new.exists() {
-        // Si algo la tiene abierta se queda donde está, sin perder nada.
+        // If something holds it open it stays where it is, losing nothing.
         let _ = fs::rename(old, new);
     }
 }
 
-/// Quita la instalación con el nombre anterior, si la hay, conservando sus datos y su mpv.
+/// Removes the installation with the previous name, if any, keeping its data and its mpv.
 fn retire_old(dir: &Path) -> io::Result<()> {
     let old = install_dir(OLD)?;
     if !old.exists() {
@@ -251,12 +252,12 @@ fn retire_old(dir: &Path) -> io::Result<()> {
     if !dir.join("mpv").exists() {
         let _ = fs::rename(old.join("mpv"), dir.join("mpv"));
     }
-    // Con una ventana antigua abierta queda el .exe en uso: no estorba.
+    // With an old window open the .exe stays in use: harmless.
     let _ = fs::remove_dir_all(old);
     Ok(())
 }
 
-/// Copia este ejecutable a su sitio, anota la versión y (re)arranca el lanzador.
+/// Copies this executable to its place, records the version and (re)starts the launcher.
 pub fn update() -> io::Result<()> {
     let source = std::env::current_exe()?;
     let dir = install_dir(APP)?;
@@ -264,22 +265,22 @@ pub fn update() -> io::Result<()> {
     fs::create_dir_all(&dir)?;
     stop_launcher(EXE);
     if source != target {
-        // Uno en uso no se puede sobrescribir, pero sí apartar: así se actualiza con ventanas abiertas.
-        let old = dir.join("talis-files.viejo.exe");
+        // One in use cannot be overwritten, but it can be set aside: that way it updates with windows open.
+        let old = dir.join("talis-files.old.exe");
         let _ = fs::remove_file(&old);
         let _ = fs::rename(&target, &old);
         fs::copy(&source, &target)?;
     }
     let exe = target.display().to_string();
-    let entry = [("DisplayName", APP.to_owned()), ("DisplayVersion", crate::update::VERSION.to_owned()), ("DisplayIcon", exe.clone()), ("Publisher", APP.to_owned()), ("UninstallString", format!("\"{exe}\" --desinstalar"))];
+    let entry = [("DisplayName", APP.to_owned()), ("DisplayVersion", crate::update::VERSION.to_owned()), ("DisplayIcon", exe.clone()), ("Publisher", APP.to_owned()), ("UninstallString", format!("\"{exe}\" --uninstall"))];
     run_registry(entry.iter().map(|(name, value)| words(&["add", UNINSTALL, "/v", name, "/d", value, "/f"])).collect(), false)?;
     if options().launcher {
-        Command::new(target).arg("--lanzador").spawn()?;
+        Command::new(target).arg("--launcher").spawn()?;
     }
     Ok(())
 }
 
-/// Lo que se elige al instalar y se cambia después en Configuración. La verdad está en el registro.
+/// What is chosen when installing and later changed in Settings. The registry is the truth.
 #[derive(Clone, Copy)]
 pub struct Options {
     pub default_explorer: bool,
@@ -298,7 +299,7 @@ pub fn options() -> Options {
     }
 }
 
-/// Lo que se propone al instalar: lo que ya estuviera elegido o, de cero, todo.
+/// What is proposed when installing: what was already chosen or, from scratch, everything.
 pub fn proposed() -> Options {
     let fresh = !install_dir(APP).is_ok_and(|dir| dir.join(EXE).is_file());
     if fresh { Options { default_explorer: true, launcher: true } } else { options() }
@@ -311,18 +312,18 @@ pub fn set_default_explorer(on: bool) -> io::Result<()> {
     } else if options().default_explorer {
         run_registry(default_off_commands(), true)
     } else {
-        // El predeterminado es otro: no se toca.
+        // The default is another one: not touched.
         Ok(())
     }
 }
 
-/// Activa o desactiva el lanzador: su arranque con Windows y el proceso que escucha el atajo.
+/// Turns the launcher on or off: its start with Windows and the process that listens for the shortcut.
 pub fn set_launcher(on: bool) -> io::Result<()> {
     let target = install_dir(APP)?.join(EXE);
     if on {
-        let autostart = format!("\"{}\" --lanzador", target.display());
+        let autostart = format!("\"{}\" --launcher", target.display());
         run_registry(vec![words(&["add", RUN, "/v", LAUNCHER, "/d", &autostart, "/f"])], false)?;
-        Command::new(target).arg("--lanzador").spawn()?;
+        Command::new(target).arg("--launcher").spawn()?;
     } else {
         run_registry(vec![words(&["delete", RUN, "/v", LAUNCHER, "/f"])], true)?;
         stop_launcher(EXE);
@@ -330,7 +331,7 @@ pub fn set_launcher(on: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Lo que se ve al abrir a mano el instalador.
+/// What is shown when the installer is opened by hand.
 pub fn product() -> crate::setup::Product {
     use crate::{setup, theme::Lucide};
     let now = proposed();
@@ -340,27 +341,27 @@ pub fn product() -> crate::setup::Product {
         icon: Lucide::FolderOpen,
         installed: install_dir(APP).is_ok_and(|dir| dir.join(EXE).is_file()),
         choices: vec![
-            setup::Choice { icon: Lucide::FolderOpen, title: "Explorador predeterminado".into(), detail: "Las carpetas y Win+E abren Talis Files.".into(), on: now.default_explorer },
-            setup::Choice { icon: Lucide::Search, title: LAUNCHER_NAME.into(), detail: "Win+Alt+Espacio para abrir programas y archivos. Arranca con Windows.".into(), on: now.launcher },
+            setup::Choice { icon: Lucide::FolderOpen, title: tr("Default file explorer", "Explorador predeterminado").into(), detail: tr("Folders and Win+E open Talis Files.", "Las carpetas y Win+E abren Talis Files.").into(), on: now.default_explorer },
+            setup::Choice { icon: Lucide::Search, title: LAUNCHER_NAME.into(), detail: tr("Win+Alt+Space to open programs and files. Starts with Windows.", "Win+Alt+Espacio para abrir programas y archivos. Arranca con Windows.").into(), on: now.launcher },
         ],
         install: |on| install(Options { default_explorer: on[0], launcher: on[1] }),
         open: || Command::new(install_dir(APP)?.join(EXE)).spawn().map(drop),
     }
 }
 
-/// Instala: el programa (y mpv, si lo tiene), el menú Inicio, "Abrir en" y lo que se haya elegido.
+/// Installs: the program (and mpv, if present), the Start menu, "Open in" and what was chosen.
 pub fn install(chosen: Options) -> io::Result<()> {
     let source = std::env::current_exe()?;
     let dir = install_dir(APP)?;
     let target = dir.join(EXE);
     fs::create_dir_all(&dir)?;
-    // El lanzador vigila la carpeta de la configuración: se cierra antes de traer los datos.
+    // The launcher watches the settings folder: it is closed before bringing the data over.
     stop_launcher(EXE);
     stop_launcher(OLD_EXE);
     migrate(&env_dir("APPDATA")?);
     migrate(&env_dir("LOCALAPPDATA")?);
     retire_old(&dir)?;
-    // mpv está junto al ejecutable o en la raíz del proyecto (dos niveles sobre target\release).
+    // mpv is next to the executable or at the project root (two levels above target\release).
     let mpv = source.ancestors().skip(1).take(3).map(|a| a.join(r"mpv\mpv.exe")).find(|p| p.is_file());
     let installed_mpv = dir.join(r"mpv\mpv.exe");
     if let Some(mpv) = mpv.filter(|m| *m != installed_mpv) {
@@ -368,7 +369,7 @@ pub fn install(chosen: Options) -> io::Result<()> {
         fs::copy(mpv, installed_mpv)?;
     }
     update()?;
-    // Las rutas van por variables de entorno: así no hay que escaparlas dentro de la orden.
+    // Paths go through environment variables: that way they need no escaping inside the command.
     let script = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:TALIS_LINK); $s.TargetPath = $env:TALIS_EXE; $s.Save()";
     let status = Command::new("powershell.exe")
         .args(["-NoProfile", "-Command", script])
@@ -377,14 +378,14 @@ pub fn install(chosen: Options) -> io::Result<()> {
         .creation_flags(0x0800_0000)
         .status()?;
     if !status.success() {
-        return Err(io::Error::other("no se pudo crear el acceso del menú Inicio"));
+        return Err(io::Error::other(tr("could not create the Start menu shortcut", "no se pudo crear el acceso del menú Inicio")));
     }
     run_registry(register_commands(&target.display().to_string(), false), false)?;
     set_default_explorer(chosen.default_explorer)?;
     set_launcher(chosen.launcher)
 }
 
-/// Espera (10 s como mucho) a que termine el proceso `pid`: la ventana que se actualizó.
+/// Waits (10 s at most) for process `pid` to end: the window that was updated.
 pub fn wait_for(pid: u32) {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -402,7 +403,7 @@ pub fn wait_for(pid: u32) {
     }
 }
 
-/// Deshace `install`. La configuración y las etiquetas se conservan.
+/// Undoes `install`. Settings and tags are kept.
 pub fn uninstall() -> io::Result<()> {
     run_registry(unregister_commands(), true)?;
     run_registry(vec![words(&["delete", RUN, "/v", LAUNCHER, "/f"]), words(&["delete", UNINSTALL, "/f"])], true)?;
@@ -413,7 +414,7 @@ pub fn uninstall() -> io::Result<()> {
     }
     let dir = install_dir(APP)?;
     if installed() {
-        // Un ejecutable en marcha no se puede borrar: lo hace una consola oculta un momento después.
+        // A running executable cannot be deleted: a hidden console does it a moment later.
         Command::new("cmd.exe")
             .raw_arg(format!("/c ping -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display()))
             .current_dir(std::env::temp_dir())
@@ -430,36 +431,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn los_datos_del_nombre_anterior_pasan_al_nuevo() {
-        let base = std::env::temp_dir().join(format!("talis-migrar-{}", std::process::id()));
+    fn data_from_the_old_name_moves_to_the_new_one() {
+        let base = std::env::temp_dir().join(format!("talis-migrate-{}", std::process::id()));
         fs::create_dir_all(base.join(OLD)).unwrap();
-        fs::write(base.join(OLD).join("etiquetas.txt"), "a").unwrap();
+        fs::write(base.join(OLD).join("tags.txt"), "a").unwrap();
         fs::create_dir_all(base.join(APP)).unwrap();
         migrate(&base);
-        assert_eq!(fs::read_to_string(base.join(APP).join("etiquetas.txt")).unwrap(), "a");
-        // Lo que ya hay con el nombre nuevo no se pisa.
+        assert_eq!(fs::read_to_string(base.join(APP).join("tags.txt")).unwrap(), "a");
+        // What already exists under the new name is not overwritten.
         fs::create_dir_all(base.join(OLD)).unwrap();
         migrate(&base);
-        assert!(base.join(OLD).is_dir() && base.join(APP).join("etiquetas.txt").is_file());
+        assert!(base.join(OLD).is_dir() && base.join(APP).join("tags.txt").is_file());
         let _ = fs::remove_dir_all(base);
     }
 
     #[test]
-    fn el_registro_solo_toca_claves_propias_del_usuario() {
+    fn the_registry_only_touches_the_users_own_keys() {
         let add = register_commands(r"C:\x\talis-files.exe", true);
         for args in add.iter().chain(&unregister_commands()) {
-            // Nunca en HKLM y siempre dentro de Classes del usuario.
+            // Never in HKLM and always inside the user's Classes.
             assert!(args[1].starts_with(r"HKCU\Software\Classes\"), "{args:?}");
         }
-        // La orden de abrir lleva la ruta entre comillas y la carpeta como argumento.
+        // The open command carries the quoted path and the folder as an argument.
         let open = "\"C:\\x\\talis-files.exe\" \"%1\"".to_owned();
         assert!(add.iter().any(|a| a.contains(&open)));
-        // Sin `default` no se cambia la acción por defecto de carpetas ni discos.
+        // Without `default` the default action of folders and drives does not change.
         let plain = register_commands("x", false);
         assert!(plain.iter().all(|a| a[1].contains(&format!("shell\\{VERB}"))));
-        // Volver a Windows solo borra el valor por defecto y Win+E: las entradas "Abrir en" se quedan.
+        // Going back to Windows only deletes the default value and Win+E: the "Open in" entries stay.
         assert!(default_off_commands().iter().all(|a| a[1] == WIN_E || (a[1].ends_with(r"\shell") && a.contains(&"/ve".to_owned()))));
-        // Win+E se pone y se quita.
+        // Win+E is set and removed.
         assert!(add.iter().any(|a| a[1].starts_with(WIN_E)) && unregister_commands().iter().any(|a| a[1] == WIN_E));
     }
 }
