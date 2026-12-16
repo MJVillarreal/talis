@@ -396,6 +396,8 @@ enum Action {
     ShowTag(usize),
     /// Ver los archivos abiertos hace poco.
     ShowRecent,
+    /// Mostrar u ocultar "Recientes" en el panel lateral.
+    PinRecent(bool),
     /// Comprimir en un formato que no es ZIP (su extensión).
     CompressAs(&'static str),
     /// Cambiar de sitio una pestaña (de, a).
@@ -581,6 +583,7 @@ struct App {
     tags: tags::Tags,
     index: Option<index::Index>,
     group: Group,
+    hide_recent: bool,
     /// Ventana con una sola pestaña sacada de otra: no guarda su estado.
     solo: bool,
     /// Estado de Git de cada carpeta abierta (lo llenan otros hilos).
@@ -816,6 +819,7 @@ impl App {
             tags: tags::Tags::load(config::file().with_file_name("etiquetas.txt")),
             index: None,
             group: Group::None,
+            hide_recent: false,
             solo: false,
             git: Arc::default(),
             index_pending: false,
@@ -1044,6 +1048,9 @@ impl App {
         for tab in &self.tabs {
             text += &format!("pestaña={}\n", tab.path().display());
         }
+        if self.hide_recent {
+            text += "recientes=0\n";
+        }
         text += "favoritos=1
 ";
         for path in &self.favorites {
@@ -1066,6 +1073,7 @@ impl App {
                     self.sort = (by.copied().unwrap_or(Sort::Name), asc != "0");
                 }
                 "cuadricula" => self.grid = value == "1",
+                "recientes" => self.hide_recent = value == "0",
                 "agrupar" => self.group = value.parse().ok().and_then(|i: usize| Group::ALL.get(i)).map_or(Group::None, |g| g.0),
                 "icono" => self.icon_size = value.parse().unwrap_or(64.0f32).clamp(48.0, 192.0),
                 "ocultos" => self.show_hidden = value == "1",
@@ -1659,6 +1667,7 @@ impl App {
             Action::OpenSettings => self.navigate(PathBuf::from(SETTINGS)),
             Action::ShowTag(color) => self.show_list(extras::Shown::Tag(color)),
             Action::ShowRecent => self.show_list(extras::Shown::Recent),
+            Action::PinRecent(show) => self.hide_recent = !show,
             Action::MoveTab(from, to) => {
                 if from < self.tabs.len() && to < self.tabs.len() {
                     let tab = self.tabs.remove(from);
@@ -1773,6 +1782,7 @@ impl App {
                 }
             }
             Action::ResetFavorites => {
+                self.hide_recent = false;
                 self.favorites = default_favorites();
                 self.places = places(&self.favorites);
             }

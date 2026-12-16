@@ -17,7 +17,8 @@ Las pruebas automáticas (`cargo test --release`) cubren la lógica; la interfaz
 ### Navegación
 - Pestañas (se cierran con la rueda; arrastrándolas cambian de sitio y, soltadas fuera de la ventana, se abren en
   una nueva), historial atrás y adelante, subir de nivel.
-- **Recientes**, en el panel lateral: los últimos archivos abiertos, también desde otros programas.
+- **Recientes**, en el panel lateral: los últimos archivos abiertos, también desde otros programas. Se quita con clic derecho
+  y vuelve desde el clic derecho en "Favoritos".
 - **Agrupar por** tipo, fecha o tamaño (clic derecho en el hueco; solo en la vista de lista).
 - Ruta por tramos que se puede escribir a mano.
 - Panel lateral con favoritos y unidades, cada disco con su nombre y una barra de espacio usado.

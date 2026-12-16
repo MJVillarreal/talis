@@ -1701,12 +1701,55 @@ impl Explorer {
         row
     }
 
+    /// "Recientes": se abre como una lista y, como un favorito, se puede quitar con clic derecho.
+    fn recent_row(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let key = PathBuf::from("Recientes");
+        let menu_open = self.sidebar_menu.as_ref() == Some(&key);
+        let current = self.app.shown() == Some(extras::Shown::Recent);
+        let row = div()
+            .id("recientes")
+            .role(Role::Button)
+            .aria_label("Recientes")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(9.0))
+            .h(px(30.0))
+            .px(px(10.0))
+            .rounded(px(8.0))
+            .map(|r| match (current, menu_open) {
+                (true, _) => r.bg(rgb(p.selected)),
+                (false, true) => r.bg(rgb(p.hover)),
+                (false, false) => r.hover(|s| s.bg(rgb(p.hover))),
+            })
+            .child(theme::icon(Icon::Symbol(Lucide::Clock), 17.0, p.accent_text))
+            .child("Recientes")
+            .on_click(cx.listener(|this, _, _, cx| this.act(Action::ShowRecent, cx)));
+        div()
+            .id("menu-recientes")
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, _, cx| {
+                    this.sidebar_menu = Some(key.clone());
+                    cx.notify();
+                }),
+            )
+            .child(row)
+            .context_menu(move |menu, _, _| menu.min_w(px(210.0)).item(menu_item(&view, Lucide::PinOff, "Quitar de favoritos", "", Action::PinRecent(false))))
+            .into_any_element()
+    }
+
     /// Clic derecho en "Favoritos": volver a mostrar los de serie que se quitaron.
     fn favorites_header(&self, header: Div, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
         let missing: Vec<PathBuf> = default_favorites().into_iter().filter(|d| !self.app.favorites.contains(d)).collect();
+        let hidden_recent = self.app.hide_recent;
         header.id("favoritos").context_menu(move |menu, _, _| {
             let mut menu = menu.min_w(px(230.0));
+            if hidden_recent {
+                menu = menu.item(menu_item(&view, Lucide::Eye, "Mostrar Recientes", "", Action::PinRecent(true)));
+            }
             for path in &missing {
                 let (_, name) = favorite(path);
                 menu = menu.item(menu_item(&view, Lucide::Eye, format!("Mostrar {name}"), "", Action::Pin(path.clone())));
@@ -1746,27 +1789,10 @@ impl Explorer {
                     this.act(Action::Pin(dir.clone()), cx);
                 }
             }))
-            .child(self.favorites_header(section("Favoritos"), cx))
-            .child(
-                div()
-                    .id("recientes")
-                    .role(Role::Button)
-                    .aria_label("Recientes")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(9.0))
-                    .h(px(30.0))
-                    .px(px(10.0))
-                    .rounded(px(8.0))
-                    .map(|r| match self.app.shown() == Some(extras::Shown::Recent) {
-                        true => r.bg(rgb(p.selected)),
-                        false => r.hover(|s| s.bg(rgb(p.hover))),
-                    })
-                    .child(theme::icon(Icon::Symbol(Lucide::Clock), 17.0, p.accent_text))
-                    .child("Recientes")
-                    .on_click(cx.listener(|this, _, _, cx| this.act(Action::ShowRecent, cx))),
-            );
+            .child(self.favorites_header(section("Favoritos"), cx));
+        if !self.app.hide_recent {
+            list = list.child(self.recent_row(p, cx));
+        }
         let volumes = self.app.volumes.lock().map(|v| v.clone()).unwrap_or_default();
         let favorites = self.app.favorites.len();
         let accent = p.accent_text;
