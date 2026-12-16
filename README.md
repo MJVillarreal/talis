@@ -2,6 +2,17 @@
 
 Small, fast desktop programs written in Rust, with one calm look shared by all of them.
 
+## The name
+
+I really like stars. The first time I read "Tauri", while looking for projects made in Rust, I assumed it came
+from *Alpha Centauri*, and I loved the idea: pick a star and keep just a piece of its name.
+
+Full disclosure: I have no idea whether Tauri knows it is named after a star. It is entirely possible that I
+made the whole thing up and they are finding out right now. I liked the idea too much to check.
+
+So this suite is **Talis**, from **Talitha**, a star in the Big Dipper's constellation, Ursa Major. Its name
+comes from the Arabic for "the third".
+
 ## Programs
 
 | Program | What it is | Runs on | Get it |
