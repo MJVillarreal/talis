@@ -10,6 +10,7 @@ mod ops;
 mod player;
 mod recent;
 mod recycle;
+mod setup;
 mod shellmenu;
 mod system;
 mod tags;
@@ -2317,7 +2318,7 @@ fn main() {
         Some("--quitar-registro") => register(system::unregister_commands(), true),
         Some(option @ ("--instalar" | "--actualizar" | "--desinstalar")) => {
             let result = match option {
-                "--instalar" => system::install(),
+                "--instalar" => system::install(system::proposed()),
                 "--actualizar" => system::update(),
                 _ => system::uninstall(),
             };
@@ -2329,7 +2330,7 @@ fn main() {
         }
         Some("--lanzador") => return launcher::run(),
         // Abierto a mano como TalisFiles-Setup.exe: es el instalador.
-        None if exe.to_lowercase().ends_with("setup.exe") => return system::setup(),
+        None if exe.to_lowercase().ends_with("setup.exe") => return setup::run(system::product()),
         _ => {}
     }
     // Reabierta tras actualizar: hay que dejar que la anterior guarde su estado y se cierre.

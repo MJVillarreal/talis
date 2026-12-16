@@ -50,6 +50,8 @@ pub(super) struct State {
     inputs: HashMap<(String, Field), Entity<InputState>>,
     subscriptions: Vec<Subscription>,
     confirm_reset: bool,
+    /// Lo leído del registro; se consulta al abrir Configuración.
+    windows: Option<system::Options>,
 }
 
 /// "ctrl+shift+k" a partir de lo que se pulsó.
@@ -329,6 +331,7 @@ impl Explorer {
         let c = self.app.config.clone();
         let title = div().flex().items_center().gap(px(10.0)).pt(px(6.0)).child(lucide(Lucide::Settings, 20.0)).child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(20.0)).child("Configuración"));
         let general = self.general_section(&c, p, cx);
+        let windows = self.windows_section(p, cx);
         let menus = self.menu_section(&c, window, p, cx);
         let toolbar = self.toolbar_section(&c, window, p, cx);
         let shortcuts = self.shortcuts_section(&c, p, cx);
@@ -345,7 +348,7 @@ impl Explorer {
                 .max_w(px(1760.0))
                 .pb(px(40.0))
                 .child(title)
-                .child(div().flex().items_start().gap(px(14.0)).child(column().child(general).child(toolbar).child(shortcuts)).child(column().child(menus)))
+                .child(div().flex().items_start().gap(px(14.0)).child(column().child(general).children(windows).child(toolbar).child(shortcuts)).child(column().child(menus)))
                 .child(footer)
         } else {
             div()
@@ -357,12 +360,49 @@ impl Explorer {
                 .pb(px(40.0))
                 .child(title)
                 .child(general)
+                .children(windows)
                 .child(menus)
                 .child(toolbar)
                 .child(shortcuts)
                 .child(footer)
         };
         div().flex().flex_1().min_h_0().px(px(12.0)).pt(px(8.0)).child(div().id("configuracion").size_full().overflow_y_scroll().child(content))
+    }
+
+    /// Lo mismo que se elige al instalar. Solo en la copia instalada.
+    fn windows_section(&mut self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+        if !system::installed() {
+            return None;
+        }
+        let now = *self.settings.windows.get_or_insert_with(system::options);
+        let default = self.toggle("predeterminado", now.default_explorer, "Explorador predeterminado", p, cx, move |this, _, cx| {
+            this.set_windows(cx, system::Options { default_explorer: !now.default_explorer, ..now }, move || system::set_default_explorer(!now.default_explorer));
+        });
+        let launcher = self.toggle("lanzador", now.launcher, system::LAUNCHER_NAME, p, cx, move |this, _, cx| {
+            this.set_windows(cx, system::Options { launcher: !now.launcher, ..now }, move || system::set_launcher(!now.launcher));
+        });
+        Some(
+            self.card("Windows", "", p)
+                .child(self.setting_row("Explorador predeterminado", "Las carpetas y Win+E abren Talis Files.", default, p))
+                .child(self.setting_row(system::LAUNCHER_NAME, "Win+Alt+Espacio para abrir programas y archivos. Arranca con Windows.", launcher, p)),
+        )
+    }
+
+    fn set_windows(&mut self, cx: &mut Context<Self>, shown: system::Options, change: impl FnOnce() -> std::io::Result<()> + Send + 'static) {
+        self.settings.windows = Some(shown);
+        let work = cx.background_executor().spawn(async move { change() });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = work.await {
+                let _ = this.update(cx, |this, cx| {
+                    // Se vuelve a leer lo que haya quedado.
+                    this.settings.windows = None;
+                    this.app.dialog = Some(Dialog::Message(format!("No se pudo cambiar: {e}")));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     fn general_section(&mut self, c: &Config, p: &Palette, cx: &mut Context<Self>) -> Div {

@@ -1,0 +1,280 @@
+//! La ventana del instalador. No sabe nada del explorador: cada programa de la suite la usa dándole un
+//! `Product` (nombre, versión, icono, opciones y cómo instalarse).
+
+use std::{io, time::Duration};
+
+use gpui::{
+    Animation, AnimationExt as _, App, Bounds, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role,
+    SharedString, Stateful, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions, div,
+    prelude::*, px, rgb, size,
+};
+
+use crate::theme::{self, Lucide, Palette, lucide};
+
+const WIDTH: f32 = 460.0;
+const HEIGHT: f32 = 560.0;
+const BAR: f32 = 260.0;
+
+pub struct Choice {
+    pub icon: Lucide,
+    pub title: SharedString,
+    pub detail: SharedString,
+    pub on: bool,
+}
+
+pub struct Product {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub icon: Lucide,
+    /// Ya hay una versión instalada.
+    pub installed: bool,
+    pub choices: Vec<Choice>,
+    /// Recibe qué opciones quedaron marcadas, en el orden de `choices`. Corre fuera del hilo de la ventana.
+    pub install: fn(&[bool]) -> io::Result<()>,
+    pub open: fn() -> io::Result<()>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Stage {
+    Choosing,
+    Working,
+    Done,
+    Failed(SharedString),
+}
+
+struct Setup {
+    product: Product,
+    stage: Stage,
+    focus: FocusHandle,
+}
+
+pub fn run(product: Product) {
+    gpui_platform::application().with_assets(gpui_kit_assets::Assets).run(move |cx: &mut App| {
+        theme::load_fonts(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx))),
+            titlebar: Some(TitlebarOptions { title: Some(format!("Instalar {}", product.name).into()), appears_transparent: true, ..Default::default() }),
+            is_resizable: false,
+            ..Default::default()
+        };
+        cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| Setup { product, stage: Stage::Choosing, focus: cx.focus_handle() });
+            view.read(cx).focus.clone().focus(window, cx);
+            let closing = view.downgrade();
+            // Cerrar a medias dejaría la instalación incompleta.
+            window.on_window_should_close(cx, move |_, cx| closing.upgrade().is_none_or(|v| v.read(cx).stage != Stage::Working));
+            view
+        })
+        .detach();
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}
+
+impl Setup {
+    /// El botón principal (y Intro).
+    fn go(&mut self, cx: &mut Context<Self>) {
+        match self.stage {
+            Stage::Working => return,
+            Stage::Done => match (self.product.open)() {
+                Ok(()) => return cx.quit(),
+                Err(e) => self.stage = Stage::Failed(e.to_string().into()),
+            },
+            Stage::Choosing | Stage::Failed(_) => {
+                self.stage = Stage::Working;
+                let on: Vec<bool> = self.product.choices.iter().map(|c| c.on).collect();
+                let install = self.product.install;
+                let work = cx.background_executor().spawn(async move { install(&on) });
+                cx.spawn(async move |this, cx| {
+                    let result = work.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.stage = match result {
+                            Ok(()) => Stage::Done,
+                            Err(e) => Stage::Failed(e.to_string().into()),
+                        };
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    fn choice(&self, index: usize, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let choice = &self.product.choices[index];
+        let on = choice.on;
+        let switch = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .w(px(40.0))
+            .h(px(22.0))
+            .p(px(2.0))
+            .rounded(px(11.0))
+            .bg(rgb(if on { p.accent } else { p.track }))
+            .when(on, |d| d.justify_end())
+            .child(div().size(px(18.0)).rounded(px(9.0)).bg(rgb(p.on_accent)));
+        // Toda la fila marca y desmarca.
+        div()
+            .id(("opcion", index))
+            .role(Role::Button)
+            .aria_label(format!("{}: {}", choice.title, if on { "sí" } else { "no" }))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .p(px(12.0))
+            .rounded(px(12.0))
+            .bg(rgb(p.field))
+            .hover(|s| s.bg(rgb(p.hover)))
+            .child(lucide(choice.icon, 20.0).text_color(rgb(p.accent_text)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().font_weight(FontWeight::MEDIUM).child(choice.title.clone()))
+                    .child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(choice.detail.clone())),
+            )
+            .child(switch)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.product.choices[index].on = !this.product.choices[index].on;
+                cx.notify();
+            }))
+    }
+}
+
+fn note(text: impl Into<SharedString>, color: u32) -> Div {
+    div().w_full().text_center().text_size(px(12.5)).text_color(rgb(color)).child(text.into())
+}
+
+impl Render for Setup {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dark = matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark);
+        let p = theme::palette(dark);
+        let animated = theme::animations_enabled();
+        let name = self.product.name;
+
+        let close = lucide(Lucide::X, 17.5)
+            .id("cerrar")
+            .role(Role::Button)
+            .aria_label("Cerrar")
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(46.0))
+            .h(px(40.0))
+            .window_control_area(WindowControlArea::Close)
+            .hover(|s| s.bg(rgb(p.danger_fill)).text_color(rgb(p.on_accent)));
+        let top = div().flex().flex_none().h(px(40.0)).child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag)).child(close);
+
+        let badge = if self.stage == Stage::Done { Lucide::Check } else { self.product.icon };
+        let head = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                lucide(badge, 38.0)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(84.0))
+                    .mb(px(8.0))
+                    .rounded(px(20.0))
+                    .bg(rgb(p.accent))
+                    .text_color(rgb(p.on_accent)),
+            )
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(24.0)).child(name))
+            .child(note(format!("Versión {}", self.product.version), p.dim));
+
+        let body = div().flex().flex_col().flex_1().justify_center().gap(px(10.0));
+        let body = match &self.stage {
+            Stage::Choosing => body
+                .children((0..self.product.choices.len()).map(|i| self.choice(i, &p, cx)))
+                .child(note("Puedes cambiarlo cuando quieras en Configuración.", p.dim).pt(px(4.0))),
+            Stage::Working => {
+                let fill = div().absolute().top_0().h_full().rounded(px(2.0)).bg(rgb(p.accent));
+                let fill = match animated {
+                    true => fill
+                        .w(px(BAR * 0.4))
+                        .with_animation("barra", Animation::new(Duration::from_millis(1100)).repeat(), |d, t| d.left(px(t * BAR * 1.4 - BAR * 0.4)))
+                        .into_any_element(),
+                    false => fill.w_full().into_any_element(),
+                };
+                body.items_center()
+                    .child(div().relative().overflow_hidden().w(px(BAR)).h(px(4.0)).rounded(px(2.0)).bg(rgb(p.track)).child(fill))
+                    .child(note("Instalando…", p.dim))
+            }
+            Stage::Done => body
+                .child(div().w_full().text_center().font_weight(FontWeight::MEDIUM).text_size(px(16.0)).child("Todo listo"))
+                .child(note("Para quitarlo: Aplicaciones instaladas de Windows.", p.dim)),
+            Stage::Failed(why) => body
+                .child(div().w_full().text_center().font_weight(FontWeight::MEDIUM).text_size(px(16.0)).child("No se pudo instalar"))
+                .child(note(why.clone(), p.danger)),
+        };
+
+        let label: SharedString = match &self.stage {
+            Stage::Choosing if self.product.installed => "Actualizar".into(),
+            Stage::Choosing => "Instalar".into(),
+            Stage::Working => "Instalando…".into(),
+            Stage::Done => format!("Abrir {name}").into(),
+            Stage::Failed(_) => "Reintentar".into(),
+        };
+        let working = self.stage == Stage::Working;
+        let button = div()
+            .id("principal")
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .h(px(40.0))
+            .rounded(px(10.0))
+            .bg(rgb(p.accent))
+            .text_color(rgb(p.on_accent))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(label)
+            .map(|d| match working {
+                true => d.opacity(0.5),
+                false => d.hover(|s| s.opacity(0.85)).on_click(cx.listener(|this, _, _, cx| this.go(cx))),
+            });
+
+        // Cada paso entra con un fundido.
+        let stage: &'static str = match self.stage {
+            Stage::Choosing => "elegir",
+            Stage::Working => "instalando",
+            Stage::Done => "listo",
+            Stage::Failed(_) => "fallo",
+        };
+        let content = div().flex().flex_col().flex_1().gap(px(20.0)).px(px(32.0)).pb(px(28.0)).child(head).child(body).child(button);
+        let content = match animated {
+            true => content.with_animation(stage, Animation::new(Duration::from_millis(180)), |d, t| d.opacity(t)).into_any_element(),
+            false => content.into_any_element(),
+        };
+
+        div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| match event.keystroke.key.as_str() {
+                "enter" => this.go(cx),
+                "escape" if this.stage != Stage::Working => window.remove_window(),
+                _ => {}
+            }))
+            .flex()
+            .flex_col()
+            .size_full()
+            .font_family("Inter")
+            .text_size(px(13.5))
+            .bg(rgb(p.surface))
+            .text_color(rgb(p.text))
+            .child(top)
+            .child(content)
+    }
+}

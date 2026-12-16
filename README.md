@@ -71,12 +71,12 @@ Conflicto). Usa el `git` instalado, se ve en la vista de lista y en un repositor
   busca en la ruta (`program files\micro`).
 - Se puede desactivar en Configuración. No necesita permisos de administrador.
 
-### Lanzador (`Win+Alt+Espacio`)
+### Talis Launcher (`Win+Alt+Espacio`)
 - Una barra flotante para buscar y abrir programas, también los de la Microsoft Store. Flechas para
   elegir, `Intro` para abrir, `Esc` o clic fuera para cerrar.
 - Con `→` pasa a **Archivos** (todo el equipo) y con `←` vuelve. El índice de archivos se arma la primera vez
   que se pide y se queda; lo que se crea después sale al momento.
-- Lo instala `--instalar`: queda en segundo plano y arranca con la sesión (`--lanzador`).
+- Queda en segundo plano y arranca con la sesión (`--lanzador`). Se activa al instalar y se cambia en Configuración.
 
 ### Vista dividida (`Ctrl+Mayús+S`)
 - Dos paneles, cada uno con su carpeta, pestañas, selección y orden. El panel con la línea de color
@@ -181,8 +181,8 @@ items = ["open", "-", "cmd:terminal", "-", "copy", "delete", "windows"]
 
 - **Una sola ventana.** Abrir el programa de nuevo (o `talis-files.exe D:\fotos`) reutiliza la ventana
   que ya está abierta y abre la carpeta en una pestaña nueva. `--nueva-ventana` fuerza una aparte.
-- **Instalar:** `talis-files.exe --instalar` lo copia a `%LOCALAPPDATA%\Programs\Talis Files`, lo añade al menú
-  Inicio y lo deja por defecto. Para actualizar, repetirlo con el `.exe` nuevo. `--desinstalar` lo quita.
+- **Instalar:** `talis-files.exe --instalar` lo copia a `%LOCALAPPDATA%\Programs\Talis Files` y lo añade al menú
+  Inicio. El explorador predeterminado y Talis Launcher quedan como estuvieran (de cero, activados). Para actualizar, repetirlo con el `.exe` nuevo. `--desinstalar` lo quita.
 - **"Abrir en Talis Files"** en el menú de carpetas, fondos de carpeta y discos de Windows. No se instala
   solo; se pide, y se puede quitar:
   - `talis-files.exe --registrar`: añade la entrada al menú.
@@ -201,7 +201,8 @@ GitHub con `TalisFiles-Setup.exe`. La aplicación instalada la consulta al abrir
 **Actualizar** abajo a la izquierda: descarga, comprueba el SHA-256, instala y se reabre. Necesita que el
 repositorio sea público.
 
-`TalisFiles-Setup.exe` es el mismo programa: abierto a mano, pregunta e instala. No va firmado, así que Windows
+`TalisFiles-Setup.exe` es el mismo programa: abierto a mano, muestra el instalador, donde se elige si
+queda como explorador predeterminado y si se activa Talis Launcher. No va firmado, así que Windows
 avisa la primera vez. No incluye mpv (sin él no hay vista previa de vídeo ni audio).
 
 ## Pruebas
@@ -226,6 +227,7 @@ pruebas que necesitan mpv o WinRAR se saltan si no están.
 | `src/recent.rs` | Archivos recientes de Windows |
 | `src/cloud.rs` | Estado de lo que está en OneDrive |
 | `src/launcher.rs` | El lanzador |
+| `src/setup.rs` | La ventana del instalador (sirve para cualquier programa de la suite) |
 | `src/zips.rs` | Comprimidos como carpetas, extraer y comprimir |
 | `src/extras.rs` | Portapapeles, vistas previas, miniaturas, búsqueda y vigilancia de carpetas |
 | `src/player.rs` | mpv incrustado en una ventana hija, controlado por una tubería |

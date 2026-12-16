@@ -84,6 +84,7 @@ Reutilizar antes de crear:
 | Marca de OneDrive | `cloud_mark` (`ui.rs`) | Icono de 13: nube, visto o doble visto |
 | Título de grupo | en `detail_rows` (`ui.rs`) | Alto de fila, 12,5 SemiBold en `accent_text` |
 | Icono de carpeta, archivo, disco | `theme::icon` | |
+| Instalador | `setup::run` con un `Product` (`setup.rs`) | 460 × 560; insignia de 84, filas de opción con radio 12, botón principal de 40. Para toda la suite |
 
 **Menús:** el icono va a la izquierda del texto; las destructivas, en `danger`. Los desplegables no admiten
 dibujar su fila: su icono es un SVG incluido en `ui.rs` (`IMAGE_ICON`, `TAG_ICON`, `ARCHIVE_ICON`, `GROUP_ICON`), porque el paquete de

@@ -19,6 +19,8 @@ static INBOX: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static OWNER: AtomicBool = AtomicBool::new(false);
 
 const APP: &str = "Talis Files";
+/// El nombre del lanzador.
+pub const LAUNCHER_NAME: &str = "Talis Launcher";
 const EXE: &str = "talis-files.exe";
 /// El nombre que tuvo antes: al instalar se retira lo suyo y sus datos pasan a este.
 const OLD: &str = "Lumifile";
@@ -160,10 +162,14 @@ pub fn unregister_commands() -> Vec<Vec<String>> {
     for place in ["Directory", "Directory\\Background", "Drive"] {
         all.push(vec!["delete".into(), format!(r"{CLASSES}\{place}\shell\{VERB}"), "/f".into()]);
     }
-    for place in ["Directory", "Drive"] {
-        all.push(vec!["delete".into(), format!(r"{CLASSES}\{place}\shell"), "/ve".into(), "/f".into()]);
-    }
-    all.push(vec!["delete".into(), WIN_E.into(), "/f".into()]);
+    all.extend(default_off_commands());
+    all
+}
+
+/// Devuelve carpetas, discos y Win+E a Windows; las entradas "Abrir en" se quedan.
+fn default_off_commands() -> Vec<Vec<String>> {
+    let mut all: Vec<_> = ["Directory", "Drive"].iter().map(|place| words(&["delete", &format!(r"{CLASSES}\{place}\shell"), "/ve", "/f"])).collect();
+    all.push(words(&["delete", WIN_E, "/f"]));
     all
 }
 
@@ -267,12 +273,83 @@ pub fn update() -> io::Result<()> {
     let exe = target.display().to_string();
     let entry = [("DisplayName", APP.to_owned()), ("DisplayVersion", crate::update::VERSION.to_owned()), ("DisplayIcon", exe.clone()), ("Publisher", APP.to_owned()), ("UninstallString", format!("\"{exe}\" --desinstalar"))];
     run_registry(entry.iter().map(|(name, value)| words(&["add", UNINSTALL, "/v", name, "/d", value, "/f"])).collect(), false)?;
-    Command::new(target).arg("--lanzador").spawn()?;
+    if options().launcher {
+        Command::new(target).arg("--lanzador").spawn()?;
+    }
     Ok(())
 }
 
-/// Instala: el programa (y mpv, si lo tiene), el menú Inicio, explorador por defecto y el lanzador.
-pub fn install() -> io::Result<()> {
+/// Lo que se elige al instalar y se cambia después en Configuración. La verdad está en el registro.
+#[derive(Clone, Copy)]
+pub struct Options {
+    pub default_explorer: bool,
+    pub launcher: bool,
+}
+
+fn reg_query(key: &str, value: &[&str]) -> Option<String> {
+    let out = Command::new("reg.exe").args(["query", key]).args(value).creation_flags(0x0800_0000).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub fn options() -> Options {
+    Options {
+        default_explorer: reg_query(&format!(r"{CLASSES}\Directory\shell"), &["/ve"]).is_some_and(|out| out.contains(APP)),
+        launcher: reg_query(RUN, &["/v", LAUNCHER]).is_some(),
+    }
+}
+
+/// Lo que se propone al instalar: lo que ya estuviera elegido o, de cero, todo.
+pub fn proposed() -> Options {
+    let fresh = !install_dir(APP).is_ok_and(|dir| dir.join(EXE).is_file());
+    if fresh { Options { default_explorer: true, launcher: true } } else { options() }
+}
+
+pub fn set_default_explorer(on: bool) -> io::Result<()> {
+    if on {
+        let target = install_dir(APP)?.join(EXE);
+        run_registry(register_commands(&target.display().to_string(), true), false)
+    } else if options().default_explorer {
+        run_registry(default_off_commands(), true)
+    } else {
+        // El predeterminado es otro: no se toca.
+        Ok(())
+    }
+}
+
+/// Activa o desactiva el lanzador: su arranque con Windows y el proceso que escucha el atajo.
+pub fn set_launcher(on: bool) -> io::Result<()> {
+    let target = install_dir(APP)?.join(EXE);
+    if on {
+        let autostart = format!("\"{}\" --lanzador", target.display());
+        run_registry(vec![words(&["add", RUN, "/v", LAUNCHER, "/d", &autostart, "/f"])], false)?;
+        Command::new(target).arg("--lanzador").spawn()?;
+    } else {
+        run_registry(vec![words(&["delete", RUN, "/v", LAUNCHER, "/f"])], true)?;
+        stop_launcher(EXE);
+    }
+    Ok(())
+}
+
+/// Lo que se ve al abrir a mano el instalador.
+pub fn product() -> crate::setup::Product {
+    use crate::{setup, theme::Lucide};
+    let now = proposed();
+    setup::Product {
+        name: APP,
+        version: crate::update::VERSION,
+        icon: Lucide::FolderOpen,
+        installed: install_dir(APP).is_ok_and(|dir| dir.join(EXE).is_file()),
+        choices: vec![
+            setup::Choice { icon: Lucide::FolderOpen, title: "Explorador predeterminado".into(), detail: "Las carpetas y Win+E abren Talis Files.".into(), on: now.default_explorer },
+            setup::Choice { icon: Lucide::Search, title: LAUNCHER_NAME.into(), detail: "Win+Alt+Espacio para abrir programas y archivos. Arranca con Windows.".into(), on: now.launcher },
+        ],
+        install: |on| install(Options { default_explorer: on[0], launcher: on[1] }),
+        open: || Command::new(install_dir(APP)?.join(EXE)).spawn().map(drop),
+    }
+}
+
+/// Instala: el programa (y mpv, si lo tiene), el menú Inicio, "Abrir en" y lo que se haya elegido.
+pub fn install(chosen: Options) -> io::Result<()> {
     let source = std::env::current_exe()?;
     let dir = install_dir(APP)?;
     let target = dir.join(EXE);
@@ -302,34 +379,9 @@ pub fn install() -> io::Result<()> {
     if !status.success() {
         return Err(io::Error::other("no se pudo crear el acceso del menú Inicio"));
     }
-    run_registry(register_commands(&target.display().to_string(), true), false)?;
-    let autostart = format!("\"{}\" --lanzador", target.display());
-    run_registry(vec![words(&["add", RUN, "/v", LAUNCHER, "/d", &autostart, "/f"])], false)
-}
-
-/// Lo que se ve al abrir a mano `TalisFiles-Setup.exe`: pregunta, instala y abre el programa.
-pub fn setup() {
-    const YESNO_QUESTION: u32 = 0x4 | 0x20;
-    const ERROR: u32 = 0x10;
-    const YES: i32 = 6;
-    let question = format!(
-        "Se va a instalar {APP} {} para tu usuario.\n\nQuedará como explorador de archivos por defecto (carpetas y Win+E) y el lanzador arrancará con Windows. Se puede quitar desde Aplicaciones instaladas.\n\n¿Instalar?",
-        crate::update::VERSION
-    );
-    if message(&question, YESNO_QUESTION) != YES {
-        return;
-    }
-    if let Err(e) = install().and_then(|()| Command::new(install_dir(APP)?.join(EXE)).spawn().map(drop)) {
-        message(&format!("No se pudo instalar: {e}"), ERROR);
-    }
-}
-
-fn message(text: &str, flags: u32) -> i32 {
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn MessageBoxW(window: isize, text: *const u16, title: *const u16, flags: u32) -> i32;
-    }
-    unsafe { MessageBoxW(0, wide(text).as_ptr(), wide(APP).as_ptr(), flags) }
+    run_registry(register_commands(&target.display().to_string(), false), false)?;
+    set_default_explorer(chosen.default_explorer)?;
+    set_launcher(chosen.launcher)
 }
 
 /// Espera (10 s como mucho) a que termine el proceso `pid`: la ventana que se actualizó.
@@ -405,6 +457,8 @@ mod tests {
         // Sin `default` no se cambia la acción por defecto de carpetas ni discos.
         let plain = register_commands("x", false);
         assert!(plain.iter().all(|a| a[1].contains(&format!("shell\\{VERB}"))));
+        // Volver a Windows solo borra el valor por defecto y Win+E: las entradas "Abrir en" se quedan.
+        assert!(default_off_commands().iter().all(|a| a[1] == WIN_E || (a[1].ends_with(r"\shell") && a.contains(&"/ve".to_owned()))));
         // Win+E se pone y se quita.
         assert!(add.iter().any(|a| a[1].starts_with(WIN_E)) && unregister_commands().iter().any(|a| a[1] == WIN_E));
     }
