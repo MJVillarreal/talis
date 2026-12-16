@@ -38,6 +38,9 @@ animations. What follows describes what is in the code; if something changes, ch
 **Tags** (`tags::COLORS` in Talis Files, the same in both themes): red `#E5484D`, orange `#C96A1A`, green `#259462`,
 blue `#4A80E8`, purple `#9D6CE8`.
 
+**Launcher commands** (`theme::BADGE_*`, the same in both themes): shut down red, restart yellow, lock blue,
+sleep moon blue; each a filled rounded square with its drawing.
+
 Outside the palette on purpose: the folder and file drawings (`theme.rs`), which are illustrations.
 
 ## Type

@@ -335,6 +335,7 @@ pub fn set_launcher(on: bool) -> io::Result<()> {
 pub fn product() -> crate::setup::Product {
     use crate::{setup, theme::Lucide};
     let now = proposed();
+    let keys = crate::config::Config::load(&crate::config::file()).0.launcher.shortcut.label();
     setup::Product {
         name: APP,
         version: crate::VERSION,
@@ -342,10 +343,17 @@ pub fn product() -> crate::setup::Product {
         installed: install_dir(APP).is_ok_and(|dir| dir.join(EXE).is_file()),
         choices: vec![
             setup::Choice { icon: Lucide::FolderOpen, title: tr("Default file explorer", "Explorador predeterminado").into(), detail: tr("Folders and Win+E open Talis Files.", "Las carpetas y Win+E abren Talis Files.").into(), on: now.default_explorer },
-            setup::Choice { icon: Lucide::Search, title: LAUNCHER_NAME.into(), detail: tr("Win+Alt+Space to open programs and files. Starts with Windows.", "Win+Alt+Espacio para abrir programas y archivos. Arranca con Windows.").into(), on: now.launcher },
+            setup::Choice { icon: Lucide::Search, title: LAUNCHER_NAME.into(), detail: trf!("{keys} to open programs and files. Starts with Windows.", "{keys} para abrir programas y archivos. Arranca con Windows.").into(), on: now.launcher },
         ],
         install: |on| install(Options { default_explorer: on[0], launcher: on[1] }),
         open: || Command::new(install_dir(APP)?.join(EXE)).spawn().map(drop),
+        tip: Some(setup::Tip {
+            choice: 1,
+            keys: keys.split('+').map(|k| k.to_owned().into()).collect(),
+            text: trf!("opens {LAUNCHER_NAME} from anywhere", "abre {LAUNCHER_NAME} desde cualquier lado").into(),
+            button: tr("Try it now", "Probarlo ahora").into(),
+            run: crate::tray::open_running,
+        }),
     }
 }
 

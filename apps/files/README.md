@@ -80,8 +80,12 @@ installed `git`, shows in list view, and a repository without changes shows noth
 - It can be turned off in Settings. No administrator permissions needed.
 
 ### Talis Launcher (`Win+Alt+Space`)
+- The shortcut can be changed in Settings (`Ctrl+Alt+Space`, `Alt+Shift+Space` or `Ctrl+Space`). There is also an
+  icon next to the clock: click it to open the bar, right click to hide it.
 - A floating bar to find and open programs, Microsoft Store ones too. Arrows to choose, `Enter` to open,
   `Esc` or a click outside to close.
+- **Lock**, **Sleep**, **Restart** and **Shut down** too: type their name (in English or Spanish). Restart and shut
+  down ask for a second `Enter`.
 - `→` switches to **Files** (whole computer) and `←` goes back. The file index is built the first time it is
   asked for and stays; what is created later shows at once.
 - It stays in the background and starts with the session (`--launcher`). It is enabled when installing and can
@@ -224,6 +228,7 @@ The installer window, the updater, the language and the colors are in [`shared/`
 | `src/recent.rs` | Windows recent files |
 | `src/cloud.rs` | State of what is in OneDrive |
 | `src/launcher.rs` | The launcher |
+| `src/tray.rs` | Its global shortcut and the icon next to the clock |
 | `src/zips.rs` | Archives as folders, extract and compress |
 | `src/extras.rs` | Clipboard, previews, thumbnails, search and folder watching |
 | `src/player.rs` | mpv embedded in a child window, controlled through a pipe |

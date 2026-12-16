@@ -154,6 +154,62 @@ impl Default for MenuConfig {
     }
 }
 
+/// The global shortcut of the launcher. A short list: these do not fight with Windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum Hotkey {
+    #[default]
+    #[serde(rename = "win+alt+space")]
+    WinAltSpace,
+    #[serde(rename = "ctrl+alt+space")]
+    CtrlAltSpace,
+    #[serde(rename = "alt+shift+space")]
+    AltShiftSpace,
+    #[serde(rename = "ctrl+space")]
+    CtrlSpace,
+}
+
+impl Hotkey {
+    pub const ALL: [Hotkey; 4] = [Hotkey::WinAltSpace, Hotkey::CtrlAltSpace, Hotkey::AltShiftSpace, Hotkey::CtrlSpace];
+
+    /// The keys joined with "+", for display.
+    pub fn label(self) -> &'static str {
+        match self {
+            Hotkey::WinAltSpace => tr("Win+Alt+Space", "Win+Alt+Espacio"),
+            Hotkey::CtrlAltSpace => tr("Ctrl+Alt+Space", "Ctrl+Alt+Espacio"),
+            Hotkey::AltShiftSpace => tr("Alt+Shift+Space", "Alt+Mayús+Espacio"),
+            Hotkey::CtrlSpace => tr("Ctrl+Space", "Ctrl+Espacio"),
+        }
+    }
+
+    /// Windows `MOD_*` flags; the key is always Space.
+    pub fn modifiers(self) -> u32 {
+        const ALT: u32 = 1;
+        const CTRL: u32 = 2;
+        const SHIFT: u32 = 4;
+        const WIN: u32 = 8;
+        match self {
+            Hotkey::WinAltSpace => WIN | ALT,
+            Hotkey::CtrlAltSpace => CTRL | ALT,
+            Hotkey::AltShiftSpace => ALT | SHIFT,
+            Hotkey::CtrlSpace => CTRL,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct LauncherConfig {
+    pub shortcut: Hotkey,
+    /// The icon next to the clock.
+    pub tray_icon: bool,
+}
+
+impl Default for LauncherConfig {
+    fn default() -> Self {
+        LauncherConfig { shortcut: Hotkey::default(), tray_icon: true }
+    }
+}
+
 /// A custom submenu: holds entries like a menu's (and may hold others).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
@@ -192,6 +248,7 @@ pub struct Config {
     pub general: General,
     pub menu: MenuConfig,
     pub toolbar: Toolbar,
+    pub launcher: LauncherConfig,
     /// Shortcuts that change the built-in ones: `copy = "ctrl+c"`. Several separated by comma; empty removes it.
     pub shortcuts: BTreeMap<String, String>,
     /// Shortcuts of custom commands, by their `id`.

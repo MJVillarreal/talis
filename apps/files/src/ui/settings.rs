@@ -382,10 +382,30 @@ impl Explorer {
         let launcher = self.toggle("launcher", now.launcher, system::LAUNCHER_NAME, p, cx, move |this, _, cx| {
             this.set_windows(cx, system::Options { launcher: !now.launcher, ..now }, move || system::set_launcher(!now.launcher));
         });
+        let (shortcut, tray_icon) = (self.app.config.launcher.shortcut, self.app.config.launcher.tray_icon);
+        let labels = config::Hotkey::ALL.map(config::Hotkey::label);
+        let picked = config::Hotkey::ALL.iter().position(|h| *h == shortcut).unwrap_or(0);
+        let keys = self.segmented("launcher-shortcut", &labels, picked, p, cx, move |this, i, window, cx| {
+            let wanted = config::Hotkey::ALL[i];
+            if wanted != shortcut && !tray::available(wanted) {
+                let keys = wanted.label();
+                this.app.dialog = Some(Dialog::Message(trf!("Another program already uses {keys}.", "Otro programa ya usa {keys}.")));
+                cx.notify();
+                return;
+            }
+            this.edit_config(window, cx, |c| c.launcher.shortcut = wanted);
+        });
+        let icon = self.toggle("launcher-tray", tray_icon, tr("Icon next to the clock", "Icono junto al reloj"), p, cx, move |this, window, cx| {
+            this.edit_config(window, cx, |c| c.launcher.tray_icon = !tray_icon);
+        });
         Some(
             self.card("Windows", "", p)
                 .child(self.setting_row(tr("Default file explorer", "Explorador predeterminado"), tr("Folders and Win+E open Talis Files.", "Las carpetas y Win+E abren Talis Files."), default, p))
-                .child(self.setting_row(system::LAUNCHER_NAME, tr("Win+Alt+Space to open programs and files. Starts with Windows.", "Win+Alt+Espacio para abrir programas y archivos. Arranca con Windows."), launcher, p)),
+                .child(self.setting_row(system::LAUNCHER_NAME, tr("Opens programs and files from anywhere. Starts with Windows.", "Abre programas y archivos desde cualquier lado. Arranca con Windows."), launcher, p))
+                .when(now.launcher, |card| {
+                    card.child(self.setting_row(tr("Launcher shortcut", "Atajo del launcher"), "", keys, p))
+                        .child(self.setting_row(tr("Icon next to the clock", "Icono junto al reloj"), tr("Click it to open the launcher.", "Haz clic para abrir el launcher."), icon, p))
+                }),
         )
     }
 

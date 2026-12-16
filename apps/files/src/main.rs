@@ -13,6 +13,7 @@ mod recycle;
 mod shellmenu;
 mod system;
 mod tags;
+mod tray;
 mod ui;
 mod zips;
 
@@ -878,6 +879,9 @@ impl App {
         match error {
             Some(text) => self.dialog = Some(Dialog::Message(text)),
             None => {
+                if config.launcher != self.config.launcher {
+                    tray::reload_running();
+                }
                 self.config = config;
                 self.config_applied = true;
                 self.sync_index();
@@ -887,9 +891,14 @@ impl App {
 
     /// Saves the settings (for instance from the settings screen) and leaves them applied.
     fn set_config(&mut self, config: config::Config) {
+        let launcher = config.launcher != self.config.launcher;
         self.config = config;
         if let Err(e) = self.config.save(&config::file()) {
             self.dialog = Some(Dialog::Message(trf!("Could not save the settings: {e}", "No se pudo guardar la configuración: {e}")));
+        }
+        // The launcher is another process: it reads the file again.
+        if launcher {
+            tray::reload_running();
         }
         // Saving changes the file timestamp: it is noted so we do not reload what we just wrote.
         self.config_stamp = config_stamp();

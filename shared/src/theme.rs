@@ -100,6 +100,12 @@ pub fn palette(dark: bool) -> Palette {
     }
 }
 
+/// Badges with a meaning of their own, the same in both themes: (fill, drawing).
+pub const BADGE_RED: (u32, u32) = (0xc42b1c, 0xffffff);
+pub const BADGE_YELLOW: (u32, u32) = (0xffd60a, 0x1c1c1e);
+pub const BADGE_BLUE: (u32, u32) = (0x0a64c8, 0xffffff);
+pub const BADGE_MOON: (u32, u32) = (0x4b55a8, 0xffffff);
+
 /// WCAG 2.1 contrast ratio between two colors.
 pub fn contrast(a: u32, b: u32) -> f64 {
     let luminance = |c: u32| {
@@ -204,6 +210,8 @@ pub enum Icon {
     Drive,
     /// Line icon in the accent color, for quick access.
     Symbol(Lucide),
+    /// Drawing on a rounded square of its own color.
+    Badge(Lucide, (u32, u32)),
 }
 
 /// The icon in a square of `size` points.
@@ -282,12 +290,24 @@ fn draw_icon(icon: Icon, size: f32, accent: u32, fade: Option<u32>) -> AnyElemen
         }
         Icon::Drive => symbol(Lucide::HardDrive, 0x919191).into_any_element(),
         Icon::Symbol(name) => symbol(name, accent).into_any_element(),
+        Icon::Badge(name, (fill, drawing)) => base
+            .rounded(px(size * 0.28))
+            .bg(rgb(mix(fill)))
+            .child(lucide(name, size * 0.62).flex().items_center().justify_center().size(px(size)).line_height(px(size)).text_color(rgb(mix(drawing))))
+            .into_any_element(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn badge_drawings_stand_out() {
+        for (fill, drawing) in [BADGE_RED, BADGE_YELLOW, BADGE_BLUE, BADGE_MOON] {
+            assert!(contrast(fill, drawing) >= 4.5, "{fill:06x}");
+        }
+    }
 
     #[test]
     fn minimum_contrasts() {

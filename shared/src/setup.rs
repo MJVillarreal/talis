@@ -23,6 +23,16 @@ pub struct Choice {
     pub on: bool,
 }
 
+/// Something to show once installed: the shortcut of what was just turned on, with a button to try it.
+pub struct Tip {
+    /// Only shown if this choice ended up checked.
+    pub choice: usize,
+    pub keys: Vec<SharedString>,
+    pub text: SharedString,
+    pub button: SharedString,
+    pub run: fn(),
+}
+
 pub struct Product {
     pub name: &'static str,
     pub version: &'static str,
@@ -33,6 +43,7 @@ pub struct Product {
     /// Receives which options ended up checked, in the order of `choices`. Runs off the window thread.
     pub install: fn(&[bool]) -> io::Result<()>,
     pub open: fn() -> io::Result<()>,
+    pub tip: Option<Tip>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -105,6 +116,35 @@ impl Setup {
             }
         }
         cx.notify();
+    }
+
+    fn tip(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let tip = self.product.tip.as_ref().filter(|t| self.product.choices.get(t.choice).is_some_and(|c| c.on))?;
+        let key = |text: SharedString| div().px(px(14.0)).py(px(8.0)).rounded(px(8.0)).bg(rgb(p.field)).border_1().border_color(rgb(p.line)).font_weight(FontWeight::SEMIBOLD).text_size(px(16.0)).child(text);
+        let run = tip.run;
+        let button = div()
+            .id("try")
+            .role(Role::Button)
+            .aria_label(tip.button.clone())
+            .px(px(16.0))
+            .py(px(7.0))
+            .rounded(px(8.0))
+            .bg(rgb(p.field))
+            .text_color(rgb(p.accent_text))
+            .hover(|s| s.bg(rgb(p.hover)))
+            .child(tip.button.clone())
+            .on_click(cx.listener(move |_, _, _, _| run()));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(10.0))
+                .pb(px(14.0))
+                .child(div().flex().gap(px(6.0)).children(tip.keys.iter().cloned().map(key)))
+                .child(note(tip.text.clone(), p.dim))
+                .child(button),
+        )
     }
 
     fn choice(&self, index: usize, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -214,6 +254,7 @@ impl Render for Setup {
                     .child(note(tr("Installing…", "Instalando…"), p.dim))
             }
             Stage::Done => body
+                .children(self.tip(&p, cx))
                 .child(div().w_full().text_center().font_weight(FontWeight::MEDIUM).text_size(px(16.0)).child(tr("All set", "Todo listo")))
                 .child(note(tr("To remove it: Installed apps in Windows.", "Para quitarlo: Aplicaciones instaladas de Windows."), p.dim)),
             Stage::Failed(why) => body

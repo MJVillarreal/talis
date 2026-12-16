@@ -1,10 +1,10 @@
-//! The launcher: a background process (`--launcher`) that with Win+Alt+Space opens a floating
+//! The launcher: a background process (`--launcher`) that with its shortcut (Win+Alt+Space by default) opens a floating
 //! bar to find programs and open them. The right arrow switches to searching files.
 
 use crate::i18n::{tr, trf};
 use std::{cell::RefCell, os::windows::process::CommandExt as _, path::PathBuf, process::Command, rc::Rc, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
-use futures::{StreamExt as _, channel::mpsc::{UnboundedSender, unbounded}};
+use futures::{StreamExt as _, channel::mpsc::unbounded};
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, Entity, MouseButton, QuitMode, Subscription, Window,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img, point, prelude::*, px, rgb, size,
@@ -15,7 +15,7 @@ use gpui_component::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::{config, extras::{self, Wake}, index::Index, system, theme::{self, Icon, Lucide, lucide}};
+use crate::{config, extras::{self, Wake}, index::Index, system, tray, theme::{self, Icon, Lucide, lucide}};
 
 const WIDTH: f32 = 620.0;
 const BAR: f32 = 58.0;
@@ -41,6 +41,96 @@ enum Mode {
 /// The file index: it does not exist until someone asks to search files, and then it stays.
 type Files = Rc<RefCell<Option<Index>>>;
 
+/// What can be done with the computer itself, offered next to the programs.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Power {
+    Lock,
+    Sleep,
+    Restart,
+    ShutDown,
+}
+
+impl Power {
+    const ALL: [Power; 4] = [Power::Lock, Power::Sleep, Power::Restart, Power::ShutDown];
+
+    /// What can be typed to find it, in both languages.
+    fn names(self) -> &'static [&'static str] {
+        match self {
+            Power::Lock => &["lock", "bloquear"],
+            Power::Sleep => &["sleep", "suspender", "dormir"],
+            Power::Restart => &["restart", "reboot", "reiniciar"],
+            Power::ShutDown => &["shutdown", "shut down", "apagar"],
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Power::Lock => tr("Lock", "Bloquear"),
+            Power::Sleep => tr("Sleep", "Suspender"),
+            Power::Restart => tr("Restart", "Reiniciar"),
+            Power::ShutDown => tr("Shut down", "Apagar"),
+        }
+    }
+
+    fn icon(self) -> Lucide {
+        match self {
+            Power::Lock => Lucide::Lock,
+            Power::Sleep => Lucide::Moon,
+            Power::Restart => Lucide::RotateCw,
+            Power::ShutDown => Lucide::Power,
+        }
+    }
+
+    fn badge(self) -> (u32, u32) {
+        match self {
+            Power::Lock => theme::BADGE_BLUE,
+            Power::Sleep => theme::BADGE_MOON,
+            Power::Restart => theme::BADGE_YELLOW,
+            Power::ShutDown => theme::BADGE_RED,
+        }
+    }
+
+    /// What closes the session is asked twice.
+    fn warning(self) -> Option<&'static str> {
+        match self {
+            Power::Lock | Power::Sleep => None,
+            Power::Restart => Some(tr("Press Enter again to restart", "Pulsa Intro otra vez para reiniciar")),
+            Power::ShutDown => Some(tr("Press Enter again to shut down", "Pulsa Intro otra vez para apagar")),
+        }
+    }
+
+    fn run(self) {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn LockWorkStation() -> i32;
+        }
+        #[link(name = "powrprof")]
+        unsafe extern "system" {
+            fn SetSuspendState(hibernate: u8, force: u8, no_wake_events: u8) -> u8;
+        }
+        // Without /f: a program with unsaved work can still ask.
+        let shutdown = |option| {
+            let _ = Command::new("shutdown.exe").args([option, "/t", "0"]).creation_flags(0x0800_0000).spawn();
+        };
+        match self {
+            Power::Lock => unsafe {
+                LockWorkStation();
+            },
+            // It does not return until the computer wakes up.
+            Power::Sleep => {
+                std::thread::spawn(|| unsafe { SetSuspendState(0, 0, 0) });
+            }
+            Power::Restart => shutdown("/r"),
+            Power::ShutDown => shutdown("/s"),
+        }
+    }
+}
+
+enum Found {
+    Program(Program),
+    Power(Power),
+}
+
 /// A result row.
 #[derive(Clone)]
 struct Hit {
@@ -50,6 +140,7 @@ struct Hit {
     path: PathBuf,
     /// Drawing if there is no thumbnail (programs always have their own).
     icon: Option<Icon>,
+    power: Option<Power>,
 }
 
 /// A program as the Start menu lists it (Microsoft Store ones too).
@@ -124,14 +215,21 @@ fn rank(name: &str, query: &str) -> Option<u8> {
 }
 
 /// The best `SHOWN` for what was typed. With no text nothing is shown: just the bar.
-fn matching(programs: &[Program], query: &str) -> Vec<Program> {
+fn matching(programs: &[Program], query: &str) -> Vec<Found> {
     let query = query.trim();
     if query.is_empty() {
         return Vec::new();
     }
-    let mut found: Vec<(u8, usize, &Program)> = programs.iter().filter_map(|p| Some((rank(&p.name, query)?, p.name.len(), p))).collect();
-    found.sort_by_key(|(score, length, _)| (*score, *length));
-    found.into_iter().take(SHOWN).map(|(_, _, p)| p.clone()).collect()
+    let programs = programs.iter().filter_map(|p| Some(((rank(&p.name, query)?, false, p.name.len()), Found::Program(p.clone()))));
+    // On a tie a program goes first: Enter must not reach for the power button by surprise.
+    // Only from two letters, and only if a name or one of its words starts like that.
+    let power = Power::ALL.into_iter().filter(|_| query.chars().count() > 1).filter_map(|c| {
+        let score = c.names().iter().filter_map(|name| rank(name, query)).filter(|r| *r < 2).min()?;
+        Some(((score, true, c.label().len()), Found::Power(c)))
+    });
+    let mut found: Vec<_> = programs.chain(power).collect();
+    found.sort_by_key(|(key, _)| *key);
+    found.into_iter().take(SHOWN).map(|(_, found)| found).collect()
 }
 
 struct Launcher {
@@ -229,7 +327,10 @@ impl Launcher {
             Mode::Programs => {
                 self.results = matching(&self.programs.lock().unwrap(), query)
                     .into_iter()
-                    .map(|p| Hit { path: p.shell_path(), name: p.name, detail: None, icon: None })
+                    .map(|found| match found {
+                        Found::Program(p) => Hit { path: p.shell_path(), name: p.name, detail: None, icon: None, power: None },
+                        Found::Power(c) => Hit { path: PathBuf::new(), name: c.label().to_owned(), detail: None, icon: Some(Icon::Badge(c.icon(), c.badge())), power: Some(c) },
+                    })
                     .collect();
                 self.none = false;
                 self.selected = 0;
@@ -271,6 +372,7 @@ impl Launcher {
                 icon: Some(e.icon()),
                 name: e.name,
                 path: e.path,
+                power: None,
             })
             .collect();
         self.none = self.results.is_empty();
@@ -381,6 +483,15 @@ impl Launcher {
             .child(key("right-key", Lucide::ArrowRight, Mode::Files, 1.0 - at, -14.0))
     }
 
+    /// Moving elsewhere takes back a pending confirmation.
+    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        for hit in self.results.iter_mut().filter(|h| h.power.is_some()) {
+            hit.detail = None;
+        }
+        self.selected = index;
+        cx.notify();
+    }
+
     /// Fades out and then the window closes.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing.is_some() {
@@ -401,10 +512,19 @@ impl Launcher {
         if self.search.is_some() {
             return;
         }
-        let Some(hit) = self.results.get(index) else {
+        let Some(hit) = self.results.get_mut(index) else {
             return;
         };
-        if self.mode == Mode::Files {
+        if let Some(power) = hit.power {
+            // The warning under the name is what remembers that it was already asked once.
+            if let Some(warning) = power.warning().filter(|_| hit.detail.is_none()) {
+                hit.detail = Some(warning.to_owned());
+                self.selected = index;
+                cx.notify();
+                return;
+            }
+            power.run();
+        } else if self.mode == Mode::Files {
             if opener::open(&hit.path).is_ok() {
                 crate::recent::note(&hit.path);
             }
@@ -505,14 +625,12 @@ impl Render for Launcher {
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close(window, cx)))
             // The text field turns these keys into its own actions: they are intercepted before it.
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                this.selected = (this.selected + 1).min(this.results.len().saturating_sub(1));
+                this.select((this.selected + 1).min(this.results.len().saturating_sub(1)), cx);
                 cx.stop_propagation();
-                cx.notify();
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                this.selected = this.selected.saturating_sub(1);
+                this.select(this.selected.saturating_sub(1), cx);
                 cx.stop_propagation();
-                cx.notify();
             }))
             .capture_action(cx.listener(|this, _: &MoveRight, window, cx| this.arrow(Mode::Files, window, cx)))
             .capture_action(cx.listener(|this, _: &MoveLeft, window, cx| this.arrow(Mode::Programs, window, cx)))
@@ -530,41 +648,6 @@ impl Render for Launcher {
             )
             .when(height > 1.0, |d| d.child(panel().h(px(height)).child(list)))
     }
-}
-
-/// Win+Alt+Space, reported from a thread with its own message loop.
-fn listen(pressed: UnboundedSender<()>) {
-    #[repr(C)]
-    struct Message {
-        window: isize,
-        message: u32,
-        wparam: usize,
-        lparam: isize,
-        time: u32,
-        point: [i32; 2],
-    }
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn RegisterHotKey(window: isize, id: i32, modifiers: u32, key: u32) -> i32;
-        fn GetMessageW(message: *mut Message, window: isize, first: u32, last: u32) -> i32;
-    }
-    std::thread::spawn(move || {
-        const ALT_WIN_NOREPEAT: u32 = 0x1 | 0x8 | 0x4000;
-        const SPACE: u32 = 0x20;
-        const HOTKEY: u32 = 0x312;
-        unsafe {
-            // If another program already has the combination, there is nothing to do: the process exits.
-            if RegisterHotKey(0, 1, ALT_WIN_NOREPEAT, SPACE) == 0 {
-                std::process::exit(1);
-            }
-            let mut message: Message = std::mem::zeroed();
-            while GetMessageW(&mut message, 0, 0, 0) > 0 {
-                if message.message == HOTKEY && pressed.unbounded_send(()).is_err() {
-                    break;
-                }
-            }
-        }
-    });
 }
 
 /// What survives from one opening to the next.
@@ -635,7 +718,7 @@ pub fn run() {
         theme::load_fonts(cx);
         let (pressed, mut presses) = unbounded();
         let (wake, mut woken) = unbounded();
-        listen(pressed);
+        tray::listen(pressed);
         let programs: Programs = Arc::default();
         refresh(&programs, Wake(wake.clone()));
         let thumbs = Rc::new(RefCell::new(extras::Thumbs::new(Wake(wake.clone()))));
@@ -668,11 +751,26 @@ mod tests {
     #[test]
     fn what_starts_like_that_comes_first() {
         let programs: Vec<Program> = ["Sticky notes", "Cámara", "Notion", "Visual Studio Code"].map(|n| Program { name: n.into(), id: n.into() }).into();
-        let names = |q| matching(&programs, q).into_iter().map(|p| p.name).collect::<Vec<_>>();
+        let names = |q| {
+            matching(&programs, q)
+                .into_iter()
+                .map(|found| match found {
+                    Found::Program(p) => p.name,
+                    Found::Power(c) => format!("{c:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
         assert_eq!(names("not"), ["Notion", "Sticky notes"]);
         assert_eq!(names("camara"), ["Cámara"]);
         assert_eq!(names("vsc"), ["Visual Studio Code"]);
         assert!(names("  ").is_empty() && names("zzz").is_empty());
+        // Both languages find the computer commands, and a program that matches as well goes first.
+        for (query, command) in [("shutdown", "ShutDown"), ("apag", "ShutDown"), ("reinic", "Restart"), ("lock", "Lock"), ("suspender", "Sleep")] {
+            assert_eq!(names(query), [command], "{query}");
+        }
+        assert_eq!(names("s"), ["Sticky notes", "Visual Studio Code"]);
+        let locks = [Program { name: "Lockdown".into(), id: "l".into() }];
+        assert!(matches!(&matching(&locks, "lock")[..], [Found::Program(_), Found::Power(Power::Lock)]));
     }
 
     #[test]
