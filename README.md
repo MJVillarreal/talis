@@ -17,7 +17,7 @@ comes from the Arabic for "the third".
 
 | Program | What it is | Runs on | Get it |
 |---------|------------|---------|--------|
-| **[Talis Files](apps/files/README.md)** | A file explorer that replaces Windows Explorer, with tabs, previews, instant search and a launcher. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.1.0/TalisFiles-Setup.exe)** |
+| **[Talis Files](apps/files/README.md)** | A file explorer that replaces Windows Explorer, with tabs, previews, instant search and a launcher. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.1.1/TalisFiles-Setup.exe)** |
 
 ## Installing
 
