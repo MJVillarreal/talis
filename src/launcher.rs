@@ -28,7 +28,9 @@ const MARGIN: f32 = 24.0;
 const TABS: f32 = 36.0;
 const TAB: f32 = 134.0;
 /// Alto de la ventana: fijo y transparente, así los resultados crecen sin que dé saltos.
-const HEIGHT: f32 = MARGIN * 2.0 + TABS + GAP + BAR + GAP + SHOWN as f32 * ROW + 12.0;
+/// Lo que el panel de resultados añade a sus filas: 6 de margen y 1 de borde, arriba y abajo.
+const FRAME: f32 = 14.0;
+const HEIGHT: f32 = MARGIN * 2.0 + TABS + GAP + BAR + GAP + SHOWN as f32 * ROW + FRAME;
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Programs,
@@ -207,7 +209,7 @@ impl Launcher {
     /// Alto del cuadro de resultados en este instante.
     fn card_height(&self) -> f32 {
         let rows = self.results.len() + usize::from(self.indexing() || self.none);
-        let target = if rows == 0 { 0.0 } else { rows as f32 * ROW + 12.0 };
+        let target = if rows == 0 { 0.0 } else { rows as f32 * ROW + FRAME };
         let (from, since) = self.grow;
         from + (target - from) * self.progress(since)
     }
