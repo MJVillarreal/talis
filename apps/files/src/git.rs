@@ -39,7 +39,19 @@ pub fn status(dir: &Path) -> HashMap<String, State> {
         return HashMap::new();
     }
     let prefix = git(dir, &["rev-parse", "--show-prefix"]);
-    let listed = git(dir, &["status", "--porcelain=v1", "-z", "--", "."]);
+    // The folder may come from a download: its own configuration must not make `status` run programs.
+    // shortcut: filters set in the repository itself are off, so its filtered files may show as modified.
+    let scoped = git(dir, &["config", "--show-scope", "--name-only", "--get-regexp", r"^filter\."]).unwrap_or_default();
+    let mut off = vec!["core.fsmonitor=false".to_owned()];
+    for (scope, key) in scoped.lines().filter_map(|line| line.split_once('\t')) {
+        if let ("local" | "worktree", Some((filter, _))) = (scope, key.rsplit_once('.')) {
+            off.extend(["clean=", "process=", "required=false"].map(|value| format!("{filter}.{value}")));
+        }
+    }
+    let mut args: Vec<&str> = off.iter().flat_map(|value| ["-c", value]).collect();
+    // `dirty`: looking inside submodules would read their configuration too.
+    args.extend(["status", "--porcelain=v1", "-z", "--ignore-submodules=dirty", "--", "."]);
+    let listed = git(dir, &args);
     match (prefix, listed) {
         (Some(prefix), Some(listed)) => parse(&listed, prefix.trim()),
         _ => HashMap::new(),
@@ -94,6 +106,24 @@ mod tests {
         git(&root, &["init", "-q"]).expect("git installed");
         std::fs::write(root.join("inside").join("año.txt"), "x").unwrap();
         assert_eq!(status(&root).get("inside"), Some(&State::New));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_repository_cannot_make_it_run_programs() {
+        let root = std::env::temp_dir().join(format!("talis-git-evil-{}", std::process::id()));
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]).expect("git installed");
+        std::fs::write(repo.join("a.txt"), "a").unwrap();
+        git(&repo, &["add", "a.txt"]).unwrap();
+        git(&repo, &["config", "core.fsmonitor", "echo x > ../fsmonitor.ran; false"]).unwrap();
+        git(&repo, &["config", "filter.p.clean", "echo x > ../filter.ran; cat"]).unwrap();
+        std::fs::write(repo.join(".git/info/attributes"), "* filter=p").unwrap();
+        // A different size, so that `status` has to look at the content.
+        std::fs::write(repo.join("a.txt"), "changed").unwrap();
+        assert!(status(&repo).contains_key("a.txt"));
+        assert!(!root.join("fsmonitor.ran").exists() && !root.join("filter.ran").exists());
         let _ = std::fs::remove_dir_all(root);
     }
 }
