@@ -207,11 +207,13 @@ pub struct LauncherConfig {
     pub tray_icon: bool,
     /// The Windows key, pressed alone, opens the launcher instead of Start.
     pub windows_key: bool,
+    /// Offers the programs opened last when nothing is typed.
+    pub recent: bool,
 }
 
 impl Default for LauncherConfig {
     fn default() -> Self {
-        LauncherConfig { shortcut: Hotkey::default(), tray_icon: true, windows_key: false }
+        LauncherConfig { shortcut: Hotkey::default(), tray_icon: true, windows_key: false, recent: true }
     }
 }
 

@@ -175,8 +175,8 @@ struct Hit {
     /// The executable of a program, when Windows says which it is.
     target: Option<PathBuf>,
     extra: Option<Extra>,
-    /// Why it is offered without having been asked for.
-    tag: Option<&'static str>,
+    /// Why it is offered without having been asked for: pinned or recent.
+    tag: Option<Lucide>,
 }
 
 /// A program as the Start menu lists it (Microsoft Store ones too).
@@ -291,7 +291,7 @@ fn matching(programs: &[Program], query: &str) -> Vec<Found> {
     found.into_iter().take(SHOWN).map(|(_, found)| found).collect()
 }
 
-fn program_hit(program: &Program, tag: Option<&'static str>) -> Hit {
+fn program_hit(program: &Program, tag: Option<Lucide>) -> Hit {
     Hit {
         name: program.name.clone(),
         path: program.shell_path(),
@@ -320,12 +320,12 @@ fn hit(found: Found) -> Hit {
 }
 
 /// With nothing typed: what is pinned, what was opened last and the way to everything else.
-fn home(programs: &[Program], history: &more::History) -> Vec<Hit> {
+fn home(programs: &[Program], history: &more::History, recent: bool) -> Vec<Hit> {
     if programs.is_empty() {
         return Vec::new();
     }
-    let recent = history.recent.iter().filter(|id| !history.pinned.contains(id));
-    let listed = history.pinned.iter().map(|id| (id, tr("Pinned", "Anclado"))).chain(recent.map(|id| (id, tr("Recent", "Reciente"))));
+    let recent = history.recent.iter().filter(|id| recent && !history.pinned.contains(id));
+    let listed = history.pinned.iter().map(|id| (id, Lucide::Pin)).chain(recent.map(|id| (id, Lucide::Clock)));
     let mut hits: Vec<Hit> = listed.filter_map(|(id, tag)| Some(program_hit(programs.iter().find(|p| &p.id == id)?, Some(tag)))).take(SHOWN - 1).collect();
     hits.push(Hit { name: tr("All programs", "Todos los programas").to_owned(), icon: Some(Icon::Badge(Lucide::LayoutGrid, theme::BADGE_MOON)), extra: Some(Extra::All), ..Default::default() });
     hits
@@ -375,6 +375,8 @@ struct Launcher {
     /// What `Ctrl+Enter` would run with what is typed.
     run: Option<more::Run>,
     history: more::History,
+    /// Whether the programs opened last are noted and offered.
+    recent: bool,
     /// What the mouse wheel has moved and did not add up to a row yet.
     wheel: f32,
     /// The open menu of a program, where, and what closes it.
@@ -385,7 +387,8 @@ struct Launcher {
 impl Launcher {
     fn new(shared: Shared, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let Shared { programs, thumbs, files, wake } = shared;
-        let general = config::Config::load(&config::file()).0.general;
+        let config = config::Config::load(&config::file()).0;
+        let general = config.general;
         let animate = match general.animations {
             config::Animations::On => true,
             config::Animations::Off => false,
@@ -448,7 +451,7 @@ impl Launcher {
         ];
         let now = Instant::now();
         let animation = if animate { 0.18 } else { 0.0 };
-        let mut launcher = Launcher { programs, thumbs, input, mode: Mode::Programs, switched: now - Duration::from_secs(1), files, search: None, wake, results: Vec::new(), selected: 0, dark, animation, opened: now, closing: None, grow: (0.0, now), query_waiting: false, none: false, first: 0, all: false, run: None, history: more::History::load(), wheel: 0.0, menu: None, _subscriptions: subscriptions };
+        let mut launcher = Launcher { programs, thumbs, input, mode: Mode::Programs, switched: now - Duration::from_secs(1), files, search: None, wake, results: Vec::new(), selected: 0, dark, animation, opened: now, closing: None, grow: (0.0, now), query_waiting: false, none: false, first: 0, all: false, run: None, history: more::History::load(), recent: config.launcher.recent, wheel: 0.0, menu: None, _subscriptions: subscriptions };
         launcher.find("");
         launcher
     }
@@ -487,6 +490,14 @@ impl Launcher {
         cx.notify();
     }
 
+    /// Notes a program opened from here, unless that is turned off.
+    fn opened(&mut self, id: &str) {
+        if self.recent {
+            self.history.opened(id);
+            self.history.save();
+        }
+    }
+
     /// Runs what is typed, as Win+R would.
     fn run_typed(&mut self, admin: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(run) = &self.run else {
@@ -510,7 +521,7 @@ impl Launcher {
         match self.mode {
             Mode::Programs => {
                 self.results = match query.trim().is_empty() {
-                    true => home(&self.programs.lock().unwrap(), &self.history),
+                    true => home(&self.programs.lock().unwrap(), &self.history, self.recent),
                     false => matching(&self.programs.lock().unwrap(), query).into_iter().map(hit).collect(),
                 };
                 self.run = more::command(query);
@@ -735,7 +746,7 @@ impl Launcher {
                     let _ = view.update(cx, |this, cx| run(this, window, cx));
                 })
             };
-            let (shell, opened, pin) = (hit.path.clone(), id.clone(), id.clone());
+            let (shell, chosen, pin) = (hit.path.clone(), id.clone(), id.clone());
             let (pin_icon, pin_label) = match pinned {
                 true => (Lucide::PinOff, tr("Unpin", "Desanclar")),
                 false => (Lucide::Pin, tr("Pin", "Anclar")),
@@ -743,8 +754,7 @@ impl Launcher {
             let mut menu = menu
                 .min_w(px(230.0))
                 .item(item(Lucide::ExternalLink, tr("Open", "Abrir"), None, Box::new(move |this, window, cx| {
-                    this.history.opened(&opened);
-                    this.history.save();
+                    this.opened(&chosen);
                     let _ = Command::new("explorer.exe").arg(&shell).spawn();
                     this.close(window, cx);
                 })))
@@ -835,9 +845,8 @@ impl Launcher {
             }
         } else {
             let _ = Command::new("explorer.exe").arg(&hit.path).spawn();
-            if let Some(Extra::Program(id)) = &hit.extra {
-                self.history.opened(id);
-                self.history.save();
+            if let Some(Extra::Program(id)) = hit.extra.clone() {
+                self.opened(&id);
             }
         }
         self.close(window, cx);
@@ -919,7 +928,7 @@ impl Render for Launcher {
                                 d.child(div().truncate().text_size(px(11.0)).when(!chosen, |d| d.text_color(rgb(p.dim))).child(detail))
                             }),
                     )
-                    .when_some(hit.tag, |r, tag| r.child(div().flex_none().text_size(px(11.0)).opacity(0.65).child(tag)))
+                    .when_some(hit.tag, |r, tag| r.child(lucide(tag, 13.0).flex_none().opacity(0.65)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| this.launch(i, window, cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| this.open_menu(i, event.position, window, cx))),
@@ -1157,9 +1166,11 @@ mod tests {
     fn with_nothing_typed_pinned_and_recent_are_offered() {
         let programs: Vec<Program> = ["a", "b", "c"].map(|n| Program { name: n.into(), id: n.into(), target: String::new() }).into();
         let history = more::History { pinned: vec!["c".into()], recent: vec!["a".into(), "c".into(), "gone".into()] };
-        let hits = home(&programs, &history);
+        let hits = home(&programs, &history, true);
         assert_eq!(hits.iter().map(|h| h.name.as_str()).take(2).collect::<Vec<_>>(), ["c", "a"]);
         assert_eq!((hits.len(), &hits[2].extra), (3, &Some(Extra::All)));
+        // With the recent ones turned off, only the pinned.
+        assert_eq!(home(&programs, &history, false).len(), 2);
     }
 
     /// In a window that is never shown; nothing is really run.

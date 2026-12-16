@@ -510,12 +510,17 @@ impl Explorer {
         let icon = self.toggle("launcher-tray", tray_icon, tr("Icon next to the clock", "Icono junto al reloj"), p, cx, move |this, window, cx| {
             this.edit_config(window, cx, |c| c.launcher.tray_icon = !tray_icon);
         });
+        let offers = self.app.config.launcher.recent;
+        let recent = self.toggle("launcher-recent", offers, tr("Recent programs", "Programas recientes"), p, cx, move |this, window, cx| {
+            this.edit_config(window, cx, |c| c.launcher.recent = !offers);
+        });
         Some(
             self.card("Windows", "", p)
                 .child(self.setting_row(tr("Default file explorer", "Explorador predeterminado"), tr("Folders and Win+E open Talis Files.", "Las carpetas y Win+E abren Talis Files."), default, p))
                 .child(self.setting_row(system::LAUNCHER_NAME, tr("Opens programs and files from anywhere. Starts with Windows.", "Abre programas y archivos desde cualquier lado. Arranca con Windows."), launcher, p))
                 .when(now.launcher, |card| {
                     card.child(self.setting_row(tr("Launcher shortcut", "Atajo del launcher"), &also, keys, p))
+                        .child(self.setting_row(tr("Recent programs", "Programas recientes"), tr("Shows the last ones opened before you type.", "Muestra los últimos abiertos antes de escribir."), recent, p))
                         .child(self.setting_row(tr("Icon next to the clock", "Icono junto al reloj"), tr("Click it to open the launcher.", "Haz clic para abrir el launcher."), icon, p))
                 }),
         )

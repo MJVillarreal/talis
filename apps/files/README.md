@@ -110,7 +110,7 @@ installed `git`, shows in list view, and a repository without changes shows noth
 - **Windows settings pages** by name (`bluetooth`, `wifi`, `sound`, `resolution`...).
 - `Ctrl+Enter` runs what is typed, like `Win+R`: `cmd`, `regedit`, `%appdata%`, `shell:startup` or a command with its
   arguments. With `Shift` too, as administrator. If nothing else matches, it shows as a result and `Enter` is enough.
-- With nothing typed: pinned and recently opened programs, and **All programs** (mouse wheel or arrows, `Esc` to go
+- With nothing typed: pinned and recently opened programs (the recent ones can be turned off in Settings), and **All programs** (mouse wheel or arrows, `Esc` to go
   back). It opens on the screen where the mouse is.
 - `→` switches to **Files** (whole computer) and `←` goes back. The file index is built the first time it is
   asked for and stays; what is created later shows at once.
