@@ -3,7 +3,7 @@
 Screenshots you can draw on, without opening a window: press **Print Screen**, choose the area, mark it up and paste
 it wherever you want. Part of the [Talis suite](../../README.md).
 
-**[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.3/TalisShot-Setup.exe)** `TalisShot-Setup.exe`,
+**[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.4/TalisShot-Setup.exe)** `TalisShot-Setup.exe`,
 run it and choose whether it starts with Windows, so the shortcut always works.
 
 ![The capture screen: a selected area with a marker, a covered key, a box, an arrow, text and the toolbar](docs/capture.png)
