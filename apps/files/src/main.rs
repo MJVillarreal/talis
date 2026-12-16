@@ -8,8 +8,10 @@ mod index;
 mod launcher;
 mod ops;
 mod player;
+mod qr;
 mod recent;
 mod recycle;
+mod share;
 mod shellmenu;
 mod system;
 mod tags;
@@ -25,7 +27,7 @@ use std::{
     os::windows::process::CommandExt,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::Ordering::Relaxed, mpsc},
+    sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering::Relaxed}, mpsc},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -273,6 +275,24 @@ enum Dialog {
     /// Folder sizes are computed on another thread.
     Properties(PathBuf, Arc<ops::Progress>),
     BulkRename(Vec<PathBuf>, String),
+    /// The selected files, offered to a phone while this is open.
+    Phone(Arc<share::Server>),
+    /// The file, its hash (computed on another thread) and the one pasted to compare.
+    Hash(PathBuf, Arc<Hashing>, String),
+}
+
+#[derive(Default)]
+struct Hashing {
+    cancel: AtomicBool,
+    result: OnceLock<Result<String, String>>,
+}
+
+/// What Ctrl+Z can take back.
+enum Step {
+    /// Pairs (current path, previous path).
+    Moved(Vec<(PathBuf, PathBuf)>),
+    /// What went to the recycle bin, and when.
+    Deleted(Vec<PathBuf>, SystemTime),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -454,6 +474,8 @@ enum Action {
     OpenWith,
     CopyPath,
     Properties,
+    SendToPhone,
+    VerifyHash,
     FolderProperties,
     ToggleGrid,
     ToggleHidden,
@@ -600,7 +622,7 @@ struct App {
     shell_new_items: Vec<shellmenu::Entry>,
     shell_new_for: Option<PathBuf>,
     job: Option<(mpsc::Receiver<Done>, Arc<ops::Progress>)>,
-    undo: Vec<Vec<(PathBuf, PathBuf)>>,
+    undo: Vec<Step>,
     grid: bool,
     grid_cols: usize,
     thumbs: extras::Thumbs,
@@ -1022,6 +1044,8 @@ impl App {
             "rename" => Action::Rename,
             "delete" => Action::Delete,
             "properties" => Action::Properties,
+            "send_qr" => Action::SendToPhone,
+            "verify_hash" => Action::VerifyHash,
             "folder_properties" => Action::FolderProperties,
             "new_folder" => Action::NewFolder,
             "undo" => Action::Undo,
@@ -1534,11 +1558,23 @@ impl App {
     }
 
     fn undo(&mut self) {
+        // What is still leaving the list goes to the bin first: it is what gets undone.
+        if !self.restoring {
+            self.finish_delete();
+        }
         if self.job.is_some() {
             return;
         }
-        let Some(step) = self.undo.pop() else {
-            return;
+        let step = match self.undo.pop() {
+            Some(Step::Moved(step)) => step,
+            Some(Step::Deleted(paths, since)) => {
+                self.spawn_job(move |progress| {
+                    progress.say(tr("Undoing", "Deshaciendo"));
+                    Done { errors: recycle::undo_delete(&paths, since), ..Done::default() }
+                });
+                return;
+            }
+            None => return,
         };
         self.spawn_job(move |progress| {
             progress.say(tr("Undoing", "Deshaciendo"));
@@ -1583,6 +1619,18 @@ impl App {
             wake.ping();
         });
         self.dialog = Some(Dialog::Properties(path, progress));
+    }
+
+    fn verify_hash(&mut self, path: PathBuf) {
+        let hashing = Arc::new(Hashing::default());
+        let (job, target, wake) = (hashing.clone(), path.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let _ = job.result.set(ops::sha256(&target, &job.cancel).map_err(|e| e.to_string()));
+            wake.ping();
+        });
+        // A hash already on the clipboard is compared without pasting it.
+        let copied = clipboard_win::get_clipboard_string().ok().and_then(|t| ops::find_sha256(&t)).unwrap_or_default();
+        self.dialog = Some(Dialog::Hash(path, hashing, copied));
     }
 
     /// Preview of the only selected item, read on another thread.
@@ -1670,6 +1718,8 @@ impl App {
             | Action::OpenWith
             | Action::CopyPath
             | Action::Properties
+            | Action::SendToPhone
+            | Action::VerifyHash
             | Action::FolderProperties
             | Action::DeepSearch
             | Action::Compress
@@ -1979,6 +2029,17 @@ impl App {
                 }
             }
             Action::FolderProperties => self.show_properties(self.dir()),
+            Action::SendToPhone => {
+                self.dialog = Some(match share::start(self.targets()) {
+                    Ok(server) => Dialog::Phone(Arc::new(server)),
+                    Err(e) => Dialog::Message(trf!("Could not share: {e}", "No se pudo compartir: {e}")),
+                });
+            }
+            Action::VerifyHash => {
+                if let Some(file) = self.targets().into_iter().next() {
+                    self.verify_hash(file);
+                }
+            }
             Action::ToggleHidden => self.show_hidden = !self.show_hidden,
             Action::ToggleGrid => {
                 self.grid = !self.grid;
@@ -2103,7 +2164,6 @@ impl App {
                 if !selected {
                     self.select_to(row, Modifiers::default());
                 }
-                self.refresh_shell();
             }
             Action::Step(delta, mods) => {
                 let len = self.visible().len();
@@ -2135,6 +2195,7 @@ impl App {
             });
             return;
         }
+        let since = SystemTime::now();
         let result = trash::delete_all(&paths);
         // Removed right now, without waiting for the listing, so they do not reappear for an instant.
         if result.is_ok() {
@@ -2142,6 +2203,8 @@ impl App {
             self.selected.retain(|p| !paths.contains(p));
         }
         self.report(result);
+        // Also after an error: part of them may have gone.
+        self.undo.push(Step::Deleted(paths, since));
     }
 
     /// What was answered in a dialog. `accept` is "OK"; `policy`, the choice for repeated names.
@@ -2161,6 +2224,11 @@ impl App {
             self.run_transfer(sources.clone(), dir.clone(), *cut, policy);
             return;
         }
+        match &dialog {
+            Dialog::Phone(server) => server.stop(),
+            Dialog::Hash(_, hashing, _) => hashing.cancel.store(true, Relaxed),
+            _ => {}
+        }
         if !accept {
             return;
         }
@@ -2169,7 +2237,7 @@ impl App {
                 let result = ops::rename(&path, &name);
                 if result.is_ok() {
                     self.tags.moved(&path, &path.with_file_name(&name));
-                    self.undo.push(vec![(path.with_file_name(&name), path)]);
+                    self.undo.push(Step::Moved(vec![(path.with_file_name(&name), path)]));
                 }
                 self.report(result);
             }
@@ -2179,7 +2247,7 @@ impl App {
                     for (now, before) in &done {
                         self.tags.moved(before, now);
                     }
-                    self.undo.push(done);
+                    self.undo.push(Step::Moved(done));
                 }
                 if !errors.is_empty() {
                     self.dialog = Some(Dialog::Message(errors.join("\n")));
@@ -2203,7 +2271,7 @@ impl App {
                     });
                 }
             }
-            Dialog::Message(_) | Dialog::Conflict(..) | Dialog::Properties(..) => {}
+            Dialog::Message(_) | Dialog::Conflict(..) | Dialog::Properties(..) | Dialog::Phone(_) | Dialog::Hash(..) => {}
         }
     }
 
@@ -2226,7 +2294,7 @@ impl App {
                 for (now, before) in &done.moved {
                     self.tags.moved(before, now);
                 }
-                self.undo.push(done.moved);
+                self.undo.push(Step::Moved(done.moved));
             }
             if !done.clipboard.is_empty() {
                 if let Err(e) = extras::clipboard_set(&done.clipboard, false) {
@@ -2242,7 +2310,10 @@ impl App {
             if !errors.is_empty() {
                 let mut text = errors[..errors.len().min(10)].join("\n");
                 if errors.len() > 10 {
-                    text += &trf!("\n…and {} more warnings.", "\n…y {} avisos más.", errors.len() - 10);
+                    text += &match errors.len() - 10 {
+                        1 => tr("\n…and 1 more warning.", "\n…y 1 aviso más.").to_owned(),
+                        more => trf!("\n…and {more} more warnings.", "\n…y {more} avisos más."),
+                    };
                 }
                 self.dialog = Some(Dialog::Message(text));
             }

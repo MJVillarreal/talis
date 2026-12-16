@@ -10,7 +10,7 @@ const LINE: f32 = 44.0;
 /// What a row or a slice stands for.
 fn label(item: Option<&Item>) -> String {
     match item {
-        Some(Item { kind: Kind::Rest(n), .. }) => trf!("{} smaller files", "{} archivos más chicos", thousands(*n as usize)),
+        Some(Item { kind: Kind::Rest(n), .. }) => counted(*n as usize, ("{} smaller file", "{} archivo más chico"), ("{} smaller files", "{} archivos más chicos")),
         Some(item) => item.name.clone(),
         None => tr("Small items", "Elementos pequeños").to_owned(),
     }

@@ -48,13 +48,23 @@ without it.
   replaced goes to the recycle bin.
 - Delete sends to the recycle bin. On drives without one (USB or network) it may be deleted permanently.
 - **Recycle Bin** in the sidebar: view, restore, delete permanently and empty.
-- `Ctrl+Z` undoes moves and renames.
+- `Ctrl+Z` undoes moves, renames and deletes (what is deleted comes back from the recycle bin).
 - Rename several at once with `{n}` (number) and `{name}` (current name).
 - Drag and drop inside the explorer (`Ctrl` copies instead of moving). Waiting over a folder opens it. You can
   also drag from and to other programs.
 - ZIP, RAR, 7z, TAR, TAR.GZ and GZ open as read-only folders. Compression to ZIP, 7z, TAR and TAR.GZ.
 - In OneDrive each file says where it is (online only, downloaded or always on this PC), and no thumbnails are
   made of online-only files, so they are not downloaded. Without OneDrive none of this shows.
+
+### Transfer by QR
+
+Right click one or more files, **Transfer by QR**: scan the QR code and download them in the phone's browser,
+with nothing to install. Both must be on the same network. The files are offered only while the dialog is open,
+behind a random address, over plain HTTP (not encrypted: avoid public networks). The first time, the Windows
+firewall may ask for permission.
+
+### Verify a download
+Right click a file, **More options → Verify SHA-256**, and paste the hash its author published: it says whether they match.
 
 ### Disk usage
 
@@ -120,6 +130,17 @@ installed `git`, shows in list view, and a repository without changes shows noth
 
 HEIC and AVIF are not supported.
 
+## Roadmap
+
+Ideas for later, in no particular order:
+
+- [ ] **Rooms:** connect two computers with Talis Files by a code and send files between them.
+- [ ] **Duplicate finder**, to free space, next to Analyze space.
+- [ ] **Search inside files**, not only by name.
+- [ ] **Compare folders** in split view: what is missing or changed.
+- [ ] **Join and split PDFs** from the right click menu.
+- [ ] **Command palette:** one shortcut and type any action.
+
 ## Shortcuts
 
 | Key | Action |
@@ -160,8 +181,9 @@ Everything can be changed from the Settings screen (the gear on the bar, or `Ctr
 malformed, warns and keeps the previous one.
 
 - **General:** theme, animations, initial view, hidden files, icon size and double-click speed.
-- **Context menu:** which entries it has (built-in, your commands and the Windows commands under "More
-  options"), their order (by dragging) and the menu of the list's empty space.
+- **Context menu:** three columns, **Main menu**, **More options** and **Not used**: drag entries between them
+  and into the order you want (built-in actions, your commands and submenus, and the Windows commands). The menu
+  of the list's empty space is edited below.
 - **Toolbar:** the action buttons and which of the others show.
 - **Shortcuts:** all built-in ones can be changed or removed (recorded by pressing the keys), with a warning on
   duplicates.
@@ -202,7 +224,8 @@ items = ["open", "-", "cmd:terminal", "-", "copy", "delete", "windows"]
   It only writes under `HKCU\Software\Classes` (the current user, no administrator permissions). The registry
   stores the path of the `.exe`: if you move it, register it again.
 - **Windows commands in the file menu** (7-Zip, Git, Share, "Send to", Defender...): read from the shell and
-  painted in our own menu, with their submenus, after our own commands. Those the program already has are left
+  painted in our own menu, with their submenus, under **More options**. Windows is only asked for them there, so
+  the right click opens at once. Those the program already has are left
   out. They carry no icon.
 - **Drag to other programs**, and **Eject** removable drives (right click the drive).
 
@@ -234,6 +257,7 @@ The installer window, the updater, the language and the colors are in [`shared/`
 | `src/git.rs` | Git status of each entry |
 | `src/tags.rs` | Color tags |
 | `src/recent.rs` | Windows recent files |
+| `src/share.rs`, `src/qr.rs` | Sending files to a phone, and its QR code |
 | `src/cloud.rs` | State of what is in OneDrive |
 | `src/launcher.rs` | The launcher |
 | `src/tray.rs` | Its global shortcut and the icon next to the clock |

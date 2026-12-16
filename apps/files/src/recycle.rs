@@ -1,7 +1,7 @@
 //! The recycle bin: list, restore and delete for good.
 
 use crate::i18n::trf;
-use std::{collections::HashMap, io, path::PathBuf, time::{Duration, UNIX_EPOCH}};
+use std::{collections::HashMap, io, path::PathBuf, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 use trash::{TrashItem, os_limited};
 
@@ -46,6 +46,30 @@ pub fn restore(items: Vec<TrashItem>) -> Vec<String> {
         .collect()
 }
 
+/// Puts back what was at `paths` and went to the bin from `since` on: the undo of a delete.
+pub fn undo_delete(paths: &[PathBuf], since: SystemTime) -> Vec<String> {
+    let list = match os_limited::list() {
+        Ok(list) => list,
+        Err(e) => return vec![e.to_string()],
+    };
+    // Two seconds of slack: the bin keeps whole seconds.
+    let since = since.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) - 2;
+    let mut found: HashMap<PathBuf, TrashItem> = HashMap::new();
+    for item in list.into_iter().filter(|i| i.time_deleted >= since) {
+        let path = item.original_path();
+        if paths.contains(&path) && found.get(&path).is_none_or(|f| f.time_deleted < item.time_deleted) {
+            found.insert(path, item);
+        }
+    }
+    let mut errors: Vec<String> = paths
+        .iter()
+        .filter(|p| !found.contains_key(*p))
+        .map(|p| trf!("{}: it is not in the recycle bin", "{}: no está en la papelera", p.display()))
+        .collect();
+    errors.extend(restore(found.into_values().collect()));
+    errors
+}
+
 /// Deletes for good.
 pub fn purge(items: Vec<TrashItem>) -> Vec<String> {
     os_limited::purge_all(items).err().map(|e| e.to_string()).into_iter().collect()
@@ -69,6 +93,10 @@ mod tests {
         trash::delete(&file).unwrap();
         assert!(restore(vec![find()]).is_empty());
         assert!(file.is_file(), "is back in place");
+        let before = SystemTime::now();
+        trash::delete(&file).unwrap();
+        assert!(undo_delete(std::slice::from_ref(&file), before).is_empty());
+        assert!(file.is_file(), "undo brings it back");
         trash::delete(&file).unwrap();
         assert!(purge(vec![find()]).is_empty());
         assert!(!list().unwrap().0.iter().any(|e| e.name == name) && !file.exists());

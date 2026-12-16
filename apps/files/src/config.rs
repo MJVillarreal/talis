@@ -117,6 +117,8 @@ pub const NEW: &str = "new";
 pub struct MenuConfig {
     /// Menu of a file or folder.
     pub items: Vec<String>,
+    /// The second menu of an item, "More options". "windows" in it is where the Windows commands go.
+    pub more: Vec<String>,
     /// Menu of the empty space of the list.
     pub background: Vec<String>,
     /// Entries (menu or toolbar) painted as destructive, in red: the built-in name,
@@ -129,8 +131,8 @@ pub struct MenuConfig {
 }
 
 /// The current default lists. 2: the background menu has "New". 3: and no longer "New folder", which
-/// that submenu brings as "Folder". 4: the background menu has "Analyze space".
-const MENU_REVISION: u32 = 4;
+/// that submenu brings as "Folder". 4: the background menu has "Analyze space". 5: a shorter item menu.
+const MENU_REVISION: u32 = 5;
 
 fn no_revision() -> u32 {
     0
@@ -144,9 +146,10 @@ impl Default for MenuConfig {
     fn default() -> Self {
         MenuConfig {
             items: strings(&[
-                "open", "open_in_tab", "open_with", "pin", "-", "cut", "copy", "compress", "extract", "copy_path", "paste", "-", "rename",
-                "delete", "-", "properties", "windows",
+                "open", "open_in_tab", "open_with", "pin", "-", "cut", "copy", "compress", "extract", "-", "rename",
+                "delete", "-", "send_qr", "properties", "windows",
             ]),
+            more: strings(&["copy_path", "verify_hash", "-", "windows"]),
             background: strings(&["new", "paste", "undo", "select_all", "reload", "pin_here", "disk_usage", "folder_properties"]),
             destructive: strings(&["delete"]),
             revision: MENU_REVISION,
@@ -260,8 +263,8 @@ pub struct Config {
 }
 
 /// The built-in actions that can go in a menu or the toolbar, or have a shortcut.
-pub const BUILTINS: [&str; 34] = [
-    "disk_usage",
+pub const BUILTINS: [&str; 36] = [
+    "disk_usage", "send_qr", "verify_hash",
     "open", "open_in_tab", "open_with", "pin", "unpin", "cut", "copy", "paste", "compress", "extract", "copy_path", "rename", "delete",
     "properties", "new_folder", "undo", "select_all", "reload", "pin_here", "folder_properties", "back", "forward", "up", "edit_address",
     "new_tab", "close_tab", "toggle_hidden", "toggle_view", "settings", "preview", "deep_search", "search_everywhere", "split_view",
@@ -433,6 +436,20 @@ impl Config {
         if self.menu.revision < MENU_REVISION && past.contains(&self.menu.background) {
             self.menu.background = MenuConfig::default().background;
         }
+        let past_items = strings(&[
+            "open", "open_in_tab", "open_with", "pin", "-", "cut", "copy", "compress", "extract", "copy_path", "paste", "-", "rename",
+            "delete", "-", "properties", "windows",
+        ]);
+        if self.menu.revision < MENU_REVISION {
+            if self.menu.items == past_items {
+                self.menu.items = MenuConfig::default().items;
+            } else {
+                // A customized menu keeps its entries: only the new one is added, and nothing is repeated.
+                let at = self.menu.items.iter().position(|e| e == "properties").unwrap_or(self.menu.items.len());
+                self.menu.items.insert(at, "send_qr".into());
+                self.menu.more.retain(|e| e == SEPARATOR || e == WINDOWS || !self.menu.items.contains(e));
+            }
+        }
         self.menu.revision = MENU_REVISION;
         self.general.icon_size = self.general.icon_size.clamp(48.0, 192.0);
         self.general.double_click_ms = self.general.double_click_ms.clamp(150, 2000);
@@ -524,6 +541,11 @@ impl Config {
         self.resolve(list, subject, &mut Vec::new())
     }
 
+    /// The entries of "More options" for an item.
+    pub fn more_for(&self, subject: &Subject) -> Vec<Slot> {
+        self.resolve(&self.menu.more, Some(subject), &mut Vec::new())
+    }
+
     /// `open` holds the submenus being opened: one already inside itself is cut.
     fn resolve(&self, list: &[String], subject: Option<&Subject>, open: &mut Vec<String>) -> Vec<Slot> {
         let mut out: Vec<Slot> = Vec::new();
@@ -577,10 +599,10 @@ fn applies_builtin(id: &str, subject: Option<&Subject>) -> bool {
         ("open_in_tab" | "pin" | "unpin", Some(s)) if !s.is_dir => false,
         ("pin", Some(s)) => !s.pinned,
         ("unpin", Some(s)) => s.pinned,
-        ("open_with", Some(s)) => !s.is_dir,
+        ("open_with" | "send_qr" | "verify_hash", Some(s)) => !s.is_dir,
         ("extract", Some(s)) => s.is_archive,
         // Only valid in the item menu, or only in the empty space one.
-        ("open" | "open_in_tab" | "open_with" | "pin" | "unpin" | "extract" | "copy_path" | "rename" | "delete" | "properties", None) => false,
+        ("open" | "open_in_tab" | "open_with" | "pin" | "unpin" | "extract" | "copy_path" | "rename" | "delete" | "properties" | "send_qr" | "verify_hash", None) => false,
         ("pin_here" | "folder_properties" | "new_folder" | "undo" | "select_all" | "reload" | "disk_usage", Some(_)) => false,
         _ => true,
     }

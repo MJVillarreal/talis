@@ -10,6 +10,8 @@ use crate::config::{self, Config};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum List {
     Menu,
+    /// The second menu of an item.
+    More,
     Background,
     Toolbar,
     /// The entries of a custom submenu (by its position in `groups`).
@@ -47,6 +49,38 @@ struct DragRow {
     from: usize,
 }
 
+/// An entry that is in neither menu, dragged into one. `only` is for "windows", which means a
+/// different thing in each.
+#[derive(Clone)]
+struct DragNew {
+    id: String,
+    only: Option<List>,
+}
+
+/// Moves a row to position `at` of a list: the same one, or from one item menu to the other.
+fn move_row(config: &mut Config, (from, index): (List, usize), to: List, at: usize) {
+    let item_menu = |l| matches!(l, List::Menu | List::More);
+    let source = list_ref(config, from);
+    let Some(id) = source.get(index) else { return };
+    if from != to && (!item_menu(from) || !item_menu(to) || id == config::WINDOWS) {
+        return;
+    }
+    let repeated = from != to && id != config::SEPARATOR && list_ref(config, to).contains(id);
+    let Some(item) = list_mut(config, from).map(|items| items.remove(index)) else { return };
+    if let Some(items) = list_mut(config, to).filter(|_| !repeated) {
+        items.insert(at.min(items.len()), item);
+    }
+}
+
+fn add_row(config: &mut Config, new: &DragNew, to: List, at: usize) {
+    if new.only.is_some_and(|only| only != to) || (new.id != config::SEPARATOR && list_ref(config, to).contains(&new.id)) {
+        return;
+    }
+    if let Some(items) = list_mut(config, to) {
+        items.insert(at.min(items.len()), new.id.clone());
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     /// List being added to (the open "Add" panel).
@@ -82,6 +116,7 @@ pub(super) fn shortcut_text(ctrl: bool, shift: bool, alt: bool, key: &str) -> St
 fn list_mut(config: &mut Config, list: List) -> Option<&mut Vec<String>> {
     Some(match list {
         List::Menu => &mut config.menu.items,
+        List::More => &mut config.menu.more,
         List::Background => &mut config.menu.background,
         List::Toolbar => &mut config.toolbar.buttons,
         List::Group(i) => &mut config.groups.get_mut(i)?.items,
@@ -91,6 +126,7 @@ fn list_mut(config: &mut Config, list: List) -> Option<&mut Vec<String>> {
 fn list_ref(config: &Config, list: List) -> Vec<String> {
     match list {
         List::Menu => config.menu.items.clone(),
+        List::More => config.menu.more.clone(),
         List::Background => config.menu.background.clone(),
         List::Toolbar => config.toolbar.buttons.clone(),
         List::Group(i) => config.groups.get(i).map(|g| g.items.clone()).unwrap_or_default(),
@@ -100,6 +136,7 @@ fn list_ref(config: &Config, list: List) -> Vec<String> {
 fn list_key(list: List) -> String {
     match list {
         List::Menu => "lm".to_owned(),
+        List::More => "lo".to_owned(),
         List::Background => "lb".to_owned(),
         List::Toolbar => "lt".to_owned(),
         List::Group(i) => format!("lg{i}"),
@@ -109,7 +146,10 @@ fn list_key(list: List) -> String {
 /// Built-in actions that make sense in each list.
 fn allowed(list: List) -> &'static [&'static str] {
     match list {
-        List::Menu | List::Group(_) => &["open", "open_in_tab", "open_with", "pin", "unpin", "cut", "copy", "paste", "compress", "extract", "copy_path", "rename", "delete", "properties"],
+        List::Menu | List::More | List::Group(_) => &[
+            "open", "open_in_tab", "open_with", "pin", "unpin", "cut", "copy", "paste", "compress", "extract", "copy_path", "rename", "delete", "send_qr",
+            "verify_hash", "properties",
+        ],
         List::Background => &["new_folder", "paste", "undo", "select_all", "reload", "pin_here", "folder_properties"],
         List::Toolbar => &[
             "cut", "copy", "paste", "rename", "delete", "compress", "extract", "open", "properties", "copy_path", "undo", "back", "forward", "up", "reload", "new_tab",
@@ -134,7 +174,7 @@ const PRESET_CODE: &str = "preset:vscode";
 fn entry_info(config: &Config, id: &str) -> (Lucide, String) {
     match id {
         config::SEPARATOR => (Lucide::Minus, tr("Separator", "Separador").to_owned()),
-        config::WINDOWS => (Lucide::Ellipsis, tr("More options (Windows commands)", "Más opciones (órdenes de Windows)").to_owned()),
+        config::WINDOWS => (Lucide::Ellipsis, tr("More options ▸", "Más opciones ▸").to_owned()),
         config::NEW => (Lucide::FilePlus, tr("New ▸ (document, shortcut…)", "Nuevo ▸ (documento, acceso directo…)").to_owned()),
         NEW_COMMAND => (Lucide::SquareTerminal, tr("New command…", "Nuevo comando…").to_owned()),
         NEW_GROUP => (Lucide::FolderPlus, tr("New submenu…", "Nuevo desplegable…").to_owned()),
@@ -357,7 +397,8 @@ impl Explorer {
                 .max_w(px(1760.0))
                 .pb(px(40.0))
                 .child(title)
-                .child(div().flex().items_start().gap(px(14.0)).child(column().child(general).children(windows).child(toolbar).child(shortcuts)).child(column().child(menus)))
+                .child(div().flex().items_start().gap(px(14.0)).child(column().child(general).children(windows).child(toolbar)).child(column().child(shortcuts)))
+                .child(menus)
                 .child(footer)
         } else {
             div()
@@ -483,11 +524,103 @@ impl Explorer {
     }
 
     fn menu_section(&mut self, c: &Config, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
-        self.card(tr("Context menu", "Menú contextual"), tr("Drag the rows to reorder them. \"Add…\" also creates custom commands and submenus; click them in the list to edit them. \"More options\" holds the Windows commands (7-Zip, Git, Send to…). The triangle on a row paints it red (destructive action); this applies to the toolbar too.", "Arrastra las filas para reordenarlas. «Añadir…» también crea comandos propios y desplegables; púlsalos en la lista para editarlos. «Más opciones» reúne las órdenes de Windows (7-Zip, Git, Enviar a…). El triángulo de una fila la pinta en rojo (acción destructiva); vale también para la barra."), p)
-            .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child(tr("When right-clicking a file or folder", "Al hacer clic derecho en un archivo o carpeta")))
-            .child(self.list_editor(List::Menu, c, window, p, cx))
-            .child(div().pt(px(6.0)).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child(tr("When right-clicking the empty space of the list", "Al hacer clic derecho en el hueco de la lista")))
+        let heading = |text: &'static str| div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child(text);
+        self.card(tr("Context menu", "Menú contextual"), tr("Drag entries between the three columns and up or down. \"Add…\" also creates custom commands and submenus; click them to edit them. The triangle paints an entry red (destructive action); this applies to the toolbar too.", "Arrastra las entradas entre las tres columnas y arriba o abajo. «Añadir…» también crea comandos propios y desplegables; púlsalos para editarlos. El triángulo pinta una entrada en rojo (acción destructiva); vale también para la barra."), p)
+            .child(heading(tr("When right-clicking a file or folder", "Al hacer clic derecho en un archivo o carpeta")))
+            .child(self.menu_board(c, window, p, cx))
+            .child(heading(tr("When right-clicking the empty space of the list", "Al hacer clic derecho en el hueco de la lista")).pt(px(6.0)))
             .child(self.list_editor(List::Background, c, window, p, cx))
+    }
+
+    /// The item menu at a glance: what it shows, what "More options" shows and what is left out.
+    fn menu_board(&mut self, c: &Config, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let accent = p.accent_text;
+        let column = |title: &'static str| {
+            let title = div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.0)).child(title);
+            div().flex().flex_col().flex_1().min_w(px(250.0)).gap(px(8.0)).p(px(8.0)).rounded(px(10.0)).border_1().border_color(rgb(p.line)).child(title)
+        };
+        let mut board = div().flex().flex_wrap().items_stretch().gap(px(10.0));
+        for (list, id, title) in [(List::Menu, "board-menu", tr("Main menu", "Menú principal")), (List::More, "board-more", tr("More options", "Más opciones"))] {
+            let editor = self.list_editor(list, c, window, p, cx);
+            // Dropped below the last row: it goes to the end.
+            let zone = column(title)
+                .id(id)
+                .drag_over::<DragRow>(move |s, _, _, _| s.border_color(rgb(accent)))
+                .drag_over::<DragNew>(move |s, _, _, _| s.border_color(rgb(accent)))
+                .on_drop(cx.listener(move |this, d: &DragRow, window, cx| {
+                    let from = (d.list, d.from);
+                    this.settings.open_row = None;
+                    this.edit_config(window, cx, move |c| move_row(c, from, list, usize::MAX));
+                }))
+                .on_drop(cx.listener(move |this, new: &DragNew, window, cx| {
+                    let new = new.clone();
+                    this.settings.open_row = None;
+                    this.edit_config(window, cx, move |c| add_row(c, &new, list, usize::MAX));
+                }))
+                .child(editor);
+            board = board.child(zone);
+        }
+        let used = |id: &str| c.menu.items.iter().chain(&c.menu.more).any(|e| e == id);
+        let mut unused: Vec<DragNew> = allowed(List::Menu).iter().map(|id| (*id).to_owned())
+            .chain(c.commands.iter().map(|command| format!("cmd:{}", command.id)))
+            .chain(c.groups.iter().map(|group| format!("group:{}", group.id)))
+            .filter(|id| !used(id))
+            .map(|id| DragNew { id, only: None })
+            .collect();
+        for list in [List::Menu, List::More] {
+            if !list_ref(c, list).iter().any(|e| e == config::WINDOWS) {
+                unused.push(DragNew { id: config::WINDOWS.to_owned(), only: Some(list) });
+            }
+        }
+        let mut left = column(tr("Not used", "Sin usar"))
+            .id("board-unused")
+            .drag_over::<DragRow>(move |s, _, _, _| s.border_color(rgb(accent)))
+            // Dropped here: out of the menu it came from.
+            .on_drop(cx.listener(|this, d: &DragRow, window, cx| {
+                let (list, from) = (d.list, d.from);
+                if matches!(list, List::Menu | List::More) {
+                    this.settings.open_row = None;
+                    this.edit_config(window, cx, move |c| {
+                        if let Some(items) = list_mut(c, list).filter(|items| from < items.len()) {
+                            items.remove(from);
+                        }
+                    });
+                }
+            }));
+        let mut rows = div().flex().flex_col().gap(px(2.0));
+        for (n, new) in unused.into_iter().enumerate() {
+            let (icon, mut label) = entry_info(c, &new.id);
+            if new.only == Some(List::More) {
+                label = tr("Windows commands (7-Zip, Git, Send to…)", "Órdenes de Windows (7-Zip, Git, Enviar a…)").to_owned();
+            }
+            let ghost = label.clone();
+            let add = new.clone();
+            rows = rows.child(
+                div()
+                    .id(("board-unused", n))
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .h(px(32.0))
+                    .px(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(rgb(p.surface))
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .on_drag(new, move |_, at, _, cx| cx.new(|_| Ghost { what: ghost.clone(), at, plain: true }))
+                    // A click adds it too, without dragging.
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let to = add.only.unwrap_or(List::Menu);
+                        this.edit_config(window, cx, |c| add_row(c, &add, to, usize::MAX));
+                    }))
+                    .child(lucide(Lucide::GripVertical, 15.0).text_color(rgb(p.dim)))
+                    .child(lucide(icon, 15.0).text_color(rgb(p.dim)))
+                    .child(div().min_w_0().truncate().child(label)),
+            );
+        }
+        left = left.child(rows);
+        board.child(left)
     }
 
     /// Creates a submenu and adds it to this list, open for editing.
@@ -509,6 +642,7 @@ impl Explorer {
         self.edit_config(window, cx, |c| {
             c.groups.retain(|g| g.id != id);
             c.menu.items.retain(|e| *e != entry);
+            c.menu.more.retain(|e| *e != entry);
             c.menu.background.retain(|e| *e != entry);
             c.menu.destructive.retain(|e| *e != entry);
             for group in &mut c.groups {
@@ -574,7 +708,10 @@ impl Explorer {
         let accent = p.accent_text;
         let mut rows = div().flex().flex_col().gap(px(2.0));
         for (i, id) in entries.iter().enumerate() {
-            let (icon, label) = entry_info(c, id);
+            let (icon, mut label) = entry_info(c, id);
+            if list == List::More && id == config::WINDOWS {
+                label = tr("Windows commands (7-Zip, Git, Send to…)", "Órdenes de Windows (7-Zip, Git, Enviar a…)").to_owned();
+            }
             let separator = id == config::SEPARATOR;
             let destructive = c.is_destructive(id);
             // Only makes sense on actions and commands: not on a separator, a submenu or the Windows commands.
@@ -622,16 +759,15 @@ impl Explorer {
                 .on_drag(DragRow { list, from: i }, move |_, at, _, cx| cx.new(|_| Ghost { what: ghost.clone(), at, plain: true }))
                 .drag_over::<DragRow>(move |s, _, _, _| s.border_t_2().border_color(rgb(accent)))
                 .on_drop(cx.listener(move |this, d: &DragRow, window, cx| {
-                    if d.list == list && d.from != i {
-                        let from = d.from;
-                        this.edit_config(window, cx, move |c| {
-                            let Some(items) = list_mut(c, list) else { return };
-                            if from < items.len() && i < items.len() {
-                                let item = items.remove(from);
-                                items.insert(i, item);
-                            }
-                        });
-                    }
+                    let from = (d.list, d.from);
+                    this.settings.open_row = None;
+                    this.edit_config(window, cx, move |c| move_row(c, from, list, i));
+                }))
+                .drag_over::<DragNew>(move |s, _, _, _| s.border_t_2().border_color(rgb(accent)))
+                .on_drop(cx.listener(move |this, new: &DragNew, window, cx| {
+                    let new = new.clone();
+                    this.settings.open_row = None;
+                    this.edit_config(window, cx, move |c| add_row(c, &new, list, i));
                 }))
                 .child(lucide(Lucide::GripVertical, 15.0).text_color(rgb(p.dim)))
                 .child(name)
@@ -687,7 +823,7 @@ impl Explorer {
             if list != List::Toolbar {
                 options.push(config::SEPARATOR.to_owned());
             }
-            if list == List::Menu && !entries.iter().any(|e| e == config::WINDOWS) {
+            if matches!(list, List::Menu | List::More) && !entries.iter().any(|e| e == config::WINDOWS) {
                 options.push(config::WINDOWS.to_owned());
             }
             if list == List::Background && !entries.iter().any(|e| e == config::NEW) {
@@ -893,6 +1029,7 @@ impl Explorer {
         self.edit_config(window, cx, |c| {
             c.commands.retain(|x| x.id != id);
             c.menu.items.retain(|e| *e != entry);
+            c.menu.more.retain(|e| *e != entry);
             c.menu.background.retain(|e| *e != entry);
             c.toolbar.buttons.retain(|e| *e != entry);
             c.command_shortcuts.remove(id);
@@ -1012,6 +1149,26 @@ fn c_shortcut_text(config: &Config, id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{Config, DragNew, List, add_row, move_row};
+
+    #[test]
+    fn entries_move_between_the_two_item_menus() {
+        let mut c = Config::default();
+        let at = |list: &[String], id: &str| list.iter().position(|e| e == id);
+        let from = at(&c.menu.more, "verify_hash").unwrap();
+        move_row(&mut c, (List::More, from), List::Menu, 0);
+        assert_eq!((at(&c.menu.items, "verify_hash"), at(&c.menu.more, "verify_hash")), (Some(0), None));
+        // "windows" stays where it is: in each menu it is something else.
+        let from = at(&c.menu.more, "windows").unwrap();
+        move_row(&mut c, (List::More, from), List::Menu, 0);
+        assert_eq!(at(&c.menu.more, "windows"), Some(from));
+        // Never twice in a menu.
+        add_row(&mut c, &DragNew { id: "copy".into(), only: None }, List::Menu, 0);
+        assert_eq!(c.menu.items.iter().filter(|e| *e == "copy").count(), 1);
+        add_row(&mut c, &DragNew { id: "paste".into(), only: None }, List::More, usize::MAX);
+        assert_eq!(c.menu.more.last().unwrap(), "paste");
+    }
+
     #[test]
     fn every_offered_icon_exists() {
         for name in super::ICONS {

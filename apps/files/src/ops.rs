@@ -1,6 +1,7 @@
 //! Disk operations. None overwrites an existing file.
 
 use crate::i18n::{tr, trf};
+use sha2::{Digest, Sha256};
 use std::{
     ffi::c_void,
     fs, io,
@@ -47,6 +48,27 @@ pub fn convert_image(source: &Path, ext: &str) -> Result<PathBuf, String> {
     let target = free_name(source.parent().unwrap_or(Path::new(".")), &format!("{stem}.{ext}"), false);
     picture.save(&target).map_err(fail)?;
     Ok(target)
+}
+
+/// The SHA-256 of a file, in hexadecimal. `cancel` stops it halfway.
+pub fn sha256(path: &Path, cancel: &AtomicBool) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let (mut hash, mut buffer) = (Sha256::new(), vec![0u8; 1 << 20]);
+    loop {
+        if cancel.load(Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        match io::Read::read(&mut file, &mut buffer)? {
+            0 => return Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect()),
+            read => hash.update(&buffer[..read]),
+        }
+    }
+}
+
+/// The SHA-256 inside a pasted text, whatever surrounds it ("sha256:…", the output of Get-FileHash).
+pub fn find_sha256(text: &str) -> Option<String> {
+    let word = text.split(|c: char| !c.is_ascii_alphanumeric()).find(|w| w.len() == 64 && w.bytes().all(|b| b.is_ascii_hexdigit()));
+    word.map(str::to_lowercase)
 }
 
 /// What the interface reads while copying on another thread.
@@ -395,6 +417,17 @@ pub fn new_folder(dir: &Path, name: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hashes_a_file_and_finds_the_hash_in_what_is_pasted() {
+        let file = std::env::temp_dir().join(format!("talis-hash-{}", std::process::id()));
+        std::fs::write(&file, "abc").unwrap();
+        let hash = super::sha256(&file, &Default::default()).unwrap();
+        assert_eq!(hash, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(super::find_sha256(&format!("SHA256 `{}` x.exe", hash.to_uppercase())), Some(hash));
+        assert_eq!(super::find_sha256("sha256:abc123"), None);
+        std::fs::remove_file(file).unwrap();
+    }
+
     use super::*;
 
     #[test]

@@ -162,6 +162,10 @@ impl Render for Ghost {
 
 struct Explorer {
     app: App,
+    /// Itself, for the menu entries that are built without a context at hand.
+    me: WeakEntity<Explorer>,
+    /// The "More options" menu, where it opened and the notice of its closing.
+    more: Option<(Entity<PopupMenu>, gpui::Point<Pixels>, gpui::Subscription)>,
     focus: FocusHandle,
     address: Entity<InputState>,
     search: Entity<InputState>,
@@ -301,6 +305,26 @@ fn icon_button(id: impl Into<gpui::ElementId>, icon: Lucide, tip: impl Into<Shar
         })
 }
 
+/// A QR code, black on white with its margin whatever the theme: that is what cameras read.
+fn qr_view(code: [[bool; crate::qr::SIZE]; crate::qr::SIZE]) -> impl IntoElement {
+    const MODULE: f32 = 7.0;
+    const MARGIN: f32 = 4.0 * MODULE;
+    let side = px(crate::qr::SIZE as f32 * MODULE + 2.0 * MARGIN);
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            window.paint_quad(gpui::fill(bounds, gpui::white()));
+            for (y, row) in code.iter().enumerate() {
+                for (x, _) in row.iter().enumerate().filter(|(_, dark)| **dark) {
+                    let at = bounds.origin + gpui::point(px(MARGIN + x as f32 * MODULE), px(MARGIN + y as f32 * MODULE));
+                    window.paint_quad(gpui::fill(gpui::Bounds::new(at, gpui::size(px(MODULE), px(MODULE))), gpui::black()));
+                }
+            }
+        },
+    )
+    .size(side)
+}
+
 /// Button with text.
 fn pill(id: &'static str, label: &'static str, fill: u32, color: u32) -> Stateful<Div> {
     div()
@@ -401,6 +425,16 @@ fn thousands(n: usize) -> String {
     out
 }
 
+/// `one` or `many` by the number, which goes where the `{}` is: never "1 items". Each is (English, Spanish).
+fn counted(n: usize, one: (&'static str, &'static str), many: (&'static str, &'static str)) -> String {
+    let (en, es) = if n == 1 { one } else { many };
+    tr(en, es).replace("{}", &thousands(n))
+}
+
+fn items_count(n: usize) -> String {
+    counted(n, ("{} item", "{} elemento"), ("{} items", "{} elementos"))
+}
+
 fn icon_by_name(name: &str) -> Lucide {
     Lucide::try_from(name.trim()).unwrap_or(Lucide::Terminal)
 }
@@ -423,6 +457,8 @@ fn builtin_meta(id: &str) -> Option<(Lucide, &'static str)> {
         "rename" => (L::PenLine, tr("Rename", "Cambiar nombre")),
         "delete" => (L::Trash2, tr("Delete", "Eliminar")),
         "properties" | "folder_properties" => (L::Info, tr("Properties", "Propiedades")),
+        "send_qr" => (L::QrCode, tr("Transfer by QR", "Transferir por QR")),
+        "verify_hash" => (L::ShieldCheck, tr("Verify SHA-256…", "Verificar SHA-256…")),
         "new_folder" => (L::FolderPlus, tr("New folder", "Nueva carpeta")),
         "undo" => (L::Undo2, tr("Undo", "Deshacer")),
         "select_all" => (L::CopyCheck, tr("Select all", "Seleccionar todo")),
@@ -453,6 +489,8 @@ enum MenuPart {
     /// A custom submenu and, if it has one, its icon (the SVG drawing).
     Group(SharedString, Option<&'static [u8]>, Vec<MenuPart>),
     Windows(Vec<shellmenu::Entry>),
+    /// "More options" of an item: opens the second menu.
+    More(WeakEntity<Explorer>),
     /// Windows entries placed directly in the menu (the "New ▸" of the background).
     Shell(Vec<shellmenu::Entry>),
 }
@@ -557,6 +595,21 @@ fn assemble(mut menu: PopupMenu, parts: Vec<MenuPart>, view: &WeakEntity<Explore
                 menu.submenu_with_icon(Some(icon), label, window, cx, move |m, w, c| assemble(m, inner.clone_parts(), &view, w, c))
             }
             MenuPart::Shell(items) => shell_items(menu, &items, view, window, cx),
+            MenuPart::More(view) => menu.item(
+                // The same row as every other entry (icon included): that is what gives them their height.
+                PopupMenuItem::element(|_, _| {
+                    let label = tr("More options…", "Más opciones…");
+                    div().flex().items_center().w_full().gap(px(12.0)).py(px(3.0)).child(lucide(Lucide::Ellipsis, 15.0)).child(label)
+                })
+                .icon(no_column())
+                .on_click(move |_, window, cx| {
+                    let view = view.clone();
+                    // Once the first menu has closed and given the focus back.
+                    window.defer(cx, move |window, cx| {
+                        let _ = view.update(cx, |this, cx| this.open_more(window, cx));
+                    });
+                }),
+            ),
             // Windows ones go apart, in a submenu: that way our own menu stays short.
             MenuPart::Windows(items) => {
                 let view = view.clone();
@@ -587,6 +640,7 @@ impl MenuPart {
             MenuPart::Entry(i, l, s, a, c) => MenuPart::Entry(*i, l.clone(), s.clone(), a.clone(), *c),
             MenuPart::Group(l, d, inner) => MenuPart::Group(l.clone(), *d, inner.clone_parts()),
             MenuPart::Windows(items) => MenuPart::Windows(items.clone()),
+            MenuPart::More(view) => MenuPart::More(view.clone()),
             MenuPart::Shell(items) => MenuPart::Shell(items.clone()),
         }
     }
@@ -716,7 +770,7 @@ impl Explorer {
                 InputEvent::Change => {
                     let value = input.read(cx).value().to_string();
                     if let Some(
-                        Dialog::Rename(_, text) | Dialog::NewFolder(text) | Dialog::BulkRename(_, text),
+                        Dialog::Rename(_, text) | Dialog::NewFolder(text) | Dialog::BulkRename(_, text) | Dialog::Hash(_, _, text),
                     ) = &mut this.app.dialog
                     {
                         *text = value;
@@ -745,6 +799,8 @@ impl Explorer {
             scroll: UniformListScrollHandle::new(),
             scroll_other: UniformListScrollHandle::new(),
             flipped: false,
+            me: cx.weak_entity(),
+            more: None,
             sidebar_menu: None,
             card_menu: None,
             usage_hover: None,
@@ -992,7 +1048,7 @@ impl Explorer {
         let app = &mut self.app;
         if let Some(dialog) = &app.dialog {
             // In "Already exists" one must choose on purpose.
-            let plain = matches!(dialog, Dialog::Delete(_) | Dialog::Message(_) | Dialog::Properties(..));
+            let plain = matches!(dialog, Dialog::Delete(_) | Dialog::Message(_) | Dialog::Properties(..) | Dialog::Phone(_) | Dialog::Hash(..));
             match key {
                 "escape" => app.resolve(false, None),
                 "enter" if plain => app.resolve(true, None),
@@ -1232,15 +1288,17 @@ impl Explorer {
                 None => vec![entry(Lucide::Trash2, tr("Empty recycle bin", "Vaciar papelera"), Action::EmptyTrash, danger)],
             };
         }
+        // Read now: `self.targets` is that of the last frame, from before this right click selected the item.
+        let targets = self.app.targets();
         let subject = path.map(|p| self.app.subject_for(p));
         let mut parts = self.parts_of(&self.app.config.menu_for(subject.as_ref()), path);
-        let compress = |parts: &[MenuPart]| parts.iter().position(|p| matches!(p, MenuPart::Entry(_, _, _, Action::Compress, _)));
-        if let Some(at) = compress(&parts) {
-            let formats = zips::OTHER_FORMATS
-                .iter()
-                .map(|&(name, ext)| MenuPart::Entry(Lucide::Archive, name.into(), SharedString::default(), Action::CompressAs(ext), None))
-                .collect();
-            parts.insert(at + 1, MenuPart::Group(tr("Compress to", "Comprimir en").into(), Some(ARCHIVE_ICON), formats));
+        // Compressing, in one row: ZIP and the rest inside.
+        let compress = parts.iter().position(|p| matches!(p, MenuPart::Entry(_, _, _, Action::Compress, _)));
+        if let Some(at) = compress {
+            let format = |name: &'static str, action| MenuPart::Entry(Lucide::Archive, name.into(), SharedString::default(), action, None);
+            let mut formats = vec![format("ZIP", Action::Compress)];
+            formats.extend(zips::OTHER_FORMATS.iter().map(|&(name, ext)| format(name, Action::CompressAs(ext))));
+            parts[at] = MenuPart::Group(tr("Compress to", "Comprimir en").into(), Some(ARCHIVE_ICON), formats);
         }
         // Group: from the empty space of a folder list.
         if path.is_none() && !self.app.grid && self.app.deep.is_none() {
@@ -1251,18 +1309,47 @@ impl Explorer {
                     MenuPart::Entry(icon, tr(en, es).into(), SharedString::default(), Action::GroupBy(group), None)
                 })
                 .collect();
-            let windows = parts.iter().position(|p| matches!(p, MenuPart::Windows(_)));
+            let windows = parts.iter().position(|p| matches!(p, MenuPart::Windows(_) | MenuPart::More(_)));
             parts.insert(windows.unwrap_or(parts.len()), MenuPart::Group(tr("Group by", "Agrupar por").into(), Some(GROUP_ICON), groups));
         }
         // Only when everything selected is images.
-        if path.is_some() && !self.targets.is_empty() && self.targets.iter().all(|p| ops::is_image(p)) {
+        if path.is_some() && !targets.is_empty() && targets.iter().all(|p| ops::is_image(p)) {
             let formats = ops::CONVERSIONS
                 .iter()
                 .map(|&(name, ext)| MenuPart::Entry(Lucide::Image, name.into(), SharedString::default(), Action::Convert(ext), None))
                 .collect();
-            parts.insert(compress(&parts).map_or(parts.len(), |i| i + 1), MenuPart::Group(tr("Convert to", "Convertir a").into(), Some(IMAGE_ICON), formats));
+            parts.insert(compress.map_or(parts.len(), |i| i + 1), MenuPart::Group(tr("Convert to", "Convertir a").into(), Some(IMAGE_ICON), formats));
         }
         parts
+    }
+
+    /// What the second menu holds, as set in the settings.
+    fn more_parts(&self) -> Vec<MenuPart> {
+        let Some(path) = self.context.as_deref() else { return Vec::new() };
+        let parts = self.parts_of(&self.app.config.more_for(&self.app.subject_for(path)), Some(path));
+        // Here "windows" is not another menu: it is where the Windows commands go.
+        let windows = |part| match part {
+            MenuPart::More(_) => MenuPart::Shell(self.app.shell_items.clone()),
+            other => other,
+        };
+        parts.into_iter().map(windows).collect()
+    }
+
+    /// Asking Windows for its commands takes a while (every extension installed answers): that is why
+    /// it is not done on the right click.
+    fn open_more(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.app.refresh_shell();
+        let (parts, view, position) = (self.more_parts(), self.me.clone(), window.mouse_position());
+        let height = window.viewport_size().height * 0.85;
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| assemble(menu.min_w(px(230.0)).max_h(height), parts, &view, window, cx));
+        let closed = cx.subscribe_in(&menu, window, |this, _, _: &gpui::DismissEvent, window, cx| {
+            this.more = None;
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        gpui::Focusable::focus_handle(&menu, cx).focus(window, cx);
+        self.more = Some((menu, position, closed));
+        cx.notify();
     }
 
     fn parts_of(&self, slots: &[config::Slot], path: Option<&Path>) -> Vec<MenuPart> {
@@ -1274,7 +1361,12 @@ impl Explorer {
             match slot {
                 config::Slot::Separator => parts.push(MenuPart::Separator),
                 config::Slot::Windows => {
-                    if !self.app.shell_items.is_empty() {
+                    if path.is_some() {
+                        // Emptied in the settings: no row that opens nothing.
+                        if !config.menu.more.is_empty() {
+                            parts.push(MenuPart::More(self.me.clone()));
+                        }
+                    } else if !self.app.shell_items.is_empty() {
                         parts.push(MenuPart::Windows(self.app.shell_items.clone()));
                     }
                 }
@@ -1284,7 +1376,14 @@ impl Explorer {
                     }
                 }
                 config::Slot::Builtin(id) => {
-                    if let (Some((icon, label)), Some(action)) = (builtin_meta(id), self.app.builtin_action(id, path)) {
+                    // These two go by the whole selection, and only for files really on disk.
+                    let fits = match id.as_str() {
+                        "send_qr" => self.app.targets().iter().all(|p| p.is_file()),
+                        "verify_hash" => matches!(&self.app.targets()[..], [one] if one.is_file()),
+                        _ => true,
+                    };
+                    if fits
+                        && let (Some((icon, label)), Some(action)) = (builtin_meta(id), self.app.builtin_action(id, path)) {
                         parts.push(MenuPart::Entry(icon, label.into(), config.shortcut_label(id).into(), action, colored(id)));
                     }
                 }
@@ -1303,14 +1402,15 @@ impl Explorer {
                 }
             }
         }
-        if path.is_some() && !self.targets.is_empty() {
+        let targets = self.app.targets();
+        if path.is_some() && !targets.is_empty() {
             let dot = |label: &'static str, color, tag| MenuPart::Entry(Lucide::Tag, label.into(), SharedString::default(), Action::Tag(tag), color);
             let mut tags: Vec<MenuPart> = tags::COLORS.iter().enumerate().map(|(i, &(_, color))| dot(tags::name(i), Some(color), Some(i))).collect();
-            if self.targets.iter().any(|p| self.app.tags.get(p).is_some()) {
+            if targets.iter().any(|p| self.app.tags.get(p).is_some()) {
                 tags.push(MenuPart::Separator);
                 tags.push(dot(tr("Remove tag", "Quitar etiqueta"), None, None));
             }
-            let windows = parts.iter().position(|p| matches!(p, MenuPart::Windows(_)));
+            let windows = parts.iter().position(|p| matches!(p, MenuPart::Windows(_) | MenuPart::More(_)));
             parts.insert(windows.unwrap_or(parts.len()), MenuPart::Group(tr("Tag", "Etiqueta").into(), Some(TAG_ICON), tags));
         }
         parts
@@ -2571,12 +2671,15 @@ impl Explorer {
         let text = if self.app.loading.is_some() && total == 0 {
             tr("Loading…", "Cargando…").to_owned()
         } else if self.app.deep.as_ref().is_some_and(|s| !s.finished()) {
-            trf!("Searching… {} found", "Buscando… {} encontrados", thousands(total))
+            counted(total, ("Searching… {} found", "Buscando… {} encontrado"), ("Searching… {} found", "Buscando… {} encontrados"))
         } else if let (true, Some(index)) = (self.app.search_everywhere, &self.app.index) {
             match index.status() {
                 (false, n) => trf!("Indexing the computer… {} items (you can search when it finishes)", "Indexando el equipo… {} elementos (ya se puede buscar cuando termine)", thousands(n)),
                 (true, n) if self.app.search.trim().is_empty() => trf!("Type to search the whole computer ({} items indexed)", "Escribe para buscar en todo el equipo ({} elementos indexados)", thousands(n)),
-                (true, n) => trf!("{} results (of {} items indexed)", "{} resultados (de {} elementos indexados)", thousands(total), thousands(n)),
+                (true, n) => {
+                    let results = counted(total, ("{} result", "{} resultado"), ("{} results", "{} resultados"));
+                    trf!("{results} (of {} items indexed)", "{results} (de {} elementos indexados)", thousands(n))
+                }
             }
         } else if let Some(shown) = self.app.shown() {
             match shown {
@@ -2589,9 +2692,10 @@ impl Explorer {
             self.app.usage.as_ref().and_then(|scan| {
                 let tree = scan.tree();
                 let at = tree.find(&folder)?;
-                let mut text = trf!("{} in {} files", "{} en {} archivos", format_size(tree.size(at)), thousands(tree.files as usize));
+                let files = counted(tree.files as usize, ("{} file", "{} archivo"), ("{} files", "{} archivos"));
+                let mut text = trf!("{} in {files}", "{} en {files}", format_size(tree.size(at)));
                 if tree.unread > 0 {
-                    text += &trf!(", {} folders could not be read", ", {} carpetas no se pudieron leer", thousands(tree.unread as usize));
+                    text += &counted(tree.unread as usize, (", {} folder could not be read", ", {} carpeta no se pudo leer"), (", {} folders could not be read", ", {} carpetas no se pudieron leer"));
                 }
                 if scan.stopped() {
                     text += tr(", stopped halfway", ", detenido a medias");
@@ -2599,11 +2703,11 @@ impl Explorer {
                 Some(text)
             }).unwrap_or_default()
         } else if is_this_pc(&self.app.dir()) {
-            trf!("{} drives", "{} unidades", self.app.volumes.lock().map_or(0, |v| v.len()))
+            counted(self.app.volumes.lock().map_or(0, |v| v.len()), ("{} drive", "{} unidad"), ("{} drives", "{} unidades"))
         } else if selected > 0 {
             trf!("{selected} of {total} selected", "{selected} de {total} seleccionados")
         } else {
-            trf!("{total} items", "{total} elementos")
+            items_count(total)
         };
         let bar = div()
             .flex()
@@ -2672,14 +2776,11 @@ impl Explorer {
             .child(div().h_full().w(gpui::relative(fraction)).rounded(px(3.0)).bg(rgb(p.accent)));
         let details = div().text_size(px(11.5)).text_color(rgb(p.dim)).child(match all {
             0 => tr("Calculating…", "Calculando…").to_owned(),
-            _ => trf!(
-                "{} of {} files, {} of {}",
-                "{} de {} archivos, {} de {}",
-                files,
-                total_files,
-                format_size(bytes),
-                format_size(all)
-            ),
+            _ => {
+                let (en, es) = if total_files == 1 { ("file", "archivo") } else { ("files", "archivos") };
+                let what = tr(en, es);
+                trf!("{} of {} {what}, {} of {}", "{} de {} {what}, {} de {}", files, total_files, format_size(bytes), format_size(all))
+            }
         });
         Some(
             div()
@@ -2774,6 +2875,8 @@ impl Explorer {
             Dialog::Message(_) => tr("Notice", "Aviso"),
             Dialog::Conflict(..) => tr("Already exists", "Ya existe"),
             Dialog::Properties(..) => tr("Properties", "Propiedades"),
+            Dialog::Phone(_) => tr("Transfer by QR", "Transferir por QR"),
+            Dialog::Hash(..) => tr("Verify SHA-256", "Verificar SHA-256"),
         };
         let small = |text: String| div().text_size(px(11.5)).text_color(rgb(p.dim)).child(text);
         let field = || {
@@ -2794,7 +2897,7 @@ impl Explorer {
                 for (old, new) in ops::bulk_names(&paths[..paths.len().min(3)], pattern) {
                     body = body.child(div().truncate().child(format!("{}  →  {new}", title(&old))));
                 }
-                body = body.child(small(trf!("{} items", "{} elementos", paths.len())));
+                body = body.child(small(items_count(paths.len())));
             }
             Dialog::Delete(paths) => {
                 let what = match paths.as_slice() {
@@ -2807,7 +2910,7 @@ impl Explorer {
             }
             Dialog::Purge(paths) => {
                 body = body
-                    .child(div().child(trf!("Delete {} items permanently?", "¿Eliminar {} elementos para siempre?", paths.len())))
+                    .child(div().child(counted(paths.len(), ("Delete {} item permanently?", "¿Eliminar {} elemento para siempre?"), ("Delete {} items permanently?", "¿Eliminar {} elementos para siempre?"))))
                     .child(small(tr("This cannot be undone.", "No se puede deshacer.").into()));
             }
             Dialog::Message(text) => {
@@ -2828,9 +2931,41 @@ impl Explorer {
                     )));
                 }
                 body = body
-                    .child(div().child(trf!("{clashes} items already exist in \"{}\".", "{clashes} elementos ya existen en «{}».", title(dir))))
+                    .child(div().child({
+                        let exist = counted(*clashes, ("{} item already exists", "{} elemento ya existe"), ("{} items already exist", "{} elementos ya existen"));
+                        trf!("{exist} in \"{}\".", "{exist} en «{}».", title(dir))
+                    }))
                     .child(small(tr("What is replaced goes to the recycle bin (on USB or network drives it may be deleted permanently). Folders are replaced whole, not merged.", "Lo reemplazado va a la papelera (en USB o red puede borrarse para siempre). Las carpetas se reemplazan enteras, no se combinan.").into()))
                     .child(choices);
+            }
+            Dialog::Phone(server) => {
+                body = body
+                    .child(div().flex().justify_center().child(qr_view(server.code)))
+                    .child(div().child(match server.count {
+                        1 => tr("Scan it with the phone's camera to download the file.", "Escanealo con la cámara del celular para bajar el archivo.").to_owned(),
+                        many => trf!("Scan it with the phone's camera to download {many} files.", "Escanealo con la cámara del celular para bajar {many} archivos."),
+                    }))
+                    .child(small(server.url.clone()))
+                    .child(small(tr("Both on the same network. Closing this stops sharing. The transfer is not encrypted: avoid public networks.", "Los dos en la misma red. Al cerrar esto se deja de compartir. La transferencia no va cifrada: evitá redes públicas.").into()))
+                    .child(small(tr("If it does not open, allow Talis Files in the Windows firewall (private networks).", "Si no abre, permití Talis Files en el firewall de Windows (redes privadas).").into()));
+            }
+            Dialog::Hash(path, hashing, pasted) => {
+                body = body.child(div().truncate().child(title(path)));
+                let computed = hashing.result.get();
+                body = body.child(small(match computed {
+                    None => tr("Calculating…", "Calculando…").to_owned(),
+                    Some(Ok(hash)) => hash.clone(),
+                    Some(Err(e)) => e.clone(),
+                }));
+                body = body.child(small(tr("Paste the published SHA-256:", "Pegá el SHA-256 publicado:").into())).child(field());
+                if let (Some(Ok(hash)), false) = (computed, pasted.trim().is_empty()) {
+                    let (text, color) = match ops::find_sha256(pasted) {
+                        Some(expected) if expected == *hash => (tr("✓ It matches", "✓ Coincide"), p.accent),
+                        Some(_) => (tr("✗ It does NOT match: do not run it", "✗ NO coincide: no lo ejecutes"), p.danger),
+                        None => (tr("That is not a SHA-256", "Eso no es un SHA-256"), p.dim),
+                    };
+                    body = body.child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(color)).child(text));
+                }
             }
             Dialog::Properties(path, progress) => {
                 let meta = fs::metadata(path).ok();
@@ -2862,7 +2997,7 @@ impl Explorer {
         }
         // As Apple does: the main action, on the right.
         let mut buttons = div().flex().justify_end().gap(px(8.0)).pt(px(14.0));
-        if !matches!(dialog, Dialog::Message(_) | Dialog::Properties(..)) {
+        if !matches!(dialog, Dialog::Message(_) | Dialog::Properties(..) | Dialog::Phone(_) | Dialog::Hash(..)) {
             buttons = buttons.child(pill("cancel", tr("Cancel", "Cancelar"), p.field, p.text).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.app.resolve(false, None);
@@ -3489,7 +3624,7 @@ impl Render for Explorer {
         if self.app.dialog.is_some() && self.app.dialog_opened.is_none() {
             self.app.dialog_opened = Some(Instant::now());
             match &self.app.dialog {
-                Some(Dialog::Rename(_, text) | Dialog::NewFolder(text) | Dialog::BulkRename(_, text)) => {
+                Some(Dialog::Rename(_, text) | Dialog::NewFolder(text) | Dialog::BulkRename(_, text) | Dialog::Hash(_, _, text)) => {
                     let text = text.clone();
                     self.name.update(cx, |s, cx| {
                         s.set_value(text, window, cx);
@@ -3585,6 +3720,10 @@ impl Render for Explorer {
         let card = self.job_card(&p, cx);
         let quick = self.quick_view(window, &p, cx);
         let dialog = self.dialog_view(window, &p, cx);
+        let more = self.more.as_ref().map(|(menu, position, _)| {
+            let layer = gpui::anchored().position(*position).snap_to_window_with_margin(px(8.0)).child(div().occlude().child(menu.clone()));
+            gpui::deferred(layer).with_priority(1)
+        });
         for image in self.app.garbage.drain(..) {
             // Frees the texture; if it was not uploaded, there is nothing to do.
             let _ = window.drop_image(image);
@@ -3635,5 +3774,6 @@ impl Render for Explorer {
             .children(card)
             .children(quick)
             .children(dialog)
+            .children(more)
     }
 }
