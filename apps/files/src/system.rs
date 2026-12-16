@@ -7,13 +7,15 @@ use std::{
     fs,
     io::{self, Read, Write},
     os::windows::{io::FromRawHandle, process::CommandExt},
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
     sync::{Mutex, atomic::{AtomicBool, Ordering::Relaxed}},
     time::Duration,
 };
 
 use crate::extras::Wake;
+use talis_shared::install::{env_dir, install_dir, start_menu_link, start_menu_shortcut, words};
+pub use talis_shared::install::run_registry;
 
 /// What other launches sent and the window has not picked up yet.
 static INBOX: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -174,30 +176,6 @@ fn default_off_commands() -> Vec<Vec<String>> {
     all
 }
 
-/// Runs the commands. When unregistering, something not existing is not a failure.
-pub fn run_registry(commands: Vec<Vec<String>>, tolerant: bool) -> io::Result<()> {
-    for args in commands {
-        let status = Command::new("reg.exe").args(&args).creation_flags(0x0800_0000).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status()?;
-        if !status.success() && !tolerant {
-            return Err(io::Error::other(trf!("reg {} failed", "reg {} falló", args.join(" "))));
-        }
-    }
-    Ok(())
-}
-
-fn env_dir(name: &str) -> io::Result<PathBuf> {
-    std::env::var_os(name).map(PathBuf::from).ok_or_else(|| io::Error::other(trf!("{name} is missing", "falta {name}")))
-}
-
-/// Where it gets installed: a user folder, no administrator rights.
-fn install_dir(name: &str) -> io::Result<PathBuf> {
-    Ok(env_dir("LOCALAPPDATA")?.join("Programs").join(name))
-}
-
-fn start_menu_link(name: &str) -> io::Result<PathBuf> {
-    Ok(env_dir("APPDATA")?.join(format!(r"Microsoft\Windows\Start Menu\Programs\{name}.lnk")))
-}
-
 /// This executable is the installed one (not a build nor a download).
 pub fn installed() -> bool {
     std::env::current_exe().is_ok_and(|exe| install_dir(APP).is_ok_and(|dir| exe.starts_with(dir)))
@@ -208,10 +186,6 @@ const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const LAUNCHER: &str = "TalisFilesLauncher";
 /// The "Installed apps" entry.
 const UNINSTALL: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Talis Files";
-
-fn words(args: &[&str]) -> Vec<String> {
-    args.iter().map(|a| (*a).to_owned()).collect()
-}
 
 /// Closes the running launcher (and nothing else), so the executable can be replaced.
 fn stop_launcher(exe: &str) {
@@ -377,17 +351,7 @@ pub fn install(chosen: Options) -> io::Result<()> {
         fs::copy(mpv, installed_mpv)?;
     }
     update()?;
-    // Paths go through environment variables: that way they need no escaping inside the command.
-    let script = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:TALIS_LINK); $s.TargetPath = $env:TALIS_EXE; $s.Save()";
-    let status = Command::new("powershell.exe")
-        .args(["-NoProfile", "-Command", script])
-        .env("TALIS_LINK", start_menu_link(APP)?)
-        .env("TALIS_EXE", &target)
-        .creation_flags(0x0800_0000)
-        .status()?;
-    if !status.success() {
-        return Err(io::Error::other(tr("could not create the Start menu shortcut", "no se pudo crear el acceso del menú Inicio")));
-    }
+    start_menu_shortcut(APP, &target)?;
     run_registry(register_commands(&target.display().to_string(), false), false)?;
     set_default_explorer(chosen.default_explorer)?;
     set_launcher(chosen.launcher)
