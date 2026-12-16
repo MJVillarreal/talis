@@ -48,6 +48,10 @@ La versión anterior, sobre egui, es el primer commit del historial.
   carpeta, se abre. También se puede soltar desde otros programas; todavía no hacia ellos.
 - ZIP, RAR y 7z se abren como carpetas de solo lectura.
 
+### Git
+Dentro de un repositorio, cada archivo o carpeta con cambios lleva su marca (Nuevo, Modificado, Preparado o
+Conflicto). Usa el `git` instalado.
+
 ### Búsqueda en todo el equipo
 - El selector **Aquí / Equipo** de la caja de búsqueda (o `Ctrl+Mayús+F`) busca en todos los discos fijos
   mientras escribes, con un índice de nombres en memoria. Se guarda en

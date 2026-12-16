@@ -2,6 +2,7 @@
 
 mod config;
 mod extras;
+mod git;
 mod index;
 mod launcher;
 mod ops;
@@ -14,11 +15,11 @@ mod ui;
 mod zips;
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     os::windows::process::CommandExt,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::Ordering::Relaxed, mpsc},
+    sync::{Arc, Mutex, atomic::Ordering::Relaxed, mpsc},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -485,6 +486,8 @@ struct App {
     deep: Option<extras::Search>,
     /// Índice de nombres de todo el equipo (si está activado en la configuración).
     index: Option<index::Index>,
+    /// Estado de Git de cada carpeta abierta (lo llenan otros hilos).
+    git: Arc<Mutex<HashMap<PathBuf, Arc<HashMap<String, git::State>>>>>,
     /// Se buscó mientras el índice se construía: hay que repetir la búsqueda cuando esté.
     index_pending: bool,
     /// La caja de búsqueda busca en todo el equipo en vez de en esta carpeta.
@@ -714,6 +717,7 @@ impl App {
             view_width: 800.0,
             deep: None,
             index: None,
+            git: Arc::default(),
             index_pending: false,
             search_everywhere: false,
             focus_search: false,
@@ -1072,6 +1076,15 @@ impl App {
         let wake = self.wake.clone();
         let disks = self.volumes.clone();
         let bin = self.trash.clone();
+        if !is_virtual(&dir) {
+            // Aparte del listado: la carpeta sale sin esperar a Git.
+            let (cache, dir, wake) = (self.git.clone(), dir.clone(), self.wake.clone());
+            std::thread::spawn(move || {
+                let found = Arc::new(git::status(&dir));
+                cache.lock().unwrap().insert(dir, found);
+                wake.ping();
+            });
+        }
         std::thread::spawn(move || {
             let listed = if is_trash(&dir) {
                 recycle::list().map(|(entries, items)| {

@@ -1808,6 +1808,8 @@ impl Explorer {
         let deep = self.app.deep.is_some();
         let cols = self.columns_for();
         let binned = is_trash(&self.app.dir());
+        // En los resultados de una búsqueda hay cosas de muchas carpetas: ahí no se marca nada.
+        let git = self.app.git.lock().unwrap().get(&self.app.dir()).filter(|_| !deep).cloned();
         let bin = self.app.trash.clone();
         let bin = bin.lock().unwrap();
         range
@@ -1857,7 +1859,17 @@ impl Explorer {
                                 None if hidden => theme::icon_faded(icon, 18.0, p.accent_text, if chosen { p.accent } else { p.surface }),
                                 None => theme::icon(icon, 18.0, p.accent_text),
                             }))
-                            .child(div().min_w_0().truncate().when(hidden, |d| d.opacity(0.5)).child(name));
+                            .child(div().min_w_0().truncate().when(hidden, |d| d.opacity(0.5)).child(name))
+                            .when_some(git.as_ref().and_then(|g| g.get(&e.name)), |d, state| {
+                                let color = match state {
+                                    git::State::Staged => 0x5B8DEF,
+                                    git::State::New => 0x3FB37F,
+                                    git::State::Modified => 0xD9932B,
+                                    git::State::Conflict => p.danger,
+                                };
+                                let color = if chosen { p.on_accent } else { color };
+                                d.child(div().flex_none().ml_auto().text_size(px(10.5)).text_color(rgb(color)).child(state.label()))
+                            });
                         // Seleccionada, se arrastra la fila entera.
                         if chosen { name } else { self.draggable(name, row, &targets, cx) }
                     });
