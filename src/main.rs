@@ -1329,6 +1329,10 @@ impl App {
     }
 
     fn navigate(&mut self, path: PathBuf) {
+        // La ruta de un archivo escrita en la barra lo abre; un comprimido se recorre como carpeta.
+        if path.is_file() && zips::split(&path).is_none() {
+            return self.open(path);
+        }
         // shortcut: esta comprobación aún espera al disco; quitarla si molesta en redes lentas.
         if !is_virtual(&path) && !path.is_dir() && zips::split(&path).is_none() {
             self.error = Some(format!("No existe la carpeta: {}", path.display()));
