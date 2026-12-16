@@ -8,6 +8,20 @@ run it and choose whether it becomes your default file explorer and whether to e
 (`Win+Alt+Space`). The installer does not include [mpv](#video-and-audio-mpv), so video and audio have no preview
 without it.
 
+![Talis Files showing a folder in the detail list](docs/list.png)
+
+**Icon view**, with thumbnails:
+
+![The same folder as icons, with thumbnails](docs/icons.png)
+
+**Settings**: menus, toolbar and shortcuts can all be changed.
+
+![The Settings screen](docs/settings.png)
+
+<p align="center">
+  <img src="docs/installer.png" width="300" alt="The installer: choose the default file explorer and Talis Launcher">
+</p>
+
 ## Features
 
 ### Navigation
