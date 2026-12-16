@@ -27,8 +27,10 @@ pub use lucide_icons::Icon as Lucide;
 //   Acento        accent   relleno con texto `on_accent` encima, y barras de progreso
 //                 accent_text  acento como texto, icono o línea sobre una superficie
 //   Peligro       danger   texto y barras de error, danger_fill el cierre de ventana
+//   Git           git_*    la marca de estado de cada fila (texto pequeño: ≥4,5:1 en surface y hover)
 //   Otros         line     bordes y separadores (decorativos, sin mínimo)
 //
+// El resto del sistema (medidas, letra, componentes, movimiento) está en DESIGN.md.
 // Al añadir un color: ponerlo aquí, con su regla en el test; nunca un `0x…` en la interfaz.
 
 pub struct Palette {
@@ -46,6 +48,10 @@ pub struct Palette {
     pub on_accent: u32,
     pub danger: u32,
     pub danger_fill: u32,
+    pub git_staged: u32,
+    pub git_new: u32,
+    pub git_modified: u32,
+    pub git_conflict: u32,
 }
 
 pub fn palette(dark: bool) -> Palette {
@@ -65,6 +71,10 @@ pub fn palette(dark: bool) -> Palette {
             on_accent: 0xffffff,
             danger: 0xff5a50,
             danger_fill: 0xc42b1c,
+            git_staged: 0x8ab8ff,
+            git_new: 0x5fd39a,
+            git_modified: 0xf0ac4c,
+            git_conflict: 0xff8a80,
         }
     } else {
         Palette {
@@ -82,6 +92,10 @@ pub fn palette(dark: bool) -> Palette {
             on_accent: 0xffffff,
             danger: 0xc8102e,
             danger_fill: 0xc42b1c,
+            git_staged: 0x1a55b0,
+            git_new: 0x0d5e36,
+            git_modified: 0x7a4700,
+            git_conflict: 0xa00d24,
         }
     }
 }
@@ -300,6 +314,15 @@ mod tests {
             need("white/danger_fill", 0xffffff, p.danger_fill, 4.5);
             need("danger/surface", p.danger, p.surface, 4.5);
             need("danger/chrome", p.danger, p.chrome, 4.5);
+            for (n, color) in [("git_staged", p.git_staged), ("git_new", p.git_new), ("git_modified", p.git_modified), ("git_conflict", p.git_conflict)] {
+                need(&format!("{n}/surface"), color, p.surface, 4.5);
+                need(&format!("{n}/hover"), color, p.hover, 4.5);
+            }
+            // Los puntos de etiqueta son los mismos en los dos temas.
+            for (n, color) in crate::tags::COLORS {
+                need(&format!("etiqueta {n}/surface"), color, p.surface, 3.0);
+                need(&format!("etiqueta {n}/chrome"), color, p.chrome, 3.0);
+            }
             // Gráficos: 3:1 contra el fondo de la barra.
             need("accent/track", p.accent, p.track, 3.0);
             need("danger/track", p.danger, p.track, 3.0);

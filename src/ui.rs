@@ -1926,10 +1926,10 @@ impl Explorer {
                             .when_some(self.app.tags.get(&e.path), |d, tag| d.child(tag_dot(tag)))
                             .when_some(git.as_ref().and_then(|g| g.get(&e.name)), |d, state| {
                                 let color = match state {
-                                    git::State::Staged => 0x5B8DEF,
-                                    git::State::New => 0x3FB37F,
-                                    git::State::Modified => 0xD9932B,
-                                    git::State::Conflict => p.danger,
+                                    git::State::Staged => p.git_staged,
+                                    git::State::New => p.git_new,
+                                    git::State::Modified => p.git_modified,
+                                    git::State::Conflict => p.git_conflict,
                                 };
                                 let color = if chosen { p.on_accent } else { color };
                                 d.child(div().flex_none().ml_auto().text_size(px(10.5)).text_color(rgb(color)).child(state.label()))
@@ -3027,7 +3027,8 @@ fn media(
         .justify_center()
         .when(!showing, |v| {
             v.bg(gpui::black())
-                .text_color(rgb(0x98989f))
+                // El fondo del vídeo es negro en los dos temas.
+                .text_color(rgb(theme::palette(true).dim))
                 .when(!now.ready, |v| v.child("Cargando…"))
         })
         .on_click(cx.listener(|this, _, _, _| with_player(this, player::Player::toggle)));

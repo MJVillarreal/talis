@@ -9,14 +9,8 @@ Direct3D 11.
 
 ## Estado
 
-El paso de egui a GPUI es reciente:
-
-- La pantalla principal se ve como antes y los tests pasan (`cargo test --release`).
-- **Sin probar todavía en GPUI:** menú contextual, diálogos, vista previa, reproductor, vista de
-  iconos, arrastrar y soltar y los atajos de teclado.
-- **Sin medir todavía** el tiempo de apertura ni la memoria de la aplicación completa en GPUI.
-
-La versión anterior, sobre egui, es el primer commit del historial.
+La aplicación está hecha con GPUI; la versión anterior, sobre egui, es el primer commit del historial.
+Las pruebas automáticas (`cargo test --release`) cubren la lógica; la interfaz se prueba a mano.
 
 ## Funciones
 
@@ -45,7 +39,7 @@ La versión anterior, sobre egui, es el primer commit del historial.
 - `Ctrl+Z` deshace movimientos y cambios de nombre.
 - Cambiar varios nombres a la vez con `{n}` (número) y `{nombre}` (nombre actual).
 - Arrastrar y soltar dentro del explorador (`Ctrl` copia en vez de mover). Al esperar sobre una
-  carpeta, se abre. También se puede soltar desde otros programas; todavía no hacia ellos.
+  carpeta, se abre. También se puede arrastrar desde y hacia otros programas.
 - ZIP, RAR y 7z se abren como carpetas de solo lectura.
 
 ### Convertir imágenes
@@ -53,19 +47,19 @@ Con clic derecho sobre una o varias imágenes, **Convertir a** JPEG, PNG o WebP 
 lado, sin pisar nada.
 
 ### Etiquetas
-Clic derecho → **Etiqueta** pone un punto de color. Las que estén en uso salen en el panel lateral; al pulsar una
-se ve todo lo que la lleva. Se guardan en `%APPDATA%\\Explorador\\etiquetas.txt`; lo que se mueva fuera del
+Clic derecho → **Etiqueta** pone un punto de color (rojo, naranja, verde, azul o violeta). Las que estén en uso salen en el panel lateral; al pulsar una
+se ve todo lo que la lleva. Se guardan en `%APPDATA%\Explorador\etiquetas.txt`; lo que se mueva fuera del
 explorador la pierde.
 
 ### Git
 Dentro de un repositorio, cada archivo o carpeta con cambios lleva su marca (Nuevo, Modificado, Preparado o
-Conflicto). Usa el `git` instalado.
+Conflicto). Usa el `git` instalado, se ve en la vista de lista y en un repositorio sin cambios no aparece nada.
 
 ### Búsqueda en todo el equipo
 - El selector **Aquí / Equipo** de la caja de búsqueda (o `Ctrl+Mayús+F`) busca en todos los discos fijos
   mientras escribes, con un índice de nombres en memoria. Se guarda en
   `%LOCALAPPDATA%\Explorador\indice.bin`, así la vez siguiente responde al momento. Se arma recién en la primera búsqueda en todo el
-  equipo (unos 10 s, unos 75 MB por millón y medio de archivos), así que abrir el explorador no cuesta nada.
+  equipo (unos segundos; unos 55 MB por 1,3 millones de archivos), así que abrir el explorador no cuesta nada.
   Se refresca cada 15 minutos; lo creado o renombrado entre medias sale al momento.
 - Varias palabras: todas deben aparecer en el nombre, sin distinguir mayúsculas. Una palabra con `\` se
   busca en la ruta (`program files\micro`).
@@ -111,6 +105,9 @@ No admite HEIC ni AVIF.
 | `Ctrl+T` / `Ctrl+W` | Abrir / cerrar pestaña |
 | `Ctrl+L` | Escribir la ruta |
 | `Ctrl+Shift+N` | Carpeta nueva |
+| `Ctrl+Shift+F` / `Ctrl+Shift+S` | Buscar en todo el equipo / vista dividida |
+| `Ctrl+H` / `Ctrl+Shift+C` | Ver ocultos / copiar ruta |
+| `Ctrl+,` | Configuración |
 | `Ctrl+C` `Ctrl+X` `Ctrl+V` | Copiar, cortar, pegar |
 | `Ctrl+A` / `Ctrl+Z` | Seleccionar todo / deshacer |
 | `F2` / `F5` / `Supr` | Cambiar nombre / actualizar / eliminar |
@@ -207,6 +204,10 @@ pruebas que necesitan mpv o WinRAR se saltan si no están.
 | `src/main.rs` | Estado y lógica: pestañas, selección, acciones, diálogos, trabajos en segundo plano |
 | `src/ui.rs` | La interfaz en GPUI |
 | `src/ops.rs` | Copiar, mover y renombrar sin sobrescribir |
+| `src/recycle.rs` | La papelera |
+| `src/git.rs` | Estado de Git de cada entrada |
+| `src/tags.rs` | Etiquetas de color |
+| `src/launcher.rs` | El lanzador |
 | `src/zips.rs` | ZIP, RAR y 7z como carpetas |
 | `src/extras.rs` | Portapapeles, vistas previas, miniaturas, búsqueda y vigilancia de carpetas |
 | `src/player.rs` | mpv incrustado en una ventana hija, controlado por una tubería |
@@ -221,37 +222,19 @@ Las pestañas, el orden, la vista y la posición de la ventana se guardan en
 
 ## Rendimiento
 
-Mediciones de la **versión anterior (egui)** contra el Explorador de Windows, mediana de 3 en
-Windows 10 con una AMD RX 7600:
+Medido en Windows 10 con un Ryzen 5 5600G, contra el Explorador de Windows:
 
-| Apertura hasta ver la primera fila | Este | Explorador |
-|------------------------------------|------|------------|
-| Carpeta con 100 archivos | 238 ms | 413 ms |
-| Carpeta con 10.000 archivos | 259 ms | 409 ms |
+| | Este | Explorador |
+|---|------|------------|
+| Ventana visible | unos 125 ms | 260-280 ms |
+| Lista para usar | 217 ms | 315-327 ms |
 
-En memoria, aquella versión usaba unos 100 MB, frente a unos 11–13 MB que añade cada ventana nueva
-del Explorador (el proceso `explorer.exe` entero ronda los 90 MB).
+Memoria: entre 57 y 65 MB. El índice de 1,3 millones de nombres se carga del disco en 57 ms y responde en
+5-45 ms.
 
-En GPUI solo se midió una **ventana mínima** (unos 110 ms y 17 MB), antes de portar la aplicación.
-La completa pesará más.
+## Diseño
 
-## Sistema de diseño
-
-Todos los colores salen de `Palette` (`src/theme.rs`), que explica al principio el uso de cada
-token. En `ui.rs` no se escriben colores sueltos (`0x…`): si hace falta uno nuevo, se añade a la
-paleta, en claro y oscuro, junto con su regla de contraste.
-
-`cargo test` incluye `contrastes_minimos`, que falla si algún par rompe los mínimos (WCAG 2.1):
-
-- Texto: 4,5:1 sobre todas las superficies donde se usa.
-- Gráficos (barras de progreso y de disco): 3:1 contra su pista.
-- Estados: el ratón encima debe distinguirse de su base (≥1,25:1) y la selección más (≥1,6:1).
-
-Todo elemento con menú contextual propio sigue resaltado mientras el menú está abierto, aunque el
-ratón ya esté sobre el menú (filas del panel lateral, tarjetas de "Este equipo").
-
-Los menús y campos de `gpui-component` toman sus colores de `theme::apply`, que usa
-`Theme::update`; con `global_mut` los menús conservaban los colores por defecto.
+Colores, medidas, componentes y movimiento: [DESIGN.md](DESIGN.md).
 
 ## Detalles de GPUI
 

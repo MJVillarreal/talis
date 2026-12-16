@@ -10,7 +10,7 @@ use std::{
 };
 
 /// Los colores disponibles: (nombre, color).
-pub const COLORS: [(&str, u32); 5] = [("Rojo", 0xE5484D), ("Naranja", 0xF2863D), ("Verde", 0x3FB37F), ("Azul", 0x5B8DEF), ("Violeta", 0x9D6CE8)];
+pub const COLORS: [(&str, u32); 5] = [("Rojo", 0xE5484D), ("Naranja", 0xC96A1A), ("Verde", 0x259462), ("Azul", 0x4A80E8), ("Violeta", 0x9D6CE8)];
 
 #[derive(Default)]
 pub struct Tags {
