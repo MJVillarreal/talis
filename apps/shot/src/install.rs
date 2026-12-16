@@ -21,6 +21,12 @@ fn installed() -> bool {
     install_dir(APP).is_ok_and(|dir| dir.join(EXE).is_file())
 }
 
+/// Is this the installed copy, and not a downloaded or development one?
+pub fn running_installed() -> bool {
+    let target = install_dir(APP).map(|dir| dir.join(EXE));
+    std::env::current_exe().is_ok_and(|exe| target.is_ok_and(|target| exe.to_string_lossy().eq_ignore_ascii_case(&target.to_string_lossy())))
+}
+
 fn autostarts() -> bool {
     Command::new("reg.exe").args(["query", RUN, "/v", AUTOSTART]).creation_flags(0x0800_0000).output().is_ok_and(|out| out.status.success())
 }

@@ -59,8 +59,16 @@ fn curl() -> Command {
 ///
 /// shortcut: only looks at the last 100 releases of the suite; page through them if it gets that far.
 pub fn check(source: &Source) -> Option<Release> {
-    let out = curl().args(["--max-time", "20", "-H", "Accept: application/vnd.github+json"]).arg(format!("https://api.github.com/repos/{REPO}/releases?per_page=100")).output().ok()?;
-    parse(&out.stdout, source)
+    latest(source).ok().flatten()
+}
+
+/// The same, telling "up to date" from "could not find out": for when someone asks.
+pub fn latest(source: &Source) -> io::Result<Option<Release>> {
+    let out = curl().args(["--max-time", "20", "-H", "Accept: application/vnd.github+json"]).arg(format!("https://api.github.com/repos/{REPO}/releases?per_page=100")).output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(tr("could not reach GitHub", "no se pudo consultar GitHub")));
+    }
+    Ok(parse(&out.stdout, source))
 }
 
 /// "v1.2.3" or "1.2.3".

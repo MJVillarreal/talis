@@ -69,7 +69,7 @@ Rest the mouse on a button and it tells you its name and shortcut.
 
 - **Nothing goes to the internet:** there is no upload and no account. Sharing by QR goes straight to the phone.
 - It speaks English, or Spanish when Windows is in Spanish.
-- It updates itself from its menu next to the clock, and is removed from *Installed apps* in Windows.
+- It updates itself: on starting it installs the newest version, and **Update** in its menu next to the clock does it at any moment. It is removed from *Installed apps* in Windows.
 - The screen is frozen as it is when the shortcut is pressed; the mouse pointer is not included.
 - Emoji cannot be typed yet.
 

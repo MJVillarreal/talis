@@ -18,7 +18,7 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 
-use crate::{draw::wide, overlay};
+use crate::{draw::wide, install, overlay};
 
 /// Name of the hidden window, so other processes can find the running one.
 const CLASS: &str = "TalisShotWindow";
@@ -37,6 +37,8 @@ static TASKBAR: AtomicU32 = AtomicU32::new(0);
 static OURS: AtomicBool = AtomicBool::new(false);
 static NEWER: Mutex<Option<update::Release>> = Mutex::new(None);
 static STARTED: OnceLock<()> = OnceLock::new();
+/// An update asked from the menu is under way.
+static UPDATING: AtomicBool = AtomicBool::new(false);
 
 fn running() -> HWND {
     unsafe { FindWindowW(wide(CLASS).as_ptr(), std::ptr::null()) }
@@ -125,6 +127,86 @@ fn register(window: HWND) {
     show_icon(window);
 }
 
+/// A notification from the icon.
+fn notify(window: HWND, text: &str) {
+    let mut data = icon_data(window);
+    data.uFlags = NIF_INFO;
+    for (to, from) in data.szInfoTitle.iter_mut().zip("Talis Shot".encode_utf16()) {
+        *to = from;
+    }
+    for (to, from) in data.szInfo.iter_mut().zip(text.encode_utf16().take(255)) {
+        *to = from;
+    }
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+}
+
+fn message(text: &str, icon: u32) {
+    unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide("Talis Shot").as_ptr(), icon | MB_SETFOREGROUND) };
+}
+
+/// Looks for a newer version and, if there is one, downloads and installs it.
+fn update_now(window: HWND) {
+    if UPDATING.swap(true, Relaxed) {
+        return;
+    }
+    let window = window as usize;
+    std::thread::spawn(move || {
+        match update::latest(&RELEASES) {
+            Ok(Some(release)) => {
+                notify(window as HWND, &trf!("Downloading {}. It restarts by itself.", "Descargando {}. Se reinicia solo.", release.version));
+                // The installer it downloads closes this process.
+                if let Err(e) = update::apply(&release) {
+                    message(&e.to_string(), MB_ICONERROR);
+                }
+            }
+            Ok(None) => message(&trf!("You have the latest version ({}).", "Ya tenés la última versión ({}).", RELEASES.version), MB_ICONINFORMATION),
+            Err(e) => message(&e.to_string(), MB_ICONERROR),
+        }
+        UPDATING.store(false, Relaxed);
+    });
+}
+
+/// On starting, the newest version installs itself: a security fix reaches everyone with the next restart.
+fn update_on_start(window: usize) {
+    // At logon the network may not be up yet.
+    let mut found = update::latest(&RELEASES);
+    for _ in 0..10 {
+        if found.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(30));
+        found = update::latest(&RELEASES);
+    }
+    let Ok(Some(release)) = found else { return };
+    if let Ok(mut newer) = NEWER.lock() {
+        *newer = Some(release.clone());
+    }
+    // A development build must not install itself over the installed one.
+    if !install::running_installed() {
+        return;
+    }
+    // One try per version: a release that installs but still reads as older would restart forever.
+    let tried = std::env::temp_dir().join("talis-shot-update.txt");
+    if std::fs::read_to_string(&tried).is_ok_and(|version| version == release.version) {
+        return;
+    }
+    // Not in the middle of a capture: the installer closes this process.
+    while overlay::open() {
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    if UPDATING.swap(true, Relaxed) {
+        return;
+    }
+    if std::fs::write(&tried, &release.version).is_ok() {
+        notify(window as HWND, &trf!("Updating to {}. It restarts by itself.", "Actualizando a {}. Se reinicia solo.", release.version));
+        if update::apply(&release).is_err() {
+            // The next start tries again.
+            let _ = std::fs::remove_file(&tried);
+        }
+    }
+    UPDATING.store(false, Relaxed);
+}
+
 fn menu(window: HWND) {
     const CAPTURE: usize = 1;
     const UPDATE: usize = 2;
@@ -134,9 +216,12 @@ fn menu(window: HWND) {
         let menu = CreatePopupMenu();
         let capture = format!("{}\t{}", tr("Capture", "Capturar"), shortcut());
         AppendMenuW(menu, MF_STRING, CAPTURE, wide(&capture).as_ptr());
-        if let Some(release) = &newer {
-            AppendMenuW(menu, MF_STRING, UPDATE, wide(&trf!("Update to {}", "Actualizar a {}", release.version)).as_ptr());
-        }
+        // Always there: the check made on starting may be days old.
+        let label = match &newer {
+            Some(release) => trf!("Update to {}", "Actualizar a {}", release.version),
+            None => tr("Update", "Actualizar").to_owned(),
+        };
+        AppendMenuW(menu, MF_STRING, UPDATE, wide(&label).as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(menu, MF_STRING, EXIT, wide(tr("Exit", "Salir")).as_ptr());
         let mut at = POINT { x: 0, y: 0 };
@@ -153,16 +238,7 @@ fn menu(window: HWND) {
             std::thread::sleep(Duration::from_millis(200));
             overlay::capture(false);
         }
-        UPDATE => {
-            if let Some(release) = newer {
-                // The installer it downloads closes this process.
-                std::thread::spawn(move || {
-                    if let Err(e) = update::apply(&release) {
-                        unsafe { MessageBoxW(std::ptr::null_mut(), wide(&e.to_string()).as_ptr(), wide("Talis Shot").as_ptr(), MB_ICONERROR) };
-                    }
-                });
-            }
-        }
+        UPDATE => update_now(window),
         EXIT => unsafe {
             DestroyWindow(window);
         },
@@ -194,13 +270,6 @@ pub fn run() {
     if STARTED.set(()).is_err() || !running().is_null() {
         return;
     }
-    std::thread::spawn(|| {
-        if let Some(release) = update::check(&RELEASES) {
-            if let Ok(mut newer) = NEWER.lock() {
-                *newer = Some(release);
-            }
-        }
-    });
     unsafe {
         let instance = GetModuleHandleW(std::ptr::null());
         let class = wide(CLASS);
@@ -213,6 +282,8 @@ pub fn run() {
             return;
         }
         register(window);
+        let target = window as usize;
+        std::thread::spawn(move || update_on_start(target));
         let mut message: MSG = std::mem::zeroed();
         while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&message);
