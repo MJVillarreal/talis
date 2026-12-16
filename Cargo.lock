@@ -6598,6 +6598,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "talis-hub"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+ "gpui",
+ "gpui-kit-assets",
+ "gpui_platform",
+ "talis-shared",
+]
+
+[[package]]
 name = "talis-shared"
 version = "0.1.0"
 dependencies = [

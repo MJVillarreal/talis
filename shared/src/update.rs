@@ -9,8 +9,9 @@ use crate::i18n::tr;
 use std::{
     fs, io,
     os::windows::process::CommandExt as _,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 
 use sha2::{Digest as _, Sha256};
@@ -34,6 +35,7 @@ pub struct Release {
     asset: &'static str,
     url: String,
     sha256: String,
+    size: u64,
 }
 
 /// Where this window's update is at.
@@ -64,21 +66,26 @@ pub fn check(source: &Source) -> Option<Release> {
 
 /// The same, telling "up to date" from "could not find out": for when someone asks.
 pub fn latest(source: &Source) -> io::Result<Option<Release>> {
+    Ok(parse(&fetch()?, source))
+}
+
+/// The list of releases of the suite, to `parse` for one program or several.
+pub fn fetch() -> io::Result<Vec<u8>> {
     let out = curl().args(["--max-time", "20", "-H", "Accept: application/vnd.github+json"]).arg(format!("https://api.github.com/repos/{REPO}/releases?per_page=100")).output()?;
     if !out.status.success() {
         return Err(io::Error::other(tr("could not reach GitHub", "no se pudo consultar GitHub")));
     }
-    Ok(parse(&out.stdout, source))
+    Ok(out.stdout)
 }
 
 /// "v1.2.3" or "1.2.3".
-fn numbers(version: &str) -> Option<[u64; 3]> {
+pub fn numbers(version: &str) -> Option<[u64; 3]> {
     let mut parts = version.strip_prefix('v').unwrap_or(version).split('.').map(|p| p.parse().ok());
     let all = [parts.next()??, parts.next()??, parts.next()??];
     parts.next().is_none().then_some(all)
 }
 
-fn parse(json: &[u8], source: &Source) -> Option<Release> {
+pub fn parse(json: &[u8], source: &Source) -> Option<Release> {
     let releases: Vec<serde_json::Value> = serde_json::from_slice(json).ok()?;
     let (version, release) = releases
         .iter()
@@ -100,6 +107,7 @@ fn parse(json: &[u8], source: &Source) -> Option<Release> {
         asset: source.asset,
         url: url.to_owned(),
         sha256: sha256.to_lowercase(),
+        size: asset["size"].as_u64().unwrap_or(0),
     })
 }
 
@@ -110,15 +118,8 @@ fn hex(bytes: &[u8]) -> String {
 /// Downloads and checks the release, and lets it install itself over the current one.
 pub fn apply(release: &Release) -> io::Result<()> {
     let dir = std::env::temp_dir().join(format!("talis-update-{}", std::process::id()));
-    fs::create_dir_all(&dir)?;
-    let file = dir.join(release.asset);
     let done = (|| {
-        if !curl().args(["--max-time", "600", "-o"]).arg(&file).arg(&release.url).status()?.success() {
-            return Err(io::Error::other(tr("download failed", "no se pudo descargar")));
-        }
-        if hex(&Sha256::digest(fs::read(&file)?)) != release.sha256 {
-            return Err(io::Error::other(tr("the download does not match what was published", "lo descargado no coincide con lo publicado")));
-        }
+        let file = download(release, &dir, |_| {})?;
         if !Command::new(&file).arg("--update").status()?.success() {
             return Err(io::Error::other(tr("installation failed", "no se pudo instalar")));
         }
@@ -126,6 +127,30 @@ pub fn apply(release: &Release) -> io::Result<()> {
     })();
     let _ = fs::remove_dir_all(dir);
     done
+}
+
+/// Downloads the release into `dir` and checks it. `percent` is told how far it got.
+pub fn download(release: &Release, dir: &Path, percent: impl Fn(u8)) -> io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
+    let file = dir.join(release.asset);
+    let _ = fs::remove_file(&file);
+    let mut child = curl().args(["--max-time", "600", "-o"]).arg(&file).arg(&release.url).spawn()?;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        let got = fs::metadata(&file).map_or(0, |m| m.len());
+        percent((got * 100 / release.size.max(1)).min(100) as u8);
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    if !status.success() {
+        return Err(io::Error::other(tr("download failed", "no se pudo descargar")));
+    }
+    percent(100);
+    if hex(&Sha256::digest(fs::read(&file)?)) != release.sha256 {
+        return Err(io::Error::other(tr("the download does not match what was published", "lo descargado no coincide con lo publicado")));
+    }
+    Ok(file)
 }
 
 #[cfg(test)]
@@ -136,6 +161,19 @@ mod tests {
 
     fn release(tag: &str, url: &str) -> String {
         format!(r#"{{"tag_name":"{tag}","assets":[{{"name":"Setup.exe","browser_download_url":"{url}","digest":"sha256:AB12"}}]}}"#)
+    }
+
+    #[test]
+    #[ignore = "downloads from GitHub"]
+    fn downloads_the_latest_and_reports_progress() {
+        let source = Source { app: "shot", asset: "TalisShot-Setup.exe", version: "0.0.0" };
+        let release = latest(&source).unwrap().expect("a release");
+        let dir = std::env::temp_dir().join(format!("talis-download-{}", std::process::id()));
+        let last = std::cell::Cell::new(0);
+        let file = download(&release, &dir, |p| last.set(p)).unwrap();
+        assert!(release.size > 0 && file.is_file());
+        assert_eq!(last.get(), 100);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -8,6 +8,7 @@ version="${2:?missing version, e.g. 0.2.0}"
 case "$app" in
     files) name="Talis Files"; setup=TalisFiles-Setup.exe ;;
     shot) name="Talis Shot"; setup=TalisShot-Setup.exe ;;
+    hub) name="Talis"; setup=Talis.exe ;;
     *) echo "unknown program: $app"; exit 1 ;;
 esac
 echo "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "invalid version: $version"; exit 1; }
@@ -30,5 +31,26 @@ git push origin main "$app-v$version"
 cp "target/release/talis-$app.exe" "target/release/$setup"
 # The hash people compare their download with: see "Checking your installer" in the README.
 hash=$(sha256sum "target/release/$setup" | cut -d' ' -f1)
-gh release create "$app-v$version" "target/release/$setup" --title "$name $version" \
-    --notes "SHA-256 of $setup: \`$hash\`" --generate-notes
+notes="SHA-256 of $setup: \`$hash\`"
+# Uploads the installer to VirusTotal; over 32 MB it needs an upload address of its own.
+scan() {
+    url=$(curl -fsS -H "x-apikey: $VT_API_KEY" https://www.virustotal.com/api/v3/files/upload_url |
+        sed -n 's/.*"data": *"\([^"]*\)".*/\1/p') &&
+        [ -n "$url" ] &&
+        curl -fsS -H "x-apikey: $VT_API_KEY" -F "file=@$1" "$url" >/dev/null
+}
+# The tag is already pushed: a failed scan must not leave it without its release.
+if [ -z "${VT_API_KEY:-}" ]; then
+    echo "VT_API_KEY is not set: the release goes without a VirusTotal scan"
+elif scan "target/release/$setup"; then
+    notes="$notes
+
+[VirusTotal scan](https://www.virustotal.com/gui/file/$hash)"
+else
+    echo "the VirusTotal upload failed: the release goes without its link"
+fi
+# The repository's "Latest release" is always the one that gets every program.
+latest=false
+[ "$app" = hub ] && latest=true
+gh release create "$app-v$version" "target/release/$setup" --title "$name $version" --latest="$latest" \
+    --notes "$notes" --generate-notes

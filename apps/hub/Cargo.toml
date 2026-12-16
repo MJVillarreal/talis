@@ -1,0 +1,14 @@
+[package]
+name = "talis-hub"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+gpui.workspace = true
+gpui-kit-assets.workspace = true
+gpui_platform.workspace = true
+talis-shared = { path = "../../shared" }
+
+[build-dependencies]
+embed-resource = "3"

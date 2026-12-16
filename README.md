@@ -13,6 +13,11 @@ made the whole thing up and they are finding out right now. I liked the idea too
 So this suite is **Talis**, from **Talitha**, a star in the Big Dipper's constellation, Ursa Major. Its name
 comes from the Arabic for "the third".
 
+## Get them all
+
+**[Download Talis](https://github.com/juanigarciadev/talis/releases/download/hub-v0.1.0/Talis.exe)**: one portable
+program that installs and updates any of the others. See [its README](apps/hub/README.md).
+
 ## Programs
 
 | Program | What it is | Runs on | Get it |
@@ -45,6 +50,9 @@ The `Hash` it prints must be the `sha256` shown next to that file in its
 [release](https://github.com/juanigarciadev/talis/releases) (upper or lower case does not matter). If it differs,
 do not run it.
 
+Releases link to a [VirusTotal](https://www.virustotal.com) scan of their installer. How to report a problem, and
+what the programs change in your system, is in the [security policy](SECURITY.md).
+
 All programs speak English, or Spanish when Windows is in Spanish.
 
 ## Building from source
@@ -61,6 +69,10 @@ needed.
 5. `cargo test --release` runs all the tests.
 
 Some programs need something else; see their README.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Repository
 
@@ -85,7 +97,9 @@ GPUI does not build as is with the GNU toolchain; this folder solves it:
 ### Releasing
 
 `./publish.sh files 0.2.0` bumps that program's version, builds, tests, tags `files-v0.2.0` and publishes a
-GitHub release with its installer. Each program has its own versions.
+GitHub release with its installer. Each program has its own versions. With a
+[VirusTotal API key](https://www.virustotal.com/gui/my-apikey) in `VT_API_KEY`, it also uploads the installer there
+and links the scan in the release notes.
 
 ## License
 
