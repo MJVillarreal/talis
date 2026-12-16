@@ -1,3 +1,4 @@
 *.a binary
 *.cso binary
 *.otf binary
+*.sh text eol=lf
