@@ -242,7 +242,7 @@ impl Render for Setup {
         let body = match &self.stage {
             Stage::Choosing => body
                 .children((0..self.product.choices.len()).map(|i| self.choice(i, &p, cx)))
-                .child(note(tr("You can change this any time in Settings.", "Puedes cambiarlo cuando quieras en Configuración."), p.dim).pt(px(4.0))),
+                .child(note(tr("Run this installer again to change it.", "Vuelve a abrir este instalador para cambiarlo."), p.dim).pt(px(4.0))),
             Stage::Working => {
                 let fill = div().absolute().top_0().h_full().rounded(px(2.0)).bg(rgb(p.accent));
                 let fill = match animated {
