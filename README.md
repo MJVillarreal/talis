@@ -30,6 +30,21 @@ Older versions are in [Releases](https://github.com/juanigarciadev/talis/release
 The installers are not signed yet, so Windows may warn you the first time: **More info → Run anyway**.
 Each program updates itself from then on, and is removed from *Installed apps* in Windows.
 
+### Checking your installer
+
+Right now this repository is the **only** place where Talis can be downloaded. An installer offered anywhere
+else is not from this project.
+
+To make sure an installer is the one published here, run this in PowerShell:
+
+```powershell
+Get-FileHash .\TalisFiles-Setup.exe
+```
+
+The `Hash` it prints must be the `sha256` shown next to that file in its
+[release](https://github.com/juanigarciadev/talis/releases) (upper or lower case does not matter). If it differs,
+do not run it.
+
 All programs speak English, or Spanish when Windows is in Spanish.
 
 ## Building from source

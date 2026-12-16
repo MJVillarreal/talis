@@ -28,4 +28,7 @@ git diff --cached --quiet || git commit -m "$name $version"
 git tag "$app-v$version"
 git push origin main "$app-v$version"
 cp "target/release/talis-$app.exe" "target/release/$setup"
-gh release create "$app-v$version" "target/release/$setup" --title "$name $version" --generate-notes
+# The hash people compare their download with: see "Checking your installer" in the README.
+hash=$(sha256sum "target/release/$setup" | cut -d' ' -f1)
+gh release create "$app-v$version" "target/release/$setup" --title "$name $version" \
+    --notes "SHA-256 of $setup: \`$hash\`" --generate-notes
