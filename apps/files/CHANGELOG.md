@@ -1,5 +1,17 @@
 # Talis Files
 
+## 0.3.1
+
+### Changes
+
+- Every row of the menus is 30 px high, with or without an icon or a submenu.
+- "More options" opens by hovering, as the other submenus do, and Windows is only asked for its commands then, so the
+  right click menu still appears at once.
+
+### Fixes
+
+- Scroll bars (also in menus) are slimmer and sit at the edge, so they no longer cover shortcuts.
+
 ## 0.3.0
 
 ### Features
