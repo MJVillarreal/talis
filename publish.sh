@@ -15,6 +15,9 @@ echo "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "invalid version
 cd "$(dirname "$0")"
 [ -z "$(git status --porcelain)" ] || { echo "there are uncommitted changes"; exit 1; }
 [ "$(git branch --show-current)" = main ] || { echo "you are not on main"; exit 1; }
+# The programs only install what is signed with this key (see shared/src/update.rs): without it there is no release.
+key="${TALIS_SIGNING_KEY:-$USERPROFILE/.talis/signing.key}"
+[ -f "$key" ] || { echo "the signing key is missing ($key): make it once with 'cargo run --release -p talis-sign -- keygen'"; exit 1; }
 # The release notes are the version's section of its changelog, written by hand.
 changes=$(awk -v title="## $version" '{ sub(/\r$/, "") } $0 == title { on = 1; next } /^## / { on = 0 } on' "apps/$app/CHANGELOG.md")
 [ -n "$(echo "$changes" | tr -d '[:space:]')" ] || { echo "write the '## $version' section of apps/$app/CHANGELOG.md and commit it"; exit 1; }
@@ -23,7 +26,7 @@ export PATH="$HOME/w64devkit/bin:$PATH"
 # Only the [package] line starts like this. The check is there because a sed that does nothing publishes the old version.
 sed -i "s/^version = \"[^\"]*\"/version = \"$version\"/" "apps/$app/Cargo.toml"
 grep -q "^version = \"$version\"" "apps/$app/Cargo.toml" || { echo "could not set the version in apps/$app/Cargo.toml"; exit 1; }
-cargo build --release -p "talis-$app"
+cargo build --release -p "talis-$app" -p talis-sign
 cargo test --release
 # The Download links of the READMEs point at the newest installer.
 sed -i "s#releases/download/$app-v[0-9.]*/#releases/download/$app-v$version/#g" README.md "apps/$app/README.md"
@@ -33,8 +36,11 @@ git diff --cached --quiet || git commit -m "$name $version"
 git tag "$app-v$version"
 git push origin main "$app-v$version"
 cp "target/release/talis-$app.exe" "target/release/$setup"
+# The signature is what the programs check before installing an update; the .sha256 is for people.
+TALIS_SIGNING_KEY="$key" target/release/talis-sign.exe sign "target/release/$setup"
 # The hash people compare their download with: see "Checking your installer" in the README.
 hash=$(sha256sum "target/release/$setup" | cut -d' ' -f1)
+echo "$hash  $setup" > "target/release/$setup.sha256"
 notes="$changes
 
 SHA-256 of $setup: \`$hash\`"
@@ -61,7 +67,7 @@ latest=false
 [ -z "$previous" ] || notes="$notes
 
 **Full Changelog**: https://github.com/juanigarciadev/talis/compare/$previous...$app-v$version"
-gh release create "$app-v$version" "target/release/$setup" --title "$name $version" --latest="$latest" --notes "$notes"
+gh release create "$app-v$version" "target/release/$setup" "target/release/$setup.minisig" "target/release/$setup.sha256" --title "$name $version" --latest="$latest" --notes "$notes"
 # The "VirusTotal" entry under Deployments in the repository's page, linking to this scan.
 case "$notes" in
     *virustotal.com/gui/file/*)

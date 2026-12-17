@@ -1,6 +1,6 @@
 # The Talis suite: one folder per program under apps/, and what they all use in shared/.
 [workspace]
-members = ["shared", "apps/*"]
+members = ["shared", "apps/*", "tools/sign"]
 resolver = "3"
 
 # Versions of what more than one crate uses.

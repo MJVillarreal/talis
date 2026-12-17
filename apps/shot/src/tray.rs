@@ -155,7 +155,7 @@ fn update_now(window: HWND) {
             Ok(Some(release)) => {
                 notify(window as HWND, &trf!("Downloading {}. It restarts by itself.", "Descargando {}. Se reinicia solo.", release.version));
                 // The installer it downloads closes this process.
-                if let Err(e) = update::apply(&release) {
+                if let Err(e) = update::apply(&release, |_| {}) {
                     message(&e.to_string(), MB_ICONERROR);
                 }
             }
@@ -199,7 +199,7 @@ fn update_on_start(window: usize) {
     }
     if std::fs::write(&tried, &release.version).is_ok() {
         notify(window as HWND, &trf!("Updating to {}. It restarts by itself.", "Actualizando a {}. Se reinicia solo.", release.version));
-        if update::apply(&release).is_err() {
+        if update::apply(&release, |_| {}).is_err() {
             // The next start tries again.
             let _ = std::fs::remove_file(&tried);
         }

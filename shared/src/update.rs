@@ -3,7 +3,10 @@
 //! downloaded, its SHA-256 is checked and it installs over this one (the downloaded .exe is run with `--update`,
 //! which each program has to handle). Uses Windows' `curl.exe`.
 //!
-//! shortcut: the .exe is not signed; the SHA-256 detects a damaged download, not a compromised account.
+//! Every release file is signed (minisign, Ed25519) with a key that only the owner holds, and the public half is in
+//! this file: a download is only run if its signature is valid, so a compromised GitHub account or a swapped file
+//! cannot make the programs install something that was not published with the key. The SHA-256 also detects a
+//! damaged download. Releases without a `.minisig` next to the installer are not offered.
 
 use crate::i18n::tr;
 use std::{
@@ -18,6 +21,9 @@ use sha2::{Digest as _, Sha256};
 
 /// The repository must be public: it is queried without credentials.
 const REPO: &str = "juanigarciadev/talis";
+
+/// The public key the releases are signed with (made by `talis-sign keygen`; the secret one is not in the repository).
+const PUBLIC_KEY: &str = "RWRNVVm7bs+edPvyS0nENPz8ELTvNERWS7312Wh2HD04uNSdKbih90o3";
 
 /// Where a program's releases are.
 pub struct Source {
@@ -34,8 +40,19 @@ pub struct Release {
     pub version: String,
     asset: &'static str,
     url: String,
+    /// Where the signature of the installer is.
+    signature_url: String,
     sha256: String,
     size: u64,
+}
+
+/// What a running update is doing, to show it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Stage {
+    /// Percent downloaded.
+    Downloading(u8),
+    /// Downloaded and checked: its installer is running.
+    Installing,
 }
 
 /// Where this window's update is at.
@@ -44,7 +61,7 @@ pub enum State {
     #[default]
     Idle,
     Ready(Release),
-    Working,
+    Working(Stage),
     /// Installed: it has to reopen.
     Done,
     Failed(Release, String),
@@ -101,11 +118,15 @@ pub fn parse(json: &[u8], source: &Source) -> Option<Release> {
     let asset = release["assets"].as_array()?.iter().find(|a| a["name"] == source.asset)?;
     let url = asset["browser_download_url"].as_str()?;
     let sha256 = asset["digest"].as_str()?.strip_prefix("sha256:")?;
+    let signature = release["assets"].as_array()?.iter().find(|a| a["name"].as_str() == Some(&format!("{}.minisig", source.asset)))?;
+    let signature_url = signature["browser_download_url"].as_str()?;
     // Only downloads from the releases of this repository.
-    url.starts_with(&format!("https://github.com/{REPO}/releases/download/")).then(|| Release {
+    let trusted = format!("https://github.com/{REPO}/releases/download/");
+    (url.starts_with(&trusted) && signature_url.starts_with(&trusted)).then(|| Release {
         version: version.map(|n| n.to_string()).join("."),
         asset: source.asset,
         url: url.to_owned(),
+        signature_url: signature_url.to_owned(),
         sha256: sha256.to_lowercase(),
         size: asset["size"].as_u64().unwrap_or(0),
     })
@@ -116,10 +137,17 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Downloads and checks the release, and lets it install itself over the current one.
-pub fn apply(release: &Release) -> io::Result<()> {
+pub fn apply(release: &Release, stage: impl Fn(Stage)) -> io::Result<()> {
     let dir = std::env::temp_dir().join(format!("talis-update-{}", std::process::id()));
     let done = (|| {
-        let file = download(release, &dir, |_| {})?;
+        // Told only when the percent changes.
+        let last = std::cell::Cell::new(255);
+        let file = download(release, &dir, |p| {
+            if last.replace(p) != p {
+                stage(Stage::Downloading(p));
+            }
+        })?;
+        stage(Stage::Installing);
         if !Command::new(&file).arg("--update").status()?.success() {
             return Err(io::Error::other(tr("installation failed", "no se pudo instalar")));
         }
@@ -147,10 +175,24 @@ pub fn download(release: &Release, dir: &Path, percent: impl Fn(u8)) -> io::Resu
         return Err(io::Error::other(tr("download failed", "no se pudo descargar")));
     }
     percent(100);
-    if hex(&Sha256::digest(fs::read(&file)?)) != release.sha256 {
+    let bytes = fs::read(&file)?;
+    if hex(&Sha256::digest(&bytes)) != release.sha256 {
         return Err(io::Error::other(tr("the download does not match what was published", "lo descargado no coincide con lo publicado")));
     }
+    let signature = curl().args(["--max-time", "30"]).arg(&release.signature_url).output()?;
+    if !signature.status.success() {
+        return Err(io::Error::other(tr("could not download the signature", "no se pudo descargar la firma")));
+    }
+    verify(&bytes, &String::from_utf8_lossy(&signature.stdout))?;
     Ok(file)
+}
+
+/// Is `signature` (the text of a `.minisig`) a valid signature of `bytes` by the key of the suite?
+pub fn verify(bytes: &[u8], signature: &str) -> io::Result<()> {
+    let wrong = || io::Error::other(tr("the signature is not valid: this file was not published by Talis", "la firma no es válida: este archivo no lo publicó Talis"));
+    let key = minisign_verify::PublicKey::from_base64(PUBLIC_KEY).map_err(|_| wrong())?;
+    let signature = minisign_verify::Signature::decode(signature).map_err(|_| wrong())?;
+    key.verify(bytes, &signature, false).map_err(|_| wrong())
 }
 
 #[cfg(test)]
@@ -160,7 +202,26 @@ mod tests {
     const FILES: Source = Source { app: "files", asset: "Setup.exe", version: "0.9.1" };
 
     fn release(tag: &str, url: &str) -> String {
-        format!(r#"{{"tag_name":"{tag}","assets":[{{"name":"Setup.exe","browser_download_url":"{url}","digest":"sha256:AB12"}}]}}"#)
+        format!(r#"{{"tag_name":"{tag}","assets":[{{"name":"Setup.exe","browser_download_url":"{url}","digest":"sha256:AB12"}},{{"name":"Setup.exe.minisig","browser_download_url":"{url}.minisig"}}]}}"#)
+    }
+
+    /// The text `b"talis"` signed with the real key.
+    const SIGNED: &str = "untrusted comment: Talis release\nRURNVVm7bs+edN9VfaSh5/g3xLknRUf2DcGmt38m38we6LRjHHpZpBsLWbBRhBrVuEwY9i0A/GGTgf2yL7K+44vHVGE0SLhJEg0=\ntrusted comment: file:vector.bin\nHalFK5Zt4m3N7u5NXKK8FgZEovXUwuHiDQzDSnrAkHQA6NPLJ2Pid9AgwmSU/gqx/MTGWhDx23KFgoxfX3xZDw==\n";
+
+    #[test]
+    fn only_what_the_owner_signed_is_accepted() {
+        assert!(verify(b"talis", SIGNED).is_ok());
+        // Another content, a damaged signature or none at all.
+        assert!(verify(b"talis!", SIGNED).is_err());
+        assert!(verify(b"talis", &SIGNED.replace("RURNVV", "RURNVW")).is_err());
+        assert!(verify(b"talis", "").is_err());
+    }
+
+    #[test]
+    fn a_release_without_its_signature_is_not_offered() {
+        let url = format!("https://github.com/{REPO}/releases/download/x/Setup.exe");
+        let unsigned = format!(r#"[{{"tag_name":"files-v9.0.0","assets":[{{"name":"Setup.exe","browser_download_url":"{url}","digest":"sha256:AB12"}}]}}]"#);
+        assert_eq!(parse(unsigned.as_bytes(), &FILES), None);
     }
 
     #[test]

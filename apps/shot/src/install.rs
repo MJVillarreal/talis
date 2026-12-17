@@ -4,7 +4,7 @@ use std::{fs, io, os::windows::process::CommandExt, process::Command};
 
 use talis_shared::{
     i18n::tr,
-    install::{install_dir, run_registry, start_menu_link, start_menu_shortcut, words},
+    install::{install_dir, log_failure, replace_exe, roll_back, run_registry, start_menu_link, start_menu_shortcut, start_staying, words},
     setup,
     theme::Lucide,
 };
@@ -38,18 +38,26 @@ pub fn update() -> io::Result<()> {
     let target = dir.join(EXE);
     fs::create_dir_all(&dir)?;
     tray::stop();
-    if source != target {
-        // One in use cannot be overwritten, but it can be set aside.
-        let old = dir.join("talis-shot.old.exe");
-        let _ = fs::remove_file(&old);
-        let _ = fs::rename(&target, &old);
-        fs::copy(&source, &target)?;
+    let old = dir.join("talis-shot.old.exe");
+    let swapped = source != target;
+    let done = (|| {
+        if swapped {
+            replace_exe(&source, &target, &old)?;
+        }
+        let exe = target.display().to_string();
+        let entry = [("DisplayName", APP.to_owned()), ("DisplayVersion", env!("CARGO_PKG_VERSION").to_owned()), ("DisplayIcon", exe.clone()), ("Publisher", APP.to_owned()), ("UninstallString", format!("\"{exe}\" --uninstall"))];
+        run_registry(entry.iter().map(|(name, value)| words(&["add", UNINSTALL, "/v", name, "/d", value, "/f"])).collect(), false)?;
+        start_staying(Command::new(&target))
+    })();
+    if let Err(e) = &done {
+        // The previous version comes back and opens again.
+        let restored = swapped && roll_back(&target, &old);
+        log_failure(&dir, env!("CARGO_PKG_VERSION"), e, restored);
+        if restored {
+            let _ = Command::new(&target).spawn();
+        }
     }
-    let exe = target.display().to_string();
-    let entry = [("DisplayName", APP.to_owned()), ("DisplayVersion", env!("CARGO_PKG_VERSION").to_owned()), ("DisplayIcon", exe.clone()), ("Publisher", APP.to_owned()), ("UninstallString", format!("\"{exe}\" --uninstall"))];
-    run_registry(entry.iter().map(|(name, value)| words(&["add", UNINSTALL, "/v", name, "/d", value, "/f"])).collect(), false)?;
-    Command::new(target).spawn()?;
-    Ok(())
+    done
 }
 
 pub fn install(autostart: bool) -> io::Result<()> {
