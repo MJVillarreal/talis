@@ -2,7 +2,7 @@
 
 use crate::i18n::{tr, trf};
 use std::{
-    rc::Rc, sync::atomic::Ordering::Relaxed};
+    cell::Cell, rc::Rc, sync::atomic::Ordering::Relaxed};
 
 use futures::{StreamExt as _, channel::mpsc::unbounded};
 use gpui::{
@@ -315,8 +315,6 @@ struct Explorer {
     app: App,
     /// Itself, for the menu entries that are built without a context at hand.
     me: WeakEntity<Explorer>,
-    /// The "More options" menu, where it opened and the notice of its closing.
-    more: Option<(Entity<PopupMenu>, gpui::Point<Pixels>, gpui::Subscription)>,
     focus: FocusHandle,
     address: Entity<InputState>,
     search: Entity<InputState>,
@@ -523,7 +521,7 @@ fn shell_item(view: &WeakEntity<Explorer>, label: &str, enabled: bool, id: u32, 
             Some(icon) => img(icon.0.clone()).size(px(15.0)).flex_none().into_any_element(),
             None => div().size(px(15.0)).flex_none().into_any_element(),
         };
-        div().flex().items_center().w_full().gap(px(8.0)).py(px(3.0)).child(picture).child(label.clone())
+        div().flex().items_center().w_full().gap(px(8.0)).h(px(ROW)).child(picture).child(label.clone())
     })
     .icon(no_column())
     .disabled(!enabled)
@@ -539,12 +537,15 @@ const ARCHIVE_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox=
 const GROUP_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></svg>"#;
 const TAG_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/></svg>"#;
 
+/// Every row of the menus is this high, with or without an icon, with or without a submenu.
+const ROW: f32 = 30.0;
+
 /// Submenu rows are drawn by the library with a fixed height (26 px), smaller than ours
-/// (32). It respects the size of an icon it is given, so it gets an invisible one 32 high and
+/// (30). It respects the size of an icon it is given, so it gets an invisible one 32 high and
 /// zero wide. The other rows use `no_column` so the icon column the library reserves
 /// takes nothing and everything stays flush left.
 fn tall_icon() -> gpui_component::Icon {
-    gpui_component::Icon::empty().w(px(0.0)).h(px(32.0))
+    gpui_component::Icon::empty().w(px(0.0)).h(px(ROW))
 }
 
 fn no_column() -> gpui_component::Icon {
@@ -774,6 +775,27 @@ fn shown_name(name: &str) -> String {
     }
 }
 
+/// Asks Windows for the commands of the selection (after a moment, so the "Loading..." row is seen first) and
+/// puts them in the submenu that is open.
+fn load_more(view: &WeakEntity<Explorer>, menu: &Entity<PopupMenu>, window: &mut Window, cx: &mut gpui::App) {
+    let (view, menu) = (view.clone(), menu.clone());
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor().timer(Duration::from_millis(30)).await;
+            let _ = cx.update(|window, cx| {
+                let Ok(parts) = view.update(cx, |this, _| {
+                    this.app.refresh_shell();
+                    this.more_parts()
+                }) else {
+                    return;
+                };
+                let height = window.viewport_size().height * 0.85;
+                menu.update(cx, |menu, cx| menu.rebuild(window, cx, move |m, w, c| assemble(m.min_w(px(230.0)).max_h(height), parts, &view, w, c)));
+            });
+        })
+        .detach();
+}
+
 /// Builds the rows into the menu, with its submenus.
 fn assemble(mut menu: PopupMenu, parts: Vec<MenuPart>, view: &WeakEntity<Explorer>, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     for part in parts {
@@ -791,21 +813,25 @@ fn assemble(mut menu: PopupMenu, parts: Vec<MenuPart>, view: &WeakEntity<Explore
                 menu.submenu_with_icon(Some(icon), label, window, cx, move |m, w, c| assemble(m, inner.clone_parts(), &view, w, c))
             }
             MenuPart::Shell(items) => shell_items(menu, &items, view, window, cx),
-            MenuPart::More(view) => menu.item(
-                // The same row as every other entry (icon included): that is what gives them their height.
-                PopupMenuItem::element(|_, _| {
-                    let label = tr("More options…", "Más opciones…");
-                    div().flex().items_center().w_full().gap(px(12.0)).py(px(3.0)).child(lucide(Lucide::Ellipsis, 15.0)).child(label)
+            // A submenu like the others, but Windows is only asked for its commands once it is shown
+            // (every extension installed answers, and that takes a while).
+            MenuPart::More(view) => {
+                let started = Rc::new(Cell::new(false));
+                menu.submenu_with_icon(Some(tall_icon()), indented(tr("More options", "Más opciones")), window, cx, move |m, _, c| {
+                    let (shown, view, started) = (c.entity(), view.clone(), started.clone());
+                    m.min_w(px(230.0)).item(
+                        PopupMenuItem::element(move |window, cx| {
+                            // Drawn only when the submenu opens: the first time, the commands are asked for.
+                            if !started.replace(true) {
+                                load_more(&view, &shown, window, cx);
+                            }
+                            div().flex().items_center().w_full().h(px(ROW)).text_color(gpui::hsla(0.0, 0.0, 0.6, 1.0)).child(tr("Loading...", "Cargando..."))
+                        })
+                        .icon(no_column())
+                        .disabled(true),
+                    )
                 })
-                .icon(no_column())
-                .on_click(move |_, window, cx| {
-                    let view = view.clone();
-                    // Once the first menu has closed and given the focus back.
-                    window.defer(cx, move |window, cx| {
-                        let _ = view.update(cx, |this, cx| this.open_more(window, cx));
-                    });
-                }),
-            ),
+            }
             // Windows ones go apart, in a submenu: that way our own menu stays short.
             MenuPart::Windows(items) => {
                 let view = view.clone();
@@ -863,8 +889,9 @@ fn menu_item_colored(
             .flex()
             .items_center()
             .w_full()
+            .pr(px(6.0))
             .gap(px(12.0))
-            .py(px(3.0))
+            .h(px(ROW))
             .when_some(color, |d, c| d.text_color(rgb(c)))
             .child(lucide(icon, 15.0))
             .child(label.clone())
@@ -1023,7 +1050,6 @@ impl Explorer {
             scroll_other: UniformListScrollHandle::new(),
             flipped: false,
             me: cx.weak_entity(),
-            more: None,
             sidebar_menu: None,
             card_menu: None,
             usage_hover: None,
@@ -1622,23 +1648,6 @@ impl Explorer {
             other => other,
         };
         parts.into_iter().map(windows).collect()
-    }
-
-    /// Asking Windows for its commands takes a while (every extension installed answers): that is why
-    /// it is not done on the right click.
-    fn open_more(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.app.refresh_shell();
-        let (parts, view, position) = (self.more_parts(), self.me.clone(), window.mouse_position());
-        let height = window.viewport_size().height * 0.85;
-        let menu = PopupMenu::build(window, cx, move |menu, window, cx| assemble(menu.min_w(px(230.0)).max_h(height), parts, &view, window, cx));
-        let closed = cx.subscribe_in(&menu, window, |this, _, _: &gpui::DismissEvent, window, cx| {
-            this.more = None;
-            window.focus(&this.focus, cx);
-            cx.notify();
-        });
-        gpui::Focusable::focus_handle(&menu, cx).focus(window, cx);
-        self.more = Some((menu, position, closed));
-        cx.notify();
     }
 
     fn parts_of(&self, slots: &[config::Slot], path: Option<&Path>) -> Vec<MenuPart> {
@@ -4591,10 +4600,6 @@ impl Render for Explorer {
         self.sync_finder(window, cx);
         let finder = self.finder_view(window, &p, cx);
         let network = self.network_view(window, &p, cx);
-        let more = self.more.as_ref().map(|(menu, position, _)| {
-            let layer = gpui::anchored().position(*position).snap_to_window_with_margin(px(8.0)).child(div().occlude().child(menu.clone()));
-            gpui::deferred(layer).with_priority(1)
-        });
         for image in self.app.garbage.drain(..) {
             // Frees the texture; if it was not uploaded, there is nothing to do.
             let _ = window.drop_image(image);
@@ -4668,6 +4673,5 @@ impl Render for Explorer {
             .children(finder)
             .children(network)
             .children(dialog)
-            .children(more)
     }
 }
