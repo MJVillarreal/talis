@@ -25,6 +25,27 @@ program that installs and updates any of the others. See [its README](apps/hub/R
 | **[Talis Shot](apps/shot/README.md)** | Screenshots you can draw on: arrows, boxes, text and covering what must not be seen. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.5/TalisShot-Setup.exe)** |
 | **[Talis Files](apps/files/README.md)** | A file explorer that replaces Windows Explorer, with tabs, previews, instant search and a launcher. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.3.1/TalisFiles-Setup.exe)** |
 
+## Roadmap
+
+Ideas for later, in no particular order. What belongs to one program is in its own README.
+
+- [ ] **Linux and macOS.** Today the programs are Windows only. The interface already comes from
+  [GPUI](https://crates.io/crates/gpui), which also runs on both, so the work is the code that talks to Windows.
+  The first step, for the two programs, is the same: **put everything that touches the system behind one layer per
+  operating system** (`#[cfg(windows)]` / `#[cfg(unix)]` / `#[cfg(target_os = "macos")]`), with the same functions
+  and a Windows implementation that stays as it is. That layer holds:
+  - Capturing the screen (Talis Shot): X11 is direct; Wayland and macOS ask the system for permission through a
+    portal or a prompt.
+  - Global shortcuts, the tray icon, the launcher and the window frame.
+  - Installing and updating: an installer and updater for each system instead of the `.exe`.
+  - In Talis Files: the Windows context menu (`shellmenu.rs`), being the default explorer and the "Open in" entry
+    (`system.rs`), drive letters, `.lnk` shortcuts, file attributes, network drives and the whole-computer search,
+    which reads the NTFS index.
+
+  With that layer, a system is a new implementation of it, not a rewrite. Talis Shot is the smaller one and goes
+  first; for Talis Files the first goal would be to browse, preview and operate on files, leaving out replacing
+  the system's explorer.
+
 ## Installing
 
 1. Click **Download** next to the program you want: it gets the installer of its newest version.

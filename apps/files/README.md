@@ -159,6 +159,7 @@ Ideas for later, in no particular order:
 - [ ] **SFTP** locations next to shared folders and WebDAV.
 - [ ] **Search filters typed in the box** (`kind:image`, `>100mb`) as well as clicked.
 - [ ] **Move the tray and the workspaces button** from the layout editor.
+- [ ] **Linux and macOS**, after the per-system layer described in [the suite's roadmap](../../README.md#roadmap).
 - [ ] **Rooms:** connect two computers with Talis Files by a code and send files between them.
 - [ ] **Duplicate finder**, to free space, next to Analyze space.
 - [ ] **Signed installers** (SignPath Foundation), so Windows trusts them.
