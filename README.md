@@ -23,7 +23,7 @@ program that installs and updates any of the others. See [its README](apps/hub/R
 | Program | What it is | Runs on | Get it |
 |---------|------------|---------|--------|
 | **[Talis Shot](apps/shot/README.md)** | Screenshots you can draw on: arrows, boxes, text and covering what must not be seen. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.5/TalisShot-Setup.exe)** |
-| **[Talis Files](apps/files/README.md)** | A file explorer that replaces Windows Explorer, with tabs, previews, instant search and a launcher. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.2.2/TalisFiles-Setup.exe)** |
+| **[Talis Files](apps/files/README.md)** | A file explorer that replaces Windows Explorer, with tabs, previews, instant search and a launcher. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.3.0/TalisFiles-Setup.exe)** |
 
 ## Installing
 
