@@ -20,6 +20,11 @@ pub fn note(path: &Path) {
 
 /// At most `limit` files that still exist, newest first.
 pub fn files(limit: usize) -> Vec<PathBuf> {
+    timed(limit).into_iter().map(|(path, _)| path).collect()
+}
+
+/// The same, with when each was opened.
+pub fn timed(limit: usize) -> Vec<(PathBuf, std::time::SystemTime)> {
     let Some(dir) = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join(r"Microsoft\Windows\Recent")) else {
         return Vec::new();
     };
@@ -34,8 +39,8 @@ pub fn files(limit: usize) -> Vec<PathBuf> {
     let mut seen = std::collections::HashSet::new();
     links
         .into_iter()
-        .filter_map(|(_, link)| target(&fs::read(link).ok()?))
-        .filter(|path| path.is_file() && seen.insert(path.clone()))
+        .filter_map(|(when, link)| Some((target(&fs::read(link).ok()?)?, when)))
+        .filter(|(path, _)| path.is_file() && seen.insert(path.clone()))
         .take(limit)
         .collect()
 }

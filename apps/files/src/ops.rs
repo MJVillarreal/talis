@@ -119,6 +119,15 @@ fn wide(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain([0]).collect()
 }
 
+/// Read only, hidden and the rest, as Windows numbers them.
+pub fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
+    // 0x80 is "normal": zero is not accepted.
+    match unsafe { SetFileAttributesW(wide(path).as_ptr(), if attributes == 0 { 0x80 } else { attributes }) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
 struct FileCopy<'a> {
     progress: &'a Progress,
     seen: u64,
@@ -425,6 +434,18 @@ pub fn new_folder(dir: &Path, name: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn attributes_are_set_and_cleared() {
+        use std::os::windows::fs::MetadataExt;
+        let file = std::env::temp_dir().join(format!("talis-attributes-{}", std::process::id()));
+        std::fs::write(&file, "x").unwrap();
+        super::set_attributes(&file, 0x2).unwrap();
+        assert_eq!(file.metadata().unwrap().file_attributes() & 0x3, 0x2);
+        super::set_attributes(&file, 0).unwrap();
+        assert_eq!(file.metadata().unwrap().file_attributes() & 0x3, 0);
+        std::fs::remove_file(file).unwrap();
+    }
+
     #[test]
     fn hashes_a_file_and_finds_the_hash_in_what_is_pasted() {
         let file = std::env::temp_dir().join(format!("talis-hash-{}", std::process::id()));
