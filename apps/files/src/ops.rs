@@ -220,12 +220,86 @@ pub fn measure(path: &Path, progress: &Progress) {
     }
 }
 
+/// Notes in the log that something failed, without any name: what was being done, the kind of error and its code,
+/// and the kind of place, so that a problem report says what went wrong.
+pub fn log_failure(what: &str, path: &Path, e: &io::Error) {
+    let text = path.to_string_lossy();
+    let place = if text.starts_with(r"\\") && !text.starts_with(r"\\?\") || text.starts_with(r"\\?\UNC") { "network share" } else if text.len() >= 2 && text.as_bytes()[1] == b':' { "drive" } else { "other" };
+    talis_shared::log::note("WARN", &format!("{what}: {:?}, os error {}, on a {place}", e.kind(), e.raw_os_error().map_or_else(|| "none".to_owned(), |c| c.to_string())));
+}
+
+/// Up to this size a file is copied together with others: they are slow because of what each one costs to open and
+/// close, not because of its bytes, and doing several at once hides that cost.
+const SMALL: u64 = 16 << 20;
+/// How many small files are copied at once.
+const THREADS: usize = 8;
+
 /// Copies what it can and notes in `errors` what it cannot.
 fn copy_tree(src: &Path, dst: &Path, progress: &Progress, errors: &mut Vec<String>) {
+    let mut files = Vec::new();
+    walk(src, dst, progress, errors, &mut files);
+    copy_files(files, progress, errors);
+}
+
+/// Copies the files of the list: the small ones several at a time, the big ones one by one afterwards (two big
+/// ones at once would only fight for the disk).
+// shortcut: on a spinning disk many files at once can be slower than one by one; telling the kind of disk is for later.
+fn copy_files(files: Vec<(PathBuf, PathBuf, u64)>, progress: &Progress, errors: &mut Vec<String>) {
+    let (small, big): (Vec<_>, Vec<_>) = files.into_iter().partition(|(_, _, size)| *size <= SMALL);
+    let one = |src: &Path, dst: &Path| -> Option<String> {
+        match copy_file(src, dst, progress) {
+            Ok(()) => {
+                progress.files.fetch_add(1, Relaxed);
+                None
+            }
+            Err(_) if progress.cancel.load(Relaxed) => None,
+            Err(e) => {
+                log_failure("copy", src, &e);
+                Some(format!("{}: {e}", src.file_name().unwrap_or_default().to_string_lossy()))
+            }
+        }
+    };
+    if small.len() < 4 {
+        for (src, dst, _) in small.iter().chain(&big) {
+            errors.extend(one(src, dst));
+        }
+        return;
+    }
+    let (next, failed) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(Vec::new()));
+    std::thread::scope(|scope| {
+        for _ in 0..THREADS.min(small.len()) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Relaxed);
+                    let Some((src, dst, _)) = small.get(i) else { break };
+                    if progress.cancel.load(Relaxed) {
+                        break;
+                    }
+                    if let Some(error) = one(src, dst) {
+                        failed.lock().unwrap().push(error);
+                    }
+                }
+            });
+        }
+    });
+    errors.extend(failed.into_inner().unwrap());
+    for (src, dst, _) in &big {
+        if progress.cancel.load(Relaxed) {
+            break;
+        }
+        errors.extend(one(src, dst));
+    }
+}
+
+/// Makes the folders of the tree and lists its files, to copy them afterwards.
+fn walk(src: &Path, dst: &Path, progress: &Progress, errors: &mut Vec<String>, files: &mut Vec<(PathBuf, PathBuf, u64)>) {
     if progress.cancel.load(Relaxed) {
         return;
     }
-    let fail = |e: io::Error| format!("{}: {e}", src.file_name().unwrap_or_default().to_string_lossy());
+    let fail = |e: io::Error| {
+        log_failure("copy", src, &e);
+        format!("{}: {e}", src.file_name().unwrap_or_default().to_string_lossy())
+    };
     let meta = match fs::symlink_metadata(src) {
         Ok(meta) => meta,
         Err(e) => return errors.push(fail(e)),
@@ -235,13 +309,7 @@ fn copy_tree(src: &Path, dst: &Path, progress: &Progress, errors: &mut Vec<Strin
         return errors.push(fail(io::Error::other(tr("it is a link and is not copied", "es un enlace y no se copia"))));
     }
     if !meta.is_dir() {
-        match copy_file(src, dst, progress) {
-            Ok(()) => {
-                progress.files.fetch_add(1, Relaxed);
-            }
-            Err(_) if progress.cancel.load(Relaxed) => {}
-            Err(e) => errors.push(fail(e)),
-        }
+        files.push((src.to_owned(), dst.to_owned(), meta.len()));
         return;
     }
     let entries = match fs::create_dir(dst).and_then(|()| fs::read_dir(src)) {
@@ -250,7 +318,7 @@ fn copy_tree(src: &Path, dst: &Path, progress: &Progress, errors: &mut Vec<Strin
     };
     for entry in entries {
         match entry {
-            Ok(entry) => copy_tree(&entry.path(), &dst.join(entry.file_name()), progress, errors),
+            Ok(entry) => walk(&entry.path(), &dst.join(entry.file_name()), progress, errors, files),
             Err(e) => errors.push(fail(e)),
         }
     }
@@ -340,7 +408,10 @@ pub fn transfer(
     let (from, to) = match prepared {
         Ok(Some(paths)) => paths,
         Ok(None) => return (None, errors),
-        Err(e) => return (None, vec![format!("{}: {e}", src.display())]),
+        Err(e) => {
+            log_failure("transfer", src, &e);
+            return (None, vec![format!("{}: {e}", src.display())]);
+        }
     };
     let created = to.file_name().map(|name| dir.join(name));
     if !cut {
@@ -352,7 +423,10 @@ pub fn transfer(
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
             move_across(&from, &to, progress, &mut errors)
         }
-        Err(e) => errors.push(format!("{}: {e}", src.display())),
+        Err(e) => {
+            log_failure("move", src, &e);
+            errors.push(format!("{}: {e}", src.display()))
+        }
     }
     (created, errors)
 }
@@ -421,7 +495,10 @@ pub fn bulk_rename(paths: &[PathBuf], pattern: &str) -> (Vec<(PathBuf, PathBuf)>
     for (old, name) in plan {
         match rename(&old, &name) {
             Ok(()) => done.push((old.with_file_name(name), old)),
-            Err(e) => errors.push(format!("{}: {e}", old.display())),
+            Err(e) => {
+                log_failure("rename", &old, &e);
+                errors.push(format!("{}: {e}", old.display()))
+            }
         }
     }
     (done, errors)
@@ -434,6 +511,27 @@ pub fn new_folder(dir: &Path, name: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Times the copy engine on a folder from `TALIS_BENCH_SRC` into `TALIS_BENCH_DST`, three times each, to compare
+    /// with other tools by hand: `cargo test --release -p talis-files copy_speed -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measures the real disks: run by hand with the TALIS_BENCH_* variables"]
+    fn copy_speed() {
+        let (Some(src), Some(dst)) = (std::env::var_os("TALIS_BENCH_SRC"), std::env::var_os("TALIS_BENCH_DST")) else { return };
+        let (src, dst) = (PathBuf::from(src), PathBuf::from(dst));
+        let mut times = Vec::new();
+        for run in 0..3 {
+            let target = dst.join(format!("run{run}"));
+            fs::create_dir_all(&target).unwrap();
+            let started = std::time::Instant::now();
+            let (_, errors) = transfer(&src, &target, false, &Progress::default());
+            times.push(started.elapsed().as_secs_f64());
+            assert!(errors.is_empty(), "{errors:?}");
+            fs::remove_dir_all(&target).unwrap();
+        }
+        times.sort_by(f64::total_cmp);
+        eprintln!("TALIS copy {}: median {:.2} s (runs {:.2} {:.2} {:.2})", src.display(), times[1], times[0], times[1], times[2]);
+    }
     #[test]
     fn attributes_are_set_and_cleared() {
         use std::os::windows::fs::MetadataExt;
