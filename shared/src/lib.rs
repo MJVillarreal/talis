@@ -2,6 +2,7 @@
 
 pub mod i18n;
 pub mod install;
+pub mod log;
 pub mod qr;
 pub mod setup;
 pub mod share;

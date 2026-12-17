@@ -3,6 +3,12 @@
 use std::sync::LazyLock;
 
 static SPANISH: LazyLock<bool> = LazyLock::new(|| {
+    // `TALIS_LANG=en` or `es` forces a language (for screenshots and for testing the other one).
+    match std::env::var("TALIS_LANG").as_deref() {
+        Ok("es") => return true,
+        Ok("en") => return false,
+        _ => {}
+    }
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetUserDefaultUILanguage() -> u16;

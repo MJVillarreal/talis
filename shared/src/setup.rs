@@ -61,10 +61,12 @@ struct Setup {
 }
 
 pub fn run(product: Product) {
+    // Room for the rows beyond the three that fit in the base height.
+    let height = HEIGHT + 80.0 * product.choices.len().saturating_sub(3) as f32;
     gpui_platform::application().with_assets(gpui_kit_assets::Assets).run(move |cx: &mut App| {
         theme::load_fonts(cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(WIDTH), px(height)), cx))),
             titlebar: Some(TitlebarOptions { title: Some(trf!("Install {}", "Instalar {}", product.name).into()), appears_transparent: true, ..Default::default() }),
             is_resizable: false,
             ..Default::default()

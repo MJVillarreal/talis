@@ -64,17 +64,20 @@ struct Look {
     roundness: f32,
     row_height: f32,
     acrylic: bool,
+    /// How deep the dark theme is: 0 standard, 1 deep (the default), 2 black.
+    depth: u8,
 }
 
 impl Look {
-    const PLAIN: Look = Look { dark: Vec::new(), light: Vec::new(), font: None, roundness: 1.0, row_height: 34.0, acrylic: false };
+    const PLAIN: Look = Look { dark: Vec::new(), light: Vec::new(), font: None, roundness: 1.0, row_height: 34.0, acrylic: false, depth: 1 };
 }
 
 static LOOK: RwLock<Look> = RwLock::new(Look::PLAIN);
 
 /// The colors of a theme, with the user's own over them.
 pub fn palette(dark: bool) -> Palette {
-    let mut palette = built_in(dark);
+    let depth = if dark { depth() } else { 0 };
+    let mut palette = depth_palette(depth, dark);
     if let Ok(look) = LOOK.read() {
         for (name, color) in if dark { &look.dark } else { &look.light } {
             if let Some(token) = token(&mut palette, name) {
@@ -83,6 +86,28 @@ pub fn palette(dark: bool) -> Palette {
         }
     }
     palette
+}
+
+/// The levels of the dark theme, by name.
+pub const DEPTHS: [&str; 3] = ["standard", "deep", "black"];
+
+/// The depth in use (an index of `DEPTHS`).
+pub fn depth() -> u8 {
+    LOOK.read().map_or(1, |l| l.depth)
+}
+
+pub fn set_depth(level: u8) -> std::io::Result<()> {
+    save("depth", &format!("\"{}\"", DEPTHS[usize::from(level).min(2)]))
+}
+
+/// The built-in colors at a depth, without what the user changed: darker surfaces, thinner lines, same text and accent.
+pub fn depth_palette(depth: u8, dark: bool) -> Palette {
+    let base = built_in(dark);
+    match (dark, depth) {
+        (true, 1) => Palette { chrome: 0x111113, surface: 0x0b0b0d, field: 0x29292c, track: 0x030304, hover: 0x2d2d31, selected: 0x3f3f44, line: 0x1f1f23, ..base },
+        (true, 2) => Palette { chrome: 0x0a0a0b, surface: 0x050506, field: 0x151517, track: 0x000000, hover: 0x1b1b1e, selected: 0x28282c, line: 0x1c1c20, ..base },
+        _ => base,
+    }
 }
 
 fn token<'a>(p: &'a mut Palette, name: &str) -> Option<&'a mut u32> {
@@ -250,6 +275,7 @@ fn parse(text: &str) -> (Look, Vec<String>) {
                 named.or_else(|| color(value).map(shades)).map(|found| accent = Some(found)).is_some()
             }
             "acrylic" => value.as_bool().map(|on| look.acrylic = on).is_some(),
+            "depth" => value.as_str().and_then(|name| DEPTHS.iter().position(|d| *d == name)).map(|i| look.depth = i as u8).is_some(),
             "font" => value.as_str().map(|f| look.font = Some(f.to_owned())).is_some(),
             "roundness" => number(value).map(|n| look.roundness = n.clamp(0.0, 2.0)).is_some(),
             "row_height" => number(value).map(|n| look.row_height = n.clamp(24.0, 56.0)).is_some(),
@@ -640,6 +666,21 @@ mod tests {
                 let p = built_in(theme);
                 assert!([p.surface, p.chrome, p.field].iter().all(|&base| contrast(text, base) >= 4.5), "{color:06x} text {text:06x}");
             }
+        }
+    }
+
+    #[test]
+    fn every_depth_of_the_dark_theme_stays_readable() {
+        for depth in 0..DEPTHS.len() as u8 {
+            let p = depth_palette(depth, true);
+            for base in [p.surface, p.chrome, p.field] {
+                assert!(contrast(p.text, base) >= 7.0 && contrast(p.dim, base) >= 4.5 && contrast(p.accent_text, base) >= 4.5, "depth {depth} over {base:06x}");
+            }
+            for base in [p.hover, p.selected] {
+                assert!(contrast(p.text, base) >= 7.0, "depth {depth} over {base:06x}");
+            }
+            // Selected and hovered rows must still be told apart from the surface.
+            assert!(contrast(p.selected, p.surface) >= 1.25 && contrast(p.hover, p.surface) >= 1.1, "depth {depth}");
         }
     }
 
