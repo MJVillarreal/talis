@@ -14,7 +14,7 @@ use gpui::{
 };
 use gpui_component::{Theme, 
     Root,
-    input::{Escape, Input, InputEvent, InputState, SelectAll},
+    input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp, SelectAll},
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     scroll::Scrollbar,
     tooltip::Tooltip,
@@ -23,6 +23,10 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::*;
 
+mod filters;
+mod finder;
+mod layout;
+mod network;
 mod picker;
 mod settings;
 mod usage;
@@ -30,6 +34,48 @@ use theme::{Palette, lucide};
 
 /// Margin at the sides of the list. It also responds: the selection rectangle starts from there.
 const EDGE: f32 = 12.0;
+/// Around the content panel.
+const MARGIN: f32 = 8.0;
+/// Something that opens and closes smoothly: 0 is closed, 1 is open. Changing the goal while it moves turns it
+/// around from where it is.
+struct Glide {
+    value: f32,
+    last: Instant,
+}
+
+impl Glide {
+    fn new(open: bool) -> Self {
+        Glide { value: if open { 1.0 } else { 0.0 }, last: Instant::now() }
+    }
+
+    /// Moves toward the goal in `seconds` (zero is at once). True while it is still moving.
+    fn step(&mut self, open: bool, seconds: f32) -> bool {
+        // After a long pause the first step is a small one, not a jump.
+        let passed = self.last.elapsed().as_secs_f32().min(0.05);
+        self.last = Instant::now();
+        let goal = if open { 1.0 } else { 0.0 };
+        self.value = match (seconds > 0.0, open) {
+            (false, _) => goal,
+            (true, true) => (self.value + passed / seconds).min(1.0),
+            (true, false) => (self.value - passed / seconds).max(0.0),
+        };
+        self.value != goal
+    }
+
+    /// Eased: slow at both ends.
+    fn eased(&self) -> f32 {
+        self.value * self.value * (3.0 - 2.0 * self.value)
+    }
+}
+
+/// The collapsed sidebar: just its icons.
+const RAIL: f32 = 52.0;
+/// A path whose line may break after each folder: without it a long one wraps after "C:" and no better.
+fn breakable(path: String) -> String {
+    path.replace('\\', "\\\u{200B}")
+}
+
+/// The preview panel.
 
 /// A group title interleaved in the list: which line it goes on, before which row and what it says.
 struct Header {
@@ -119,6 +165,18 @@ struct Columns {
     size: bool,
 }
 
+/// The top edge of the tray being dragged.
+#[derive(Clone)]
+struct TrayEdge;
+
+/// The left edge of the preview panel being dragged.
+#[derive(Clone)]
+struct PreviewEdge;
+
+/// The edge of the sidebar being dragged.
+#[derive(Clone)]
+struct SidebarEdge;
+
 /// Column edge being dragged.
 #[derive(Clone)]
 /// (column, source pane): in split view there are two headers and only the dragging one must respond.
@@ -128,8 +186,106 @@ struct Resize(usize, usize);
 struct Ghost {
     what: String,
     at: Point<Pixels>,
-    /// Without "Move"/"Copy" in front (when reordering favorites).
-    plain: bool,
+}
+
+/// What follows the pointer while dragging files: a heap of the first ones and how many there are.
+struct Pile {
+    /// The grabbed one first, on top.
+    cards: Vec<Card>,
+    /// When the drag began: the heap forms from there.
+    born: Instant,
+    name: String,
+    count: usize,
+    at: Point<Pixels>,
+    motion: bool,
+    /// Where each card is, on the window: they catch up with the pointer, the lower ones later.
+    trail: Vec<(f32, f32)>,
+    last: Instant,
+}
+
+struct Card {
+    thumb: Option<std::sync::Arc<gpui::RenderImage>>,
+    icon: Icon,
+    /// A picture fills its square; an icon is drawn loose.
+    photo: bool,
+    /// Where its row was, seen from the grabbed one: it flies in from there.
+    from: (f32, f32),
+}
+
+/// Seconds the heap takes to form.
+const GATHER: f32 = 0.28;
+/// Side of a card.
+const CARD: f32 = 56.0;
+
+/// How many cards show, and where each one rests.
+const FAN: [(f32, f32); 4] = [(0.0, 0.0), (5.0, -4.0), (-5.0, -3.0), (2.0, -7.0)];
+
+impl Render for Pile {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = theme::palette(true);
+        let mouse = window.mouse_position();
+        let (x, y) = (f32::from(mouse.x), f32::from(mouse.y));
+        if self.trail.is_empty() {
+            self.trail = FAN.iter().map(|&(dx, dy)| (x + dx, y + dy)).collect();
+        }
+        let elapsed = self.last.elapsed().as_secs_f32().min(0.05);
+        self.last = Instant::now();
+        let formed = if self.motion { (self.born.elapsed().as_secs_f32() / GATHER).min(1.0) } else { 1.0 };
+        // Fast at first, settling at the end.
+        let ease = 1.0 - (1.0 - formed).powi(3);
+        let mut heap = div().relative().w(px(96.0)).h(px(86.0));
+        for (i, card) in self.cards.iter().enumerate().rev() {
+            let target = (x + FAN[i].0, y + FAN[i].1);
+            let caught = if self.motion { 1.0 - (-elapsed * 45.0 / (1.0 + i as f32 * 0.8)).exp() } else { 1.0 };
+            let at = &mut self.trail[i];
+            *at = (at.0 + (target.0 - at.0) * caught, at.1 + (target.1 - at.1) * caught);
+            let picture = match &card.thumb {
+                Some(image) => {
+                    let fit = if card.photo { gpui::ObjectFit::Cover } else { gpui::ObjectFit::Contain };
+                    gpui::img(image.clone()).size(px(CARD)).object_fit(fit).when(card.photo, |i| i.rounded(px(theme::round(10.0)))).into_any_element()
+                }
+                None => theme::icon(card.icon, CARD, p.accent_text).into_any_element(),
+            };
+            heap = heap.child(
+                div()
+                    .absolute()
+                    .left(px(18.0 + (at.0 - x).clamp(-14.0, 14.0) + card.from.0 * (1.0 - ease)))
+                    .top(px(22.0 + (at.1 - y).clamp(-14.0, 14.0) + card.from.1 * (1.0 - ease)))
+                    .size(px(CARD))
+                    .when(card.photo, |c| c.rounded(px(theme::round(10.0))).shadow_md())
+                    .child(picture),
+            );
+        }
+        if self.motion {
+            window.request_animation_frame();
+        }
+        if self.count > 1 {
+            heap = heap.child(
+                div()
+                    .absolute()
+                    .left(px(62.0))
+                    .top(px(12.0))
+                    .opacity(ease)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(22.0))
+                    .min_w(px(22.0))
+                    .px(px(6.0))
+                    .rounded_full()
+                    .bg(rgb(p.accent))
+                    .text_color(rgb(p.on_accent))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.count.to_string()),
+            );
+        }
+        let verb = if window.modifiers().control { tr("Copy", "Copiar") } else { tr("Move", "Mover") };
+        let label = if self.count == 1 { format!("{verb} {}", self.name) } else { verb.to_owned() };
+        div().pl(self.at.x + px(8.0)).pt(self.at.y).font_family("Inter").text_color(rgb(p.text)).child(heap).child(
+            div().flex().pl(px(18.0)).opacity(ease).child(div().max_w(px(240.0)).truncate().px(px(8.0)).py(px(3.0)).rounded(px(theme::round(8.0))).bg(rgb(p.chrome)).border_1().border_color(rgb(p.line)).text_size(px(12.0)).child(label)),
+        )
+    }
 }
 
 /// A sidebar favorite dragged to reorder it.
@@ -137,9 +293,8 @@ struct Ghost {
 struct DragFavorite(PathBuf);
 
 impl Render for Ghost {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(true);
-        let verb = if window.modifiers().control { tr("Copy", "Copiar") } else { tr("Move", "Mover") };
         div().pl(self.at.x + px(14.0)).pt(self.at.y + px(10.0)).child(
             div()
                 .px(px(10.0))
@@ -151,10 +306,7 @@ impl Render for Ghost {
                 .text_color(rgb(p.text))
                 .text_size(px(13.0))
                 .font_family("Inter")
-                .child(match self.plain {
-                    true => self.what.clone(),
-                    false => format!("{verb} {}", self.what),
-                }),
+                .child(self.what.clone()),
         )
     }
 }
@@ -169,6 +321,25 @@ struct Explorer {
     address: Entity<InputState>,
     search: Entity<InputState>,
     name: Entity<InputState>,
+    /// The field of the new tab and workspaces overlay.
+    find: Entity<InputState>,
+    finder: Option<finder::Finder>,
+    finder_focused: bool,
+    /// Which filter chip (kind, size, date) shows its options.
+    filter_open: Option<usize>,
+    /// The chip whose menu was closed by a click outside, and when (the click that did it may be on the chip).
+    filter_closed: Option<(usize, Instant)>,
+    /// The "add network location" window and its fields.
+    net: Option<network::Net>,
+    net_server: Entity<InputState>,
+    net_user: Entity<InputState>,
+    net_pass: Entity<InputState>,
+    /// The window is the layout editor.
+    editing_layout: bool,
+    /// Collapsing the sidebar, showing the preview panel and the tray: each one glides.
+    sidebar_glide: Glide,
+    preview_glide: Glide,
+    tray_glide: Glide,
     scroll: UniformListScrollHandle,
     /// The scroll of the inactive pane (swapped with `scroll`).
     scroll_other: UniformListScrollHandle,
@@ -482,6 +653,8 @@ fn builtin_meta(id: &str) -> Option<(Lucide, &'static str)> {
         "deep_search" => (L::Search, tr("Search in subfolders", "Buscar en subcarpetas")),
         "search_everywhere" => (L::HardDrive, tr("Search the whole computer", "Buscar en todo el equipo")),
         "split_view" => (L::Columns2, tr("Split view", "Vista dividida")),
+        "preview_panel" => (L::PanelRight, tr("Preview panel", "Panel de vista previa")),
+        "add_to_tray" => (L::Inbox, tr("Add to the tray", "Añadir a la bandeja")),
         _ => return None,
     })
 }
@@ -543,6 +716,24 @@ fn first_crumb(labels: &[String], room: f32) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use super::Glide;
+
+    #[test]
+    fn a_glide_goes_to_its_goal_and_stays_there() {
+        let mut glide = Glide::new(false);
+        // At rest it does not move on its own.
+        assert!(!glide.step(false, 0.2) && glide.value == 0.0);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        // A very short glide is over at the first step; without animations it is at once.
+        assert!(!glide.step(true, 0.001) && glide.value == 1.0);
+        assert!(!glide.step(false, 0.0) && glide.value == 0.0);
+        // Turning around in the middle goes back from where it is.
+        glide.value = 0.5;
+        assert!((glide.eased() - 0.5).abs() < 1e-6);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        assert!(glide.step(false, 100.0) && glide.value < 0.5 && glide.value > 0.49);
+    }
+
     #[test]
     fn group_titles_do_not_shift_rows() {
         // Two groups: rows 0-1 and 2-4.
@@ -733,6 +924,10 @@ impl Explorer {
         let address = cx.new(|cx| InputState::new(window, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search", "Buscar")));
         let name = cx.new(|cx| InputState::new(window, cx));
+        let find = cx.new(|cx| InputState::new(window, cx));
+        let net_server = cx.new(|cx| InputState::new(window, cx));
+        let net_user = cx.new(|cx| InputState::new(window, cx).placeholder(tr("name or DOMAIN\\name", "nombre o DOMINIO\\nombre")));
+        let net_pass = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Password", "Contraseña")));
         let subscriptions = vec![
             cx.subscribe_in(&address, window, |this, input, event: &InputEvent, window, cx| {
                 match event {
@@ -771,11 +966,21 @@ impl Explorer {
                     _ => {}
                 }
             }),
+            cx.subscribe_in(&find, window, |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::Change => {
+                    if let Some(finder) = &mut this.finder {
+                        finder.picked = 0;
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.finder_accept(cx),
+                _ => {}
+            }),
             cx.subscribe_in(&name, window, |this, input, event: &InputEvent, _, cx| match event {
                 InputEvent::Change => {
                     let value = input.read(cx).value().to_string();
                     if let Some(
-                        Dialog::Rename(_, text) | Dialog::NewFolder(text) | Dialog::BulkRename(_, text) | Dialog::Hash(_, _, text),
+                        Dialog::Rename(_, text) | Dialog::NewFolder(text) | Dialog::BulkRename(_, text) | Dialog::Hash(_, _, text) | Dialog::Properties(_, _, text, _),
                     ) = &mut this.app.dialog
                     {
                         *text = value;
@@ -801,6 +1006,19 @@ impl Explorer {
             address,
             search,
             name,
+            find,
+            finder: None,
+            finder_focused: false,
+            filter_open: None,
+            filter_closed: None,
+            net: None,
+            net_server,
+            net_user,
+            net_pass,
+            editing_layout: false,
+            sidebar_glide: Glide::new(config_now.layout.collapsed),
+            preview_glide: Glide::new(false),
+            tray_glide: Glide::new(false),
             scroll: UniformListScrollHandle::new(),
             scroll_other: UniformListScrollHandle::new(),
             flipped: false,
@@ -960,7 +1178,7 @@ impl Explorer {
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(if active { p.text } else { p.dim }))
-                    .on_drag(DragPane(slot), move |_, at, _, cx| cx.new(|_| Ghost { what: ghost.clone(), at, plain: true }))
+                    .on_drag(DragPane(slot), move |_, at, _, cx| cx.new(|_| Ghost { what: ghost.clone(), at }))
                     .child(lucide(Lucide::Folder, 13.0).text_color(rgb(if active { p.accent_text } else { p.dim })))
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     .child(icon_button(format!("close-pane{slot}"), Lucide::X, tr("Close this pane", "Cerrar este panel"), true, p).size(px(22.0)).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.close_pane(slot, cx)))),
@@ -1035,7 +1253,11 @@ impl Explorer {
     }
 
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
-        self.app.apply(action);
+        if matches!(action, Action::NewTab) {
+            self.open_finder(false);
+        } else {
+            self.app.apply(action);
+        }
         // Without split view there are no sides to swap (also if closed with the button or shortcut).
         if self.app.other.is_none() && (self.flipped || self.closing.is_some()) {
             self.flipped = false;
@@ -1071,13 +1293,38 @@ impl Explorer {
             cx.notify();
             return;
         }
+        if self.editing_layout {
+            if key == "escape" {
+                self.editing_layout = false;
+                cx.notify();
+            }
+            return;
+        }
+        if self.net.is_some() {
+            match key {
+                "escape" => self.net = None,
+                "enter" => self.connect_network(cx),
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+        if self.finder.is_some() {
+            if key == "escape" {
+                self.finder = None;
+                cx.notify();
+            }
+            return;
+        }
         let app = &mut self.app;
         if let Some(dialog) = &app.dialog {
             // In "Already exists" one must choose on purpose.
             let plain = matches!(dialog, Dialog::Delete(_) | Dialog::Message(_) | Dialog::Properties(..) | Dialog::Phone(_) | Dialog::Hash(..));
+            // In a text field Enter is the field's.
+            let typing = matches!(dialog, Dialog::Properties(..)) && gpui::Focusable::focus_handle(self.name.read(cx), cx).is_focused(window);
             match key {
                 "escape" => app.resolve(false, None),
-                "enter" if plain => app.resolve(true, None),
+                "enter" if plain && !typing => app.resolve(true, None),
                 _ => {}
             }
             cx.notify();
@@ -1188,23 +1435,39 @@ impl Explorer {
         }
         let path = self.app.entries[self.rows[row]].path.clone();
         let files: Rc<[PathBuf]> = if self.app.selected.contains(&path) { targets.clone() } else { Rc::from([path.clone()]) };
-        let what = match &files[..] {
-            [one] => title(one),
-            many => trf!("{} items", "{} elementos", many.len()),
-        };
+        // The heap shows the grabbed one on top and a few of the rest.
+        let shown: Vec<PathBuf> = std::iter::once(&path).chain(files.iter().filter(|f| **f != path)).take(FAN.len()).cloned().collect();
+        let (name, count, motion) = (title(&path), files.len(), self.animation > 0.0);
         let carried = files.clone();
         let view = cx.entity().downgrade();
         el.on_drag(DragFiles(files), move |_, at, _, cx| {
+            let mut cards = Vec::new();
             // Dragging something unselected selects it.
             let _ = view.update(cx, |this, cx| {
                 this.dragging = Some(carried.to_vec());
                 // Without a repaint we would not see when the cursor leaves the window.
                 cx.notify();
+                let step = match this.app.grid {
+                    true => (this.cell_width() + 4.0, this.app.icon_size + 58.0),
+                    false => (0.0, theme::row_height()),
+                };
+                let cols = if this.app.grid { this.app.grid_cols.max(1) as isize } else { 1 };
+                for file in &shown {
+                    // shortcut: group headers between two rows are not counted; it is where the flight starts.
+                    let other = this.rows.iter().position(|&r| this.app.entries[r].path == *file).unwrap_or(row) as isize;
+                    let across = (other % cols - row as isize % cols) as f32 * step.0;
+                    let down = (other / cols - row as isize / cols) as f32 * step.1;
+                    let from = (across.clamp(-260.0, 260.0), down.clamp(-260.0, 260.0));
+                    let is_dir = file.is_dir();
+                    let thumb = (!is_dir && extras::has_thumbnail(file)).then(|| this.app.thumbs.get(file)).flatten();
+                    let photo = thumb.is_some() && extras::is_image(file);
+                    cards.push(Card { thumb, icon: Entry::icon_of(file, is_dir), photo, from });
+                }
                 if !this.app.selected.contains(&path) {
                     this.act(Action::Click(row, Default::default()), cx);
                 }
             });
-            cx.new(|_| Ghost { what: what.clone(), at, plain: false })
+            cx.new(|_| Pile { cards, name: name.clone(), count, at, motion, trail: Vec::new(), born: Instant::now(), last: Instant::now() })
         })
     }
 
@@ -1442,11 +1705,17 @@ impl Explorer {
         parts
     }
 
-    fn title_bar(&mut self, width: f32, window: &Window, p: &Palette, cx: &mut Context<Self>) -> Div {
+    /// The tabs, over the panel and with all its width; on the right, the workspaces.
+    fn tab_row(&mut self, width: f32, p: &Palette, cx: &mut Context<Self>) -> Div {
         let count = self.app.tabs.len() as f32;
-        // 40 free points remain to drag the window.
-        let strip = (width - 10.0 - 3.0 * 46.0 - 40.0).max(100.0);
-        let tab_width = ((strip - 44.0) / count - 4.0).clamp(90.0, 210.0);
+        // The rest is "+", the workspaces button and room to drag the window.
+        let strip = (width - 38.0 - 34.0 - 40.0).max(100.0);
+        let tab_width = (strip / count - 4.0).clamp(52.0, 210.0);
+        // Narrow ones only keep the × on the current tab, which stays wide enough to be read.
+        const NARROW: f32 = 100.0;
+        let narrow = tab_width < NARROW && count > 1.0;
+        let other_width = if narrow { ((strip - NARROW - 4.0) / (count - 1.0) - 4.0).clamp(44.0, NARROW) } else { tab_width };
+        let tab_width = if narrow { NARROW } else { tab_width };
         let mut tabs = div().id("tabs").flex().items_center().gap(px(4.0)).max_w(px(strip)).overflow_x_scroll();
         for i in 0..self.app.tabs.len() {
             let active = i == self.app.current;
@@ -1484,9 +1753,9 @@ impl Explorer {
                 .flex_none()
                 .items_center()
                 .gap(px(4.0))
-                .w(px(tab_width))
+                .w(px(if active { tab_width } else { other_width }))
                 .h(px(30.0))
-                .pl(px(12.0))
+                .pl(px(if narrow && !active { 8.0 } else { 12.0 }))
                 .pr(px(6.0))
                 .rounded(px(theme::round(8.0)))
                 .text_size(px(12.5))
@@ -1499,9 +1768,10 @@ impl Explorer {
                 })
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 // The × only shows on the current tab or under the pointer.
-                .child(match active {
-                    true => close,
-                    false => close.invisible().group_hover(group, |s| s.visible()),
+                .children(match (active, narrow) {
+                    (true, _) => Some(close),
+                    (false, false) => Some(close.invisible().group_hover(group, |s| s.visible())),
+                    (false, true) => None,
                 })
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.act(Action::SwitchTab(i), cx)))
@@ -1523,7 +1793,7 @@ impl Explorer {
                 )
                 .on_drag(DragTab(i), {
                     let what = ghost.clone();
-                    move |_, at, _, cx| cx.new(|_| Ghost { what: what.clone(), at, plain: true })
+                    move |_, at, _, cx| cx.new(|_| Ghost { what: what.clone(), at })
                 })
                 .drag_over::<DragTab>(move |s, _, _, _| s.bg(over))
                 .on_drop(cx.listener(move |this, from: &DragTab, _, cx| this.act(Action::MoveTab(from.0, i), cx)));
@@ -1532,19 +1802,58 @@ impl Explorer {
         let plus = icon_button("new-tab", Lucide::Plus, tr("New tab (Ctrl+T)", "Nueva pestaña (Ctrl+T)"), true, p)
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.act(Action::NewTab, cx)));
+        let (held, open) = (self.app.tray.len(), self.app.tray_open);
+        let wash = theme::drop_wash(p);
+        let tray_button = icon_button("tray", Lucide::Inbox, if open { tr("Hide the tray", "Ocultar la bandeja") } else { tr("Tray", "Bandeja") }, true, p)
+            .relative()
+            .when(open, |b| b.bg(rgb(p.selected)))
+            .when(held > 0, |b| b.child(div().absolute().top(px(1.0)).right(px(1.0)).flex().items_center().justify_center().h(px(14.0)).min_w(px(14.0)).px(px(3.0)).rounded_full().bg(rgb(p.accent)).text_color(rgb(p.on_accent)).text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD).child(held.to_string())))
+            // Dropping files on the button sets them aside.
+            .drag_over::<DragFiles>(move |s, _, _, _| s.bg(wash))
+            .on_drop(cx.listener(|this, files: &DragFiles, _, cx| this.act(Action::AddToTray(files.0.to_vec()), cx)))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.app.tray_open = !this.app.tray_open;
+                cx.notify();
+            }));
+        let workspaces = icon_button("workspaces", Lucide::Layers, tr("Workspaces", "Espacios de trabajo"), true, p)
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_finder(true);
+                cx.notify();
+            }));
+        div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .h(px(36.0))
+            .pb(px(4.0))
+            .child(tabs)
+            .child(plus.ml(px(6.0)))
+            .child(div().flex_1().h_full().min_w(px(40.0)).window_control_area(WindowControlArea::Drag))
+            .child(tray_button)
+            .child(workspaces)
+    }
 
-        let caption = |id: &'static str, icon: Lucide, size: f32, name: &'static str, area: WindowControlArea| {
+    /// Collapse, search in the middle and the window buttons; the rest drags the window.
+    fn title_bar(&mut self, width: f32, window: &Window, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let search_width = (width * 0.4).clamp(200.0, 520.0);
+        // What is left of the search before it: the margin and the collapse button.
+        let lead = ((width - search_width) / 2.0 - 82.0).max(8.0);
+        let search = self.search_box(search_width, p, cx);
+
+        let caption = |id: &'static str, icon: Div, name: &'static str, area: WindowControlArea| {
             let close = area == WindowControlArea::Close;
             let fill = rgb(if close { p.danger_fill } else { p.hover });
-            lucide(icon, size)
+            icon
                 .id(id)
                 .role(Role::Button)
                 .aria_label(name)
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(px(46.0))
-                .h(px(40.0))
+                .size(px(32.0))
+                .rounded(px(theme::round(8.0)))
                 .window_control_area(area)
                 .hover(move |s| match close {
                     true => s.bg(fill).text_color(rgb(p.on_accent)),
@@ -1552,25 +1861,51 @@ impl Explorer {
                 })
         };
         // Lucide drawings do not fill their box equally (the X, only half): the size evens them out.
-        let restore = if window.is_maximized() { Lucide::Copy } else { Lucide::Square };
+        // Windows draws "restore" with the front square at the bottom left: Lucide's copy, mirrored.
+        const RESTORE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="2" y="8" rx="2"/><path d="M8 4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2"/></svg>"#;
+        let maximize = match window.is_maximized() {
+            true => div().child(gpui::svg().data(RESTORE).size(px(13.0)).text_color(rgb(p.text))),
+            false => lucide(Lucide::Square, 13.0),
+        };
         div()
             .flex()
             .items_center()
             .flex_none()
             .h(px(44.0))
             .pl(px(10.0))
-            .bg(bar_color(p.chrome))
-            .child(tabs)
-            .child(plus.ml(px(6.0)))
-            // The free gap drags the window and, on double click, maximizes it.
+            .child({
+                let label = match self.app.config.layout.collapsed {
+                    true => tr("Expand the sidebar", "Expandir la barra lateral"),
+                    false => tr("Collapse the sidebar", "Contraer la barra lateral"),
+                };
+                icon_button("collapse", Lucide::PanelLeft, label, true, p)
+                    .mr(px(4.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| this.edit_config(window, cx, |c| c.layout.collapsed = !c.layout.collapsed)))
+            })
+            // The free gaps drag the window and, on double click, maximize it.
+            .child(
+                icon_button("edit-layout", Lucide::PencilRuler, if self.editing_layout { tr("Finish customizing", "Terminar de personalizar") } else { tr("Customize the layout", "Personalizar el diseño") }, true, p)
+                    .when(self.editing_layout, |b| b.bg(rgb(p.selected)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.editing_layout = !this.editing_layout;
+                        cx.notify();
+                    })),
+            )
+            .child(div().w(px(lead)).h_full().window_control_area(WindowControlArea::Drag))
+            .child(search)
             .child(div().flex_1().h_full().min_w(px(40.0)).window_control_area(WindowControlArea::Drag))
             .child(
+                // Away from the edges, like the rest of the frame.
                 div()
                     .flex()
-                    .self_start()
-                    .child(caption("minimize", Lucide::Minus, 16.0, tr("Minimize", "Minimizar"), WindowControlArea::Min))
-                    .child(caption("maximize", restore, 13.0, tr("Maximize or restore", "Maximizar o restaurar"), WindowControlArea::Max))
-                    .child(caption("close", Lucide::X, 17.5, tr("Close", "Cerrar"), WindowControlArea::Close)),
+                    .flex_none()
+                    .gap(px(4.0))
+                    .pr(px(MARGIN))
+                    .child(caption("minimize", lucide(Lucide::Minus, 16.0), tr("Minimize", "Minimizar"), WindowControlArea::Min))
+                    .child(caption("maximize", maximize, tr("Maximize or restore", "Maximizar o restaurar"), WindowControlArea::Max))
+                    .child(caption("close", lucide(Lucide::X, 17.5), tr("Close", "Cerrar"), WindowControlArea::Close)),
             )
     }
 
@@ -1637,52 +1972,7 @@ impl Explorer {
         )
     }
 
-    fn top_bar(&mut self, width: f32, p: &Palette, cx: &mut Context<Self>) -> Div {
-        const SPIN: f32 = 0.6;
-        let spin = self.app.spin.filter(|t| self.animation > 0.0 && t.elapsed().as_secs_f32() < SPIN);
-        let tab = &self.app.tabs[self.app.current];
-        let early = self.app.config.clone();
-        let hint = |label: &str, id: &str| match early.shortcut_label(id) {
-            s if s.is_empty() => label.to_owned(),
-            s => format!("{label} ({s})"),
-        };
-        let navigation = [
-            (SharedString::from("back"), tab.pos > 0, Lucide::ChevronLeft, SharedString::from(hint(tr("Back", "Atrás"), "back")), Action::Back),
-            (SharedString::from("forward"), tab.pos + 1 < tab.history.len(), Lucide::ChevronRight, SharedString::from(hint(tr("Forward", "Adelante"), "forward")), Action::Forward),
-            (SharedString::from("up"), !is_virtual(tab.path()) || usage_of(tab.path()).is_some(), Lucide::ChevronUp, SharedString::from(hint(tr("Up", "Subir"), "up")), Action::Up),
-            (SharedString::from("reload"), true, Lucide::RotateCw, SharedString::from(hint(tr("Refresh", "Actualizar"), "reload")), Action::Reload),
-        ];
-        let button = |(id, enabled, icon, tip, action): (SharedString, bool, Lucide, SharedString, Action), cx: &mut Context<Self>| {
-            let spins = id.as_ref() == "reload";
-            let mut b = icon_button(id, icon, tip, enabled, p);
-            if spins {
-                // The font glyph cannot be rotated: it is hidden and the Lucide SVG is always used
-                // (also at rest, so the drawing does not change when the spin ends).
-                const ROTATE_CW: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>"#;
-                let x = spin.map_or(1.0, |t| (t.elapsed().as_secs_f32() / SPIN).min(1.0));
-                // With x = 1 it is exactly 360°: the same position as at rest.
-                let angle = (1.0 - (1.0 - x).powi(3)) * std::f32::consts::TAU;
-                b = b.relative().text_color(gpui::transparent_black()).child(
-                    div().absolute().size_full().flex().items_center().justify_center().child(
-                        gpui::svg()
-                            .data(ROTATE_CW)
-                            .size(px(16.0))
-                            .text_color(rgb(p.text))
-                            .with_transformation(gpui::Transformation::rotate(gpui::radians(angle))),
-                    ),
-                );
-            }
-            match enabled {
-                true => b.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx))),
-                false => b,
-            }
-        };
-        let mut first = div().flex().items_center().gap(px(4.0));
-        for id in &early.layout.navigation {
-            if let Some(spec) = navigation.iter().find(|spec| spec.0.as_ref() == id.as_str()) {
-                first = first.child(button(spec.clone(), cx));
-            }
-        }
+    fn search_box(&mut self, width: f32, p: &Palette, cx: &mut Context<Self>) -> Div {
         // While searching, the magnifier is a spinning circle.
         let search_icon = if self.app.deep.as_ref().is_some_and(|s| !s.finished()) {
             const LOADER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>"#;
@@ -1749,12 +2039,12 @@ impl Explorer {
             .tooltip(move |window, cx| Tooltip::new(inside_tip).build(window, cx))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.act(Action::ToggleSearchContents, cx)));
-        let search = div()
+        div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(2.0))
-            .w(px(276.0))
+            .w(px(width))
             .h(px(32.0))
             .pl(px(10.0))
             .rounded(px(theme::round(8.0)))
@@ -1762,66 +2052,183 @@ impl Explorer {
             .child(search_icon)
             .child(div().flex_1().min_w_0().child(Input::new(&self.search).appearance(false)))
             .child(contents)
-            .child(scope);
-        let first = first
-            .child(div().w(px(4.0)))
-            .child(self.address_bar(width - 686.0, p, cx))
-            .child(div().w(px(2.0)))
-            .child(search);
+            .child(scope)
+    }
 
-        let config = self.app.config.clone();
-        let new_tip = hint(tr("New folder", "Nueva carpeta"), "new_folder");
-        let new = icon_button("new-folder", Lucide::FolderPlus, new_tip, true, p)
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| this.act(Action::NewFolder, cx)));
-        let (eye, tip) = match self.app.show_hidden {
-            true => (Lucide::Eye, tr("Hide hidden files", "Ocultar archivos ocultos")),
-            false => (Lucide::EyeOff, tr("Show hidden files", "Ver archivos ocultos")),
-        };
-        let hidden = button((SharedString::from("hidden"), true, eye, tip.into(), Action::ToggleHidden), cx);
-        // Segmented view control, like on iOS.
-        let mut views = div().flex().gap(px(2.0)).p(px(2.0)).rounded(px(theme::round(8.0))).bg(rgb(p.field));
-        for (id, grid, icon, tip) in [
-            ("icons", true, Lucide::LayoutGrid, tr("Icons", "Iconos")),
-            ("details", false, Lucide::List, tr("Details", "Detalles")),
-        ] {
-            let on = self.app.grid == grid;
-            let segment = icon_button(id, icon, tip, true, p)
-                .w(px(34.0))
-                .h(px(26.0))
-                .rounded(px(theme::round(6.0)))
-                .when(on, |s| s.bg(rgb(p.selected)))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.app.grid != grid {
-                        this.act(Action::ToggleGrid, cx);
-                    }
-                }));
-            views = views.child(segment);
+    /// The thin row on top of the content: navigate, path and view.
+    fn toolbar(&mut self, width: f32, p: &Palette, cx: &mut Context<Self>) -> Div {
+        if self.editing_layout {
+            return self.toolbar_editor(p, cx);
         }
-        // A single row: navigate, path, search and view. File actions appear below on selecting.
-        first
+        let config = self.app.config.clone();
+        let (left, right) = (&config.layout.navigation, &config.layout.bar_right);
+        // What the address bar has left once the buttons take theirs.
+        let room = (width - 60.0 - 38.0 * (left.len() + right.len()) as f32).max(120.0);
+        let (left, right) = (self.tool_row(left, false, p, cx), self.tool_row(right, false, p, cx));
+        div().flex().flex_none().items_center().gap(px(4.0)).px(px(8.0)).py(px(8.0)).child(left).child(div().w(px(4.0))).child(self.address_bar(room, p, cx)).child(div().w(px(4.0))).child(right)
+    }
+
+    /// The strip with what was set aside: drag from it to any folder, or move or copy it all here.
+    fn tray_strip(&mut self, p: &Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if self.tray_glide.value <= 0.0 {
+            return None;
+        }
+        self.app.tray.retain(|f| f.exists());
+        let wash = theme::drop_wash(p);
+        let items = self.app.tray.clone();
+        let mut chips = div().id("tray-chips").flex().flex_wrap().content_start().flex_1().min_h_0().pb(px(8.0)).gap(px(8.0)).overflow_y_scroll();
+        for (i, file) in items.iter().enumerate() {
+            let (is_dir, name) = (file.is_dir(), title(file));
+            let thumb = (!is_dir && extras::has_thumbnail(file)).then(|| self.app.thumbs.get(file)).flatten();
+            let picture = match thumb {
+                Some(image) => img(image).size(px(28.0)).object_fit(gpui::ObjectFit::Cover).rounded(px(theme::round(5.0))).into_any_element(),
+                None => theme::icon(Entry::icon_of(file, is_dir), 26.0, p.accent_text).into_any_element(),
+            };
+            let (open, gone, carried, label) = (file.clone(), file.clone(), file.clone(), name.clone());
+            let view = cx.entity().downgrade();
+            chips = chips.child(
+                div()
+                    .id(("tray-item", i))
+                    .role(Role::Button)
+                    .aria_label(name.clone())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.0))
+                    .w(px(170.0))
+                    .h(px(40.0))
+                    .pl(px(8.0))
+                    .pr(px(4.0))
+                    .rounded(px(theme::round(8.0)))
+                    .bg(rgb(p.field))
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .child(div().flex().flex_none().items_center().justify_center().size(px(28.0)).child(picture))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).child(name))
+                    .child(icon_button(("tray-remove", i), Lucide::X, tr("Take it out of the tray", "Sacar de la bandeja"), true, p).size(px(22.0)).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.act(Action::RemoveFromTray(gone.clone()), cx);
+                    })))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Activate(open.clone()), cx)))
+                    .on_drag(DragFiles(Rc::from([carried.clone()])), move |_, at, _, cx| {
+                        // The same as dragging from the list: leaving the window it drops into other programs.
+                        let _ = view.update(cx, |this, cx| {
+                            this.dragging = Some(vec![carried.clone()]);
+                            cx.notify();
+                        });
+                        cx.new(|_| Ghost { what: label.clone(), at })
+                    }),
+            );
+        }
+        if items.is_empty() {
+            chips = chips.child(div().text_color(rgb(p.dim)).child(tr("Drag files here to keep them at hand.", "Arrastrá archivos acá para tenerlos a mano.")));
+        }
+        let here = !is_virtual(&self.app.dir()) && !items.is_empty();
+        let mut buttons = div().flex().flex_none().items_center().gap(px(6.0));
+        if here {
+            buttons = buttons
+                .child(self.small_button("tray-move", tr("Move here", "Mover aquí"), Some(Lucide::FolderInput), p).cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.act(Action::TrayHere(false), cx))))
+                .child(self.small_button("tray-copy", tr("Copy here", "Copiar aquí"), Some(Lucide::Copy), p).cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.act(Action::TrayHere(true), cx))));
+        }
+        if !items.is_empty() {
+            buttons = buttons.child(self.small_button("tray-clear", tr("Empty", "Vaciar"), Some(Lucide::Trash2), p).cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.act(Action::ClearTray, cx))));
+        }
+        Some(
+            div()
+                .id("tray")
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(6.0))
+                .h(px(self.app.config.layout.tray_height))
+                .px(px(12.0))
+                .pt(px(10.0))
+                .border_y_1()
+                .border_color(rgb(p.line))
+                .drag_over::<DragFiles>(move |s, _, _, _| s.bg(wash))
+                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(wash))
+                .on_drop(cx.listener(|this, files: &DragFiles, _, cx| this.act(Action::AddToTray(files.0.to_vec()), cx)))
+                .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| this.act(Action::AddToTray(files.0.to_vec()), cx)))
+                .child(div().flex().flex_none().items_center().justify_between().child(div().flex().items_center().gap(px(6.0)).font_weight(FontWeight::SEMIBOLD).child(lucide(Lucide::Inbox, 16.0).text_color(rgb(p.accent_text))).child(tr("Tray", "Bandeja"))).child(buttons))
+                .child(chips),
+        )
+    }
+
+    /// What the preview panel is about: the selected item, several, or the folder.
+    fn preview_panel(&mut self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let targets = self.targets.clone();
+        let (picture, name, kind): (AnyElement, String, String);
+        let mut facts: Vec<(&'static str, String)> = Vec::new();
+        let mut actions = false;
+        let holder = |inner: AnyElement| div().flex().flex_none().items_center().justify_center().w_full().h(px(180.0)).rounded(px(theme::round(12.0))).bg(rgb(p.field)).overflow_hidden().child(inner);
+        match &targets[..] {
+            [one] => {
+                let entry = self.app.entries.iter().find(|e| e.path == *one);
+                let is_dir = entry.map_or_else(|| one.is_dir(), |e| e.is_dir);
+                let thumb = (!is_dir && extras::has_thumbnail(one)).then(|| self.app.thumbs.get(one)).flatten();
+                picture = holder(match thumb {
+                    Some(image) => img(image).max_w(px(260.0)).max_h(px(172.0)).object_fit(gpui::ObjectFit::Contain).into_any_element(),
+                    None => theme::icon(Entry::icon_of(one, is_dir), 72.0, p.accent_text).into_any_element(),
+                })
+                .into_any_element();
+                name = title(one);
+                kind = Entry::kind_of(one, is_dir);
+                let meta = fs::metadata(one).ok();
+                if !is_dir {
+                    facts.push((tr("Size", "Tamaño"), format_size(entry.map_or_else(|| meta.as_ref().map_or(0, |m| m.len()), |e| e.size))));
+                }
+                facts.push((tr("Modified", "Modificado"), format_date(entry.and_then(|e| e.modified).or_else(|| meta.as_ref().and_then(|m| m.modified().ok())))));
+                facts.push((tr("Created", "Creado"), format_date(meta.as_ref().and_then(|m| m.created().ok()))));
+                facts.push((tr("Location", "Ubicación"), breakable(one.parent().map(|d| d.display().to_string()).unwrap_or_default())));
+                actions = true;
+            }
+            [] => {
+                let dir = self.app.dir();
+                picture = holder(theme::icon(Icon::Folder, 72.0, p.accent_text).into_any_element()).into_any_element();
+                name = title(&dir);
+                kind = items_count(self.rows.len());
+                facts.push((tr("Location", "Ubicación"), breakable(dir.display().to_string())));
+            }
+            many => {
+                let bytes: u64 = self.app.entries.iter().filter(|e| !e.is_dir && self.app.selected.contains(&e.path)).map(|e| e.size).sum();
+                picture = holder(div().text_size(px(40.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.accent_text)).child(many.len().to_string()).into_any_element()).into_any_element();
+                name = trf!("{} items selected", "{} elementos seleccionados", many.len());
+                kind = String::new();
+                facts.push((tr("Size", "Tamaño"), format_size(bytes)));
+            }
+        }
+        let mut buttons = div().flex().gap(px(4.0));
+        if actions {
+            for (id, icon, tip, action) in [
+                ("pv-open", Lucide::FolderOpen, tr("Open", "Abrir"), Action::Open),
+                ("pv-with", Lucide::AppWindow, tr("Open with…", "Abrir con…"), Action::OpenWith),
+                ("pv-copy", Lucide::Link, tr("Copy path", "Copiar ruta"), Action::CopyPath),
+                ("pv-quick", Lucide::Eye, tr("Quick view (Space)", "Vista rápida (Espacio)"), Action::Preview),
+                ("pv-info", Lucide::Info, tr("Properties", "Propiedades"), Action::Properties),
+            ] {
+                buttons = buttons.child(icon_button(id, icon, tip, true, p).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx))));
+            }
+        }
+        let mut info = div().flex().flex_col().gap(px(10.0)).pt(px(12.0)).border_t_1().border_color(rgb(p.line));
+        for (label, value) in facts {
+            info = info.child(div().flex().flex_col().child(div().text_size(px(11.5)).text_color(rgb(p.dim)).child(label)).child(div().child(value)));
+        }
+        div()
+            .id("preview-panel-body")
+            .flex()
+            .flex_col()
             .flex_none()
-            .px(px(12.0))
-            .py(px(10.0))
-            .border_b_1()
+            .gap(px(12.0))
+            .w(px(self.app.config.layout.preview_width))
+            .h_full()
+            .p(px(12.0))
+            .border_l_1()
             .border_color(rgb(p.line))
-            .child(div().w(px(2.0)))
-            .when(config.toolbar.new_folder, |d| d.child(new))
-            .when(config.toolbar.hidden_toggle, |d| d.child(hidden))
-            .when(config.toolbar.view_switch, |d| d.child(views))
-            .child({
-                let on = self.app.other.is_some();
-                icon_button("split", Lucide::Columns2, hint(if on { tr("Close split view", "Cerrar la vista dividida") } else { tr("Split view", "Vista dividida") }, "split_view"), true, p)
-                    .when(on, |b| b.bg(rgb(p.selected)))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.act(Action::ToggleSplit, cx)))
-            })
-            .child(
-                icon_button("settings", Lucide::Settings, hint(tr("Settings", "Configuración"), "settings"), true, p)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.act(Action::OpenSettings, cx))),
-            )
+            .overflow_y_scroll()
+            .child(picture)
+            .child(div().flex().flex_col().gap(px(2.0)).child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.0)).child(name)).child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(kind)))
+            .child(buttons)
+            .child(info)
     }
 
     /// Action buttons: only those usable now show (with a selection, or "Paste" if there is
@@ -1847,51 +2254,9 @@ impl Explorer {
         if is_virtual(&self.app.dir()) && self.app.deep.is_none() {
             return row;
         }
-        let any = selected > 0;
-        let idle = self.app.job.is_none();
-        let config = self.app.config.clone();
-        let first_selected = self.targets.first().cloned();
-        let subject = first_selected.as_ref().map(|p| self.app.subject_for(p));
-        for id in &config.toolbar.buttons {
-            if let Some(command_id) = id.strip_prefix("cmd:") {
-                let Some(command) = config.command(command_id) else { continue };
-                if !config.offers(command, subject.as_ref()) {
-                    continue;
-                }
-                let command_id = command_id.to_owned();
-                let shortcut = config.command_shortcuts_of(&command.id).first().map(config::Shortcut::label).unwrap_or_default();
-                let tip = if shortcut.is_empty() { command.name.clone() } else { format!("{} ({shortcut})", command.name) };
-                row = row.child(
-                    icon_button(format!("cmd-{command_id}"), icon_by_name(&command.icon), tip, true, p)
-                        .h(px(28.0))
-                        .when(config.is_destructive(&format!("cmd:{command_id}")), |b| b.text_color(rgb(p.danger)))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| this.act(Action::RunCommand(command_id.clone()), cx))),
-                );
-                continue;
-            }
-            let Some((icon, label)) = builtin_meta(id) else { continue };
-            let Some(action) = self.app.builtin_action(id, first_selected.as_deref()) else { continue };
-            let enabled = match id.as_str() {
-                "paste" => idle && extras::clipboard_has_files(),
-                "cut" | "copy" | "rename" | "delete" | "compress" | "extract" | "open" | "properties" | "copy_path" => any,
-                _ => true,
-            };
-            if !enabled {
-                continue;
-            }
-            let tip = match config.shortcut_label(id) {
-                s if s.is_empty() => label.to_owned(),
-                s => format!("{label} ({s})"),
-            };
-            row = row.child(
-                icon_button(format!("tb-{id}"), icon, tip, true, p)
-                    .h(px(28.0))
-                    .when(config.is_destructive(id), |b| b.text_color(rgb(p.danger)))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx))),
-            );
-        }
+        let _ = selected;
+        let ids = self.app.config.toolbar.buttons.clone();
+        row = row.child(self.tool_row(&ids, true, p, cx));
         row
     }
 
@@ -1910,7 +2275,7 @@ impl Explorer {
             .items_center()
             .gap(px(9.0))
             .h(px(30.0))
-            .px(px(10.0))
+            .px(px(7.5))
             .rounded(px(theme::round(8.0)))
             .map(|r| match (current, menu_open) {
                 (true, _) => r.bg(rgb(p.selected)),
@@ -1918,7 +2283,10 @@ impl Explorer {
                 (false, false) => r.hover(|s| s.bg(rgb(p.hover))),
             })
             .child(theme::icon(Icon::Symbol(Lucide::Clock), 17.0, p.accent_text))
-            .child(tr("Recent", "Recientes"))
+            .map(|r| match self.rail() {
+                true => r.tooltip(|window, cx| Tooltip::new(tr("Recent", "Recientes")).build(window, cx)),
+                false => r.child(tr("Recent", "Recientes")),
+            })
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.act(Action::ShowRecent, cx)));
         div()
@@ -1954,9 +2322,24 @@ impl Explorer {
         .into_any_element()
     }
 
+    /// Drawn as the strip of icons: from halfway through the collapse.
+    fn rail(&self) -> bool {
+        self.sidebar_glide.value > 0.5
+    }
+
+    fn sidebar_width(&self) -> f32 {
+        // The editor shows the sidebar whole, with its sections.
+        RAIL + (self.app.config.layout.sidebar_width - RAIL) * (1.0 - self.sidebar_glide.eased())
+    }
+
     fn sidebar(&mut self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let dir = self.app.dir();
+        let (collapsed, width) = (self.rail(), self.sidebar_width());
         let section = |text: &'static str| {
+            // Collapsed, a line stands for the title.
+            if collapsed {
+                return div().flex_none().mx(px(6.0)).my(px(6.0)).h(px(1.0)).bg(rgb(p.line));
+            }
             div()
                 .px(px(10.0))
                 .pt(px(8.0))
@@ -1972,9 +2355,10 @@ impl Explorer {
             .flex_col()
             .flex_none()
             .gap(px(1.0))
-            .w(px(self.app.config.layout.sidebar_width))
+            .w(px(width))
             .flex_1()
             .min_h_0()
+            .overflow_x_hidden()
             .px(px(10.0))
             .py(px(4.0))
             .overflow_y_scroll()
@@ -1985,7 +2369,7 @@ impl Explorer {
                 }
             }));
         // Each section is built on its own and they are put in the order chosen.
-        let mut favorite_rows = vec![self.favorites_header(section(tr("Favorites", "Favoritos")), cx)];
+        let mut favorite_rows = vec![self.favorites_header(section(tr("Favorites", "Favoritos")), cx), self.home_row(p, cx)];
         if !self.app.hide_recent {
             favorite_rows.push(self.recent_row(p, cx).into_any_element());
         }
@@ -2001,6 +2385,14 @@ impl Explorer {
             let volume = volumes.iter().find(|v| v.root == path);
             let label = volume.map_or(label, |v| v.name.clone());
             let used = volume.filter(|v| v.total > 0).map(|v| v.total.saturating_sub(v.free) as f32 / v.total as f32);
+            // Whole units from 10 up: the decimal would push the name out.
+            let free = volume.filter(|v| v.total > 0).map(|v| {
+                let size = format_size(v.free);
+                match size.split_once('.') {
+                    Some((whole, rest)) if whole.len() > 1 => format!("{whole}{}", rest.trim_start_matches(|c: char| c.is_ascii_digit())),
+                    _ => size,
+                }
+            });
             let view = cx.entity().downgrade();
             let menu_path = path.clone();
             let menu_open = self.sidebar_menu.as_ref() == Some(&path);
@@ -2026,8 +2418,8 @@ impl Explorer {
                 .flex_none()
                 .items_center()
                 .gap(px(9.0))
-                .h(px(if used.is_some() { 40.0 } else { 30.0 }))
-                .px(px(10.0))
+                .h(px(if used.is_some() && !collapsed { 40.0 } else if collapsed { 32.0 } else { 30.0 }))
+                .px(px(7.5))
                 .rounded(px(theme::round(8.0)))
                 .map(|r| match (current, menu_open) {
                     (true, _) => r.bg(rgb(p.selected)),
@@ -2035,13 +2427,26 @@ impl Explorer {
                     (false, true) => r.bg(rgb(p.hover)),
                     (false, false) => r.hover(|s| s.bg(rgb(p.hover))),
                 })
-                .child(theme::icon(icon, 17.0, p.accent_text))
-                .child(div().flex().flex_col().flex_1().min_w_0().gap(px(4.0)).child(div().truncate().child(label)).when_some(used, |d, ratio| {
+                // Collapsed, a drive is told apart by its letter.
+                .child(match volume {
+                    Some(_) if collapsed => div().w(px(17.0)).flex().justify_center().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).child(path.display().to_string().trim_end_matches('\\').to_owned()).into_any_element(),
+                    _ => theme::icon(icon, 17.0, p.accent_text).into_any_element(),
+                })
+                .when(collapsed, |r| {
+                    let tip: SharedString = match &free {
+                        Some(free) => trf!("{label}: {free} free", "{label}: {free} libres").into(),
+                        None => label.clone().into(),
+                    };
+                    r.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                })
+                .when(!collapsed, |r| r.child(div().flex().flex_col().flex_1().min_w_0().gap(px(4.0)).child(div().flex().items_center().gap(px(6.0)).child(div().flex_1().min_w_0().truncate().child(label)).when_some(free, |d, free| {
+                    d.child(div().flex_none().text_size(px(11.5)).text_color(rgb(p.dim)).child(free))
+                })).when_some(used, |d, ratio| {
                     // As in "This PC": red when less than 10 % is left.
                     d.child(div().h(px(3.0)).w_full().rounded(px(theme::round(2.0))).bg(rgb(p.track)).child(
                         div().h_full().w(gpui::relative(ratio)).rounded(px(theme::round(2.0))).bg(rgb(if ratio > 0.9 { p.danger } else { p.accent })),
                     ))
-                }))
+                })))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Go(target.clone()), cx)));
             let row = self.droppable(row, path, cx);
@@ -2049,7 +2454,7 @@ impl Explorer {
                 true => {
                     let (name, from, onto, favs) = (label_text.clone(), path_drag.clone(), path_drag.clone(), self.app.favorites.clone());
                     row.on_drag(DragFavorite(from), move |_, at, _, cx| {
-                        cx.new(|_| Ghost { what: name.clone(), at, plain: true })
+                        cx.new(|_| Ghost { what: name.clone(), at })
                     })
                     // The line marks where it will land: above if going up, below if going down.
                     .drag_over::<DragFavorite>({
@@ -2093,6 +2498,32 @@ impl Explorer {
                 false => row.into_any_element(),
             });
         }
+        drive_rows.push(
+            div()
+                .id("add-network")
+                .role(Role::Button)
+                .aria_label(tr("Add network location", "Agregar ubicación de red"))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(9.0))
+                .h(px(if self.rail() { 32.0 } else { 30.0 }))
+                .px(px(7.5))
+                .rounded(px(theme::round(8.0)))
+                .text_color(rgb(p.dim))
+                .hover(|s| s.bg(rgb(p.hover)))
+                .child(div().flex().flex_none().justify_center().w(px(17.0)).child(lucide(Lucide::Plus, 16.0)))
+                .map(|r| match collapsed {
+                    true => r.tooltip(|window, cx| Tooltip::new(tr("Add network location", "Agregar ubicación de red")).build(window, cx)),
+                    false => r.child(tr("Network location", "Ubicación de red")),
+                })
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_network();
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
         // The tags in use, at the end.
         let used = self.app.tags.used();
         let mut tag_rows = Vec::new();
@@ -2110,15 +2541,18 @@ impl Explorer {
                     .flex_none()
                     .items_center()
                     .gap(px(9.0))
-                    .h(px(30.0))
-                    .px(px(10.0))
+                    .h(px(if self.rail() { 32.0 } else { 30.0 }))
+                    .px(px(7.5))
                     .rounded(px(theme::round(8.0)))
                     .map(|r| match shown == Some(extras::Shown::Tag(tag)) {
                         true => r.bg(rgb(p.selected)),
                         false => r.hover(|s| s.bg(rgb(p.hover))),
                     })
                     .child(div().flex().flex_none().justify_center().w(px(17.0)).child(tag_dot(tag)))
-                    .child(tags::name(tag))
+                    .map(|r| match collapsed {
+                        true => r.tooltip(move |window, cx| Tooltip::new(tags::name(tag)).build(window, cx)),
+                        false => r.child(tags::name(tag)),
+                    })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.act(Action::ShowTag(tag), cx)))
                     .into_any_element(),
@@ -2131,7 +2565,64 @@ impl Explorer {
                 _ => &mut tag_rows,
             }));
         }
-        div().flex().flex_col().flex_none().w(px(self.app.config.layout.sidebar_width)).h_full().bg(bar_color(p.chrome)).child(list).children(self.update_button(p, cx))
+        div().flex().flex_col().flex_none().w(px(width)).h_full().overflow_hidden().child(list).children(self.update_button(p, cx)).child(self.settings_row(p, cx))
+    }
+
+    /// Bottom of the sidebar.
+    /// The home page, first of the favorites.
+    fn home_row(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let label = tr("Home", "Inicio");
+        let current = is_home(&self.app.dir()) && self.app.shown().is_none();
+        div()
+            .id("home-row")
+            .role(Role::Button)
+            .aria_label(label)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(9.0))
+            .h(px(if self.rail() { 32.0 } else { 30.0 }))
+            .px(px(7.5))
+            .rounded(px(theme::round(8.0)))
+            .map(|r| match current {
+                true => r.bg(rgb(p.selected)),
+                false => r.hover(|s| s.bg(rgb(p.hover))),
+            })
+            .child(theme::icon(Icon::Symbol(Lucide::House), 17.0, p.accent_text))
+            .map(|r| match self.rail() {
+                true => r.tooltip(move |window, cx| Tooltip::new(label).build(window, cx)),
+                false => r.child(label),
+            })
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.act(Action::Go(PathBuf::from(HOME)), cx)))
+            .into_any_element()
+    }
+
+    fn settings_row(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let label = tr("Settings", "Configuración");
+        let current = is_settings(&self.app.dir());
+        div()
+            .id("settings")
+            .role(Role::Button)
+            .aria_label(label)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(9.0))
+            .h(px(if self.rail() { 32.0 } else { 30.0 }))
+            .mx(px(10.0)).mb(px(2.0)).px(px(7.5))
+            .rounded(px(theme::round(8.0)))
+            .map(|r| match current {
+                true => r.bg(rgb(p.selected)),
+                false => r.hover(|s| s.bg(rgb(p.hover))),
+            })
+            .child(lucide(Lucide::Settings, 17.0).text_color(rgb(p.accent_text)))
+            .map(|r| match self.rail() {
+                true => r.tooltip(move |window, cx| Tooltip::new(label).build(window, cx)),
+                false => r.child(label),
+            })
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.act(Action::OpenSettings, cx)))
     }
 
     /// Bottom left, only when there is a new version.
@@ -2155,17 +2646,16 @@ impl Explorer {
                 .flex_none()
                 .items_center()
                 .gap(px(9.0))
-                .mx(px(10.0))
                 .mb(px(10.0))
                 .h(px(32.0))
-                .px(px(10.0))
+                .mx(px(10.0)).px(px(7.5))
                 .rounded(px(theme::round(8.0)))
                 .bg(rgb(p.accent))
                 .text_color(rgb(p.on_accent))
                 .font_weight(FontWeight::MEDIUM)
                 .child(lucide(Lucide::CircleArrowDown, 17.0))
-                .child(div().min_w_0().truncate().child(label))
-                .when_some(why, |d, why| d.tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)))
+                .when(!self.rail(), |d| d.child(div().min_w_0().truncate().child(label.clone())))
+                .when_some(why.or_else(|| self.rail().then(|| label.clone())), |d, why| d.tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)))
                 .map(|d| match ready {
                     true => d.hover(|s| s.opacity(0.85)).cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.act(Action::Update, cx))),
                     false => d.opacity(0.6),
@@ -2386,6 +2876,7 @@ impl Explorer {
                 let cell = div()
                     .id(("row", row))
                     .relative()
+                    .when(self.dragging.as_ref().is_some_and(|d| d.contains(&e.path)), |c| c.opacity(0.4))
                     .w_full()
                     .h(px(theme::row_height()))
                     .px(px(2.0))
@@ -2428,6 +2919,7 @@ impl Explorer {
                 let cell = div()
                     .id(("cell", row))
                     .relative()
+                    .when(self.dragging.as_ref().is_some_and(|d| d.contains(&path)), |c| c.opacity(0.4))
                     .flex()
                     .flex_col()
                     .flex_none()
@@ -2508,8 +3000,8 @@ impl Explorer {
         cx.notify();
     }
 
-    /// "This PC": a card per drive with its free space.
-    fn this_pc(&mut self, p: &Palette, cx: &mut Context<Self>) -> Div {
+    /// A card per drive with its free space.
+    fn drive_cards(&mut self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let volumes = self.app.volumes.lock().map(|v| v.clone()).unwrap_or_default();
         let mut cards = div().flex().flex_wrap().gap(px(12.0)).pt(px(8.0));
         for (i, v) in volumes.into_iter().enumerate() {
@@ -2564,7 +3056,109 @@ impl Explorer {
                     .context_menu(move |menu, window, cx| drive_menu(menu, &view, &menu_root, window, cx)),
             );
         }
+        cards
+    }
+
+    /// "This PC": the drives.
+    fn this_pc(&mut self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let cards = self.drive_cards(p, cx);
         div().flex().flex_col().flex_1().min_h_0().px(px(12.0)).pt(px(8.0)).child(cards)
+    }
+
+    /// The home page: where one goes most, the drives and what was opened lately.
+    fn home_view(&mut self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let heading = |text: &'static str| div().pt(px(10.0)).font_weight(FontWeight::SEMIBOLD).text_size(px(15.0)).child(text);
+        let mut favorites = div().flex().flex_wrap().gap(px(12.0));
+        for (i, dir) in self.app.favorites.clone().into_iter().enumerate() {
+            let (icon, name) = favorite(&dir);
+            let target = dir.clone();
+            let card = div()
+                .id(("home-favorite", i))
+                .role(Role::Button)
+                .aria_label(name.clone())
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .w(px(176.0))
+                .h(px(48.0))
+                .px(px(12.0))
+                .rounded(px(theme::round(10.0)))
+                .bg(rgb(p.field))
+                .hover(|s| s.bg(rgb(p.selected)))
+                .child(theme::icon(icon, 24.0, p.accent_text))
+                .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Go(target.clone()), cx)));
+            favorites = favorites.child(self.droppable(card, dir, cx));
+        }
+        let drives = self.drive_cards(p, cx);
+
+        let recents = self.app.recents.lock().map(|r| r.clone()).unwrap_or_default();
+        let mut recent = div().flex().flex_col().gap(px(2.0));
+        for (i, (path, when)) in recents.into_iter().enumerate() {
+            let thumb = extras::has_thumbnail(&path).then(|| self.app.thumbs.get(&path)).flatten();
+            let picture = match thumb {
+                Some(image) => img(image).max_w(px(24.0)).max_h(px(24.0)).rounded(px(theme::round(3.0))).into_any_element(),
+                None => theme::icon(Entry::icon_of(&path, false), 20.0, p.accent_text).into_any_element(),
+            };
+            let (open, reveal) = (path.clone(), path.clone());
+            let row = div()
+                .id(("home-recent", i))
+                .role(Role::Button)
+                .aria_label(title(&path))
+                .group("home-recent")
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .h(px(40.0))
+                .px(px(10.0))
+                .rounded(px(theme::round(8.0)))
+                .hover(|s| s.bg(rgb(p.hover)))
+                .child(div().flex().flex_none().items_center().justify_center().size(px(24.0)).child(picture))
+                .child(div().flex_none().max_w(px(320.0)).truncate().child(title(&path)))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(12.0)).text_color(rgb(p.dim)).child(path.parent().map(|d| d.display().to_string()).unwrap_or_default()))
+                .child(div().flex_none().text_size(px(12.0)).text_color(rgb(p.dim)).child(ago(when)))
+                .child(
+                    icon_button(("home-reveal", i), Lucide::FolderSearch, tr("Show in folder", "Mostrar en la carpeta"), true, p)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.act(Action::Reveal(reveal.clone()), cx);
+                        })),
+                )
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Activate(open.clone()), cx)));
+            recent = recent.child(row);
+        }
+        if self.app.recents.lock().is_ok_and(|r| r.is_empty()) {
+            recent = recent.child(div().py(px(10.0)).text_color(rgb(p.dim)).child(tr("Nothing opened lately.", "Todavía no abriste nada.")));
+        }
+        let more = div()
+            .id("home-more")
+            .role(Role::Button)
+            .aria_label(tr("See all recent files", "Ver todos los recientes"))
+            .pt(px(6.0))
+            .pl(px(10.0))
+            .text_size(px(12.5))
+            .text_color(rgb(p.accent_text))
+            .child(tr("See all", "Ver todos"))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.act(Action::ShowRecent, cx)));
+        let page = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .w_full()
+            .max_w(px(1100.0))
+            .pb(px(24.0))
+            .child(heading(tr("Favorites", "Favoritos")))
+            .child(favorites)
+            .child(heading(tr("Drives", "Unidades")))
+            .child(drives)
+            .child(heading(tr("Recent", "Recientes")))
+            .child(recent)
+            .child(more);
+        div().flex().flex_1().min_h_0().px(px(16.0)).pt(px(4.0)).child(div().id("home").size_full().overflow_y_scroll().child(page))
     }
 
     fn file_list(&mut self, width: f32, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
@@ -2575,6 +3169,9 @@ impl Explorer {
         }
         if is_this_pc(&self.app.dir()) && !searching_now {
             return self.this_pc(p, cx);
+        }
+        if is_home(&self.app.dir()) && !searching_now {
+            return self.home_view(p, cx);
         }
         if let Some(folder) = usage_of(&self.app.dir()).filter(|_| !searching_now) {
             return self.usage_view(folder, window, p, cx);
@@ -2655,7 +3252,7 @@ impl Explorer {
                 });
                 cx.new(|_| Empty)
             })
-            .child(div().absolute().inset_0().child(Scrollbar::vertical(&self.scroll)))
+            .child(div().absolute().inset_0().child(Scrollbar::vertical(&self.scroll).viewport_from_layout()))
             .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                 this.context = None;
                 this.press = event.position;
@@ -2766,6 +3363,8 @@ impl Explorer {
             }
         } else if is_settings(&self.app.dir()) {
             tr("Settings", "Configuración").to_owned()
+        } else if is_home(&self.app.dir()) {
+            tr("Home", "Inicio").to_owned()
         } else if let Some(folder) = usage_of(&self.app.dir()) {
             self.app.usage.as_ref().and_then(|scan| {
                 let tree = scan.tree();
@@ -3058,37 +3657,13 @@ impl Explorer {
                     body = body.child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(color)).child(text));
                 }
             }
-            Dialog::Properties(path, progress) => {
-                let meta = fs::metadata(path).ok();
-                let size = progress.total_bytes.load(Relaxed);
-                let mut lines = vec![
-                    (tr("Name", "Nombre"), title(path)),
-                    (tr("Path", "Ruta"), path.display().to_string()),
-                    (tr("Size", "Tamaño"), format!("{} ({size} bytes)", format_size(size))),
-                ];
-                if let Some(meta) = &meta {
-                    if meta.is_dir() {
-                        lines.push((tr("Files", "Archivos"), progress.total_files.load(Relaxed).to_string()));
-                    }
-                    lines.push((tr("Created", "Creado"), format_date(meta.created().ok())));
-                    lines.push((tr("Modified", "Modificado"), format_date(meta.modified().ok())));
-                    let readonly = if meta.permissions().readonly() { tr("Yes", "Sí") } else { "No" };
-                    lines.push((tr("Read only", "Solo lectura"), readonly.to_owned()));
-                }
-                for (key, value) in lines {
-                    body = body.child(
-                        div()
-                            .flex()
-                            .gap(px(12.0))
-                            .child(div().flex_none().w(px(96.0)).text_color(rgb(p.dim)).child(key))
-                            .child(div().flex_1().min_w_0().child(value)),
-                    );
-                }
+            Dialog::Properties(path, progress, name, marks) => {
+                body = body.child(self.properties(path, progress, name, *marks, p, cx));
             }
         }
         // As Apple does: the main action, on the right.
         let mut buttons = div().flex().justify_end().gap(px(8.0)).pt(px(14.0));
-        if !matches!(dialog, Dialog::Message(_) | Dialog::Properties(..) | Dialog::Phone(_) | Dialog::Hash(..)) {
+        if !matches!(dialog, Dialog::Message(_) | Dialog::Phone(_) | Dialog::Hash(..)) {
             buttons = buttons.child(pill("cancel", tr("Cancel", "Cancelar"), p.field, p.text).cursor_pointer().on_click(cx.listener(
                 |this, _, _, cx| {
                     this.app.resolve(false, None);
@@ -3108,7 +3683,8 @@ impl Explorer {
             .child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).child(heading))
             .child(body)
             .child(buttons);
-        let (veil, panel) = self.popup("dialog-veil", 420.0, opening, closing, p, panel);
+        let width = if matches!(dialog, Dialog::Properties(..)) { 500.0 } else { 420.0 };
+        let (veil, panel) = self.popup("dialog-veil", width, opening, closing, p, panel);
         let veil = veil
             .on_mouse_down(
                 MouseButton::Left,
@@ -3119,6 +3695,99 @@ impl Explorer {
             )
             .child(panel);
         Some(veil.into_any_element())
+    }
+
+    /// Big icon and editable name, what can be done with it, its data and its attributes.
+    #[allow(clippy::too_many_arguments)]
+    fn properties(&mut self, path: &Path, progress: &ops::Progress, name: &str, marks: u32, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let meta = fs::metadata(path).ok();
+        let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+        let renamable = meta.is_some() && path.file_name().is_some();
+        let thumb = (!is_dir && extras::has_thumbnail(path)).then(|| self.app.thumbs.get(path)).flatten();
+        let picture = match thumb {
+            Some(image) => gpui::img(image).size(px(52.0)).object_fit(gpui::ObjectFit::Contain).into_any_element(),
+            None => theme::icon(Entry::icon_of(path, is_dir), 52.0, p.accent_text).into_any_element(),
+        };
+        let naming = match renamable {
+            true => div().child(Input::new(&self.name)),
+            false => div().font_weight(FontWeight::SEMIBOLD).child(name.to_owned()),
+        };
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(px(14.0))
+            .child(picture)
+            .child(div().flex().flex_col().flex_1().min_w_0().gap(px(4.0)).child(naming).child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(Entry::kind_of(path, is_dir))));
+
+        let target = path.to_path_buf();
+        let mut actions = div().flex().flex_wrap().gap(px(8.0)).child(self.small_button("prop-open", tr("Open", "Abrir"), Some(Lucide::FolderOpen), p).cursor_pointer().on_click(cx.listener({
+            let target = target.clone();
+            move |this, _, _, cx| {
+                this.app.resolve(false, None);
+                this.app.open(target.clone());
+                cx.notify();
+            }
+        })));
+        if meta.is_some() && !is_dir {
+            actions = actions.child(self.small_button("prop-with", tr("Open with...", "Abrir con..."), Some(Lucide::AppWindow), p).cursor_pointer().on_click(cx.listener({
+                let target = target.clone();
+                move |this, _, _, cx| {
+                    this.app.resolve(false, None);
+                    this.app.open_with(&target);
+                    cx.notify();
+                }
+            })));
+        }
+        actions = actions.child(self.small_button("prop-copy", tr("Copy path", "Copiar ruta"), Some(Lucide::Link), p).cursor_pointer().on_click(cx.listener({
+            let target = target.clone();
+            move |this, _, _, cx| {
+                this.app.copy_text = Some(target.display().to_string());
+                cx.notify();
+            }
+        })));
+        if meta.is_some() && !is_dir {
+            actions = actions.child(self.small_button("prop-hash", "SHA-256", Some(Lucide::ShieldCheck), p).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                this.app.resolve(false, None);
+                this.app.verify_hash(target.clone());
+                cx.notify();
+            })));
+        }
+
+        let fact = |label: &'static str, value: String| {
+            div().flex().flex_col().flex_1().min_w_0().child(div().text_size(px(11.5)).text_color(rgb(p.dim)).child(label)).child(div().child(value))
+        };
+        let pair = |left: Div, right: Div| div().flex().gap(px(12.0)).child(left).child(right);
+        let size = progress.total_bytes.load(Relaxed);
+        let mut facts = div().flex().flex_col().gap(px(10.0)).py(px(12.0)).border_t_1().border_b_1().border_color(rgb(p.line));
+        facts = facts.child(fact(tr("Location", "Ubicación"), breakable(path.parent().unwrap_or(path).display().to_string())));
+        facts = facts.child(pair(
+            fact(tr("Size", "Tamaño"), format!("{} ({size} bytes)", format_size(size))),
+            match is_dir {
+                true => fact(tr("Contains", "Contiene"), counted(progress.total_files.load(Relaxed) as usize, ("{} file", "{} archivo"), ("{} files", "{} archivos"))),
+                false => fact("", String::new()),
+            },
+        ));
+        if let Some(meta) = &meta {
+            facts = facts
+                .child(pair(fact(tr("Created", "Creado"), format_date(meta.created().ok())), fact(tr("Modified", "Modificado"), format_date(meta.modified().ok()))))
+                .child(pair(fact(tr("Accessed", "Último acceso"), format_date(meta.accessed().ok())), fact("", String::new())));
+        }
+
+        // On folders Windows gives "read only" another meaning: only hidden is offered.
+        let mut attributes = div().flex().gap(px(24.0));
+        for (id, label, bit) in [("prop-readonly", tr("Read only", "Solo lectura"), 1u32), ("prop-hidden", tr("Hidden", "Oculto"), 2u32)] {
+            if meta.is_none() || (is_dir && bit == 1) {
+                continue;
+            }
+            let toggle = self.toggle(id, marks & bit != 0, label, p, cx, move |this, _, cx| {
+                if let Some(Dialog::Properties(_, _, _, marks)) = &mut this.app.dialog {
+                    *marks ^= bit;
+                }
+                cx.notify();
+            });
+            attributes = attributes.child(div().flex().items_center().gap(px(8.0)).child(toggle).child(label));
+        }
+        div().flex().flex_col().gap(px(12.0)).child(head).child(actions).child(facts).child(attributes)
     }
 
     fn quick_view(&mut self, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -3727,6 +4396,13 @@ impl Render for Explorer {
                     window.dispatch_action(Box::new(SelectAll), cx);
                     self.dialog_focused = true;
                 }
+                // Filled but not focused: typing by accident must not rename.
+                Some(Dialog::Properties(_, _, text, _)) => {
+                    let text = text.clone();
+                    self.name.update(cx, |s, cx| s.set_value(text, window, cx));
+                    window.focus(&self.focus, cx);
+                    self.dialog_focused = true;
+                }
                 _ => window.focus(&self.focus, cx),
             }
         } else if self.app.dialog.is_none() && std::mem::take(&mut self.dialog_focused) {
@@ -3751,12 +4427,56 @@ impl Render for Explorer {
         let selected = self.targets.len();
         let p = theme::palette(self.dark);
         let width = f32::from(window.viewport_size().width);
+        // Collapsing, the preview panel and the tray glide to where they go.
+        let seconds = self.animation * 1.1;
+        let panel_goal = self.app.config.layout.preview && !is_virtual(&self.app.dir()) && !self.editing_layout;
+        let (collapse_goal, tray_goal) = (self.app.config.layout.collapsed && !self.editing_layout, self.app.tray_open && !self.editing_layout);
+        let moving = [self.sidebar_glide.step(collapse_goal, seconds), self.preview_glide.step(panel_goal, seconds), self.tray_glide.step(tray_goal, seconds)];
+        if moving.contains(&true) {
+            window.request_animation_frame();
+        }
         let title_bar = self.title_bar(width, window, &p, cx);
-        let top_bar = self.top_bar(width, &p, cx);
-        let sidebar = self.sidebar(&p, cx);
+        let sidebar = if self.editing_layout { self.sidebar_editor(&p, cx) } else { self.sidebar(&p, cx) };
+        // Dragging its edge changes the width; the edge is the side that faces the files.
+        let sidebar_right = self.app.config.layout.sidebar_right;
+        let edge = div()
+            .id("sidebar-edge")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(px(6.0))
+            .map(|d| if sidebar_right { d.left(px(-3.0)) } else { d.right(px(-3.0)) })
+            .cursor_col_resize()
+            .hover(|s| s.bg(rgb(p.line)))
+            .on_drag(SidebarEdge, |_, _, _, cx| cx.new(|_| Empty));
+        let side = div().relative().flex_none().h_full().child(sidebar).when(!self.rail(), |d| d.child(edge));
+        let side_width = |this: &Self, e: &DragMoveEvent<SidebarEdge>| {
+            let x = f32::from(e.event.position.x);
+            let wide = if this.app.config.layout.sidebar_right { f32::from(e.bounds.right()) - x - MARGIN } else { x - f32::from(e.bounds.left()) };
+            wide.clamp(160.0, 360.0)
+        };
+        let body = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .pb(px(MARGIN))
+            .map(|d| if sidebar_right { d.pl(px(MARGIN)) } else { d.pr(px(MARGIN)) })
+            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<SidebarEdge>, _, cx| {
+                this.app.config.layout.sidebar_width = side_width(this, e);
+                cx.notify();
+            }))
+            .on_drop(cx.listener(move |this, _: &SidebarEdge, window, cx| {
+                // Saved once, when it is let go.
+                let wide = this.app.config.layout.sidebar_width;
+                this.edit_config(window, cx, move |c| c.layout.sidebar_width = wide);
+            }));
         let split = self.app.other.is_some();
         // Width split. When a pane closes, its own shrinks to 0 and the divider disappears.
-        let avail = width - self.app.config.layout.sidebar_width;
+        // The panel leaves a margin on the right and has its own border.
+        let avail = width - self.sidebar_width() - MARGIN - 2.0;
+        let tab_row = self.tab_row(avail, &p, cx);
+        let toolbar = self.toolbar(avail, &p, cx);
+        let filters = if self.editing_layout { None } else { self.filter_bar(&p, cx) };
         let mine = self.app.active;
         let mine_left = (mine == 0) != self.flipped;
         let shrink = self.closing.map_or(0.0, |t| {
@@ -3764,10 +4484,14 @@ impl Render for Explorer {
             1.0 - (1.0 - x).powi(3)
         });
         let divider_w = if split { DIVIDER * (1.0 - shrink) } else { 0.0 };
-        let panes_w = (avail - divider_w).max(200.0);
+        // Where the files are shown, and the panel with the preview beside them.
+        let panel = self.preview_glide.value > 0.0;
+        let panel_width = self.app.config.layout.preview_width;
+        let view_w = avail - panel_width * self.preview_glide.eased();
+        let panes_w = (view_w - divider_w).max(200.0);
         let (left_w, right_w) = (panes_w * self.split_ratio, panes_w * (1.0 - self.split_ratio));
         let their_w = (if mine_left { right_w } else { left_w }) * (1.0 - shrink);
-        let mine_w = if split { panes_w - their_w } else { avail };
+        let mine_w = if split { panes_w - their_w } else { view_w };
         let list = self.file_list((mine_w - 24.0).max(0.0), window, &p, cx);
         let content = if split {
             // The inactive pane is built with its state as current and everything is left as it was.
@@ -3810,10 +4534,63 @@ impl Render for Explorer {
         } else {
             list.into_any_element()
         };
-        let status = self.app.config.layout.status_bar.then(|| self.status_bar(selected, &p, cx));
+        let content = match panel {
+            true => {
+                // Its left edge is dragged to change the width, saved when let go.
+                let edge = div().id("preview-edge").absolute().top_0().bottom_0().left_0().w(px(6.0)).cursor_col_resize().hover(|s| s.bg(rgb(p.line))).on_drag(PreviewEdge, |_, _, _, cx| cx.new(|_| Empty));
+                let wide = |e: &DragMoveEvent<PreviewEdge>| (f32::from(e.bounds.right()) - f32::from(e.event.position.x)).clamp(220.0, 600.0);
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<PreviewEdge>, _, cx| {
+                        this.app.config.layout.preview_width = wide(e);
+                        cx.notify();
+                    }))
+                    .on_drop(cx.listener(|this, _: &PreviewEdge, window, cx| {
+                        let wide = this.app.config.layout.preview_width;
+                        this.edit_config(window, cx, move |c| c.layout.preview_width = wide);
+                    }))
+                    .child(div().flex().flex_1().min_w_0().child(content))
+                    .child(div().relative().flex_none().w(px(panel_width * self.preview_glide.eased())).h_full().overflow_hidden().child(self.preview_panel(&p, cx)).child(edge))
+                    .into_any_element()
+            }
+            false => content,
+        };
+        // Editing, the middle is the editor and the bottom row is always there to be edited.
+        let (content, tray, status) = if self.editing_layout {
+            (self.layout_stage(&p, cx).into_any_element(), None, Some(self.bottom_editor(&p, cx)))
+        } else {
+            (
+                content,
+                self.tray_strip(&p, cx).map(|strip| {
+                    // Its top edge is dragged to change the height, saved when let go.
+                    let edge = div().id("tray-edge").absolute().top_0().left_0().right_0().h(px(6.0)).cursor_row_resize().hover(|s| s.bg(rgb(p.line))).on_drag(TrayEdge, |_, _, _, cx| cx.new(|_| Empty));
+                    div()
+                        .relative()
+                        .flex_none()
+                        .h(px(self.app.config.layout.tray_height * self.tray_glide.eased()))
+                        .overflow_hidden()
+                        .on_drag_move(cx.listener(|this, e: &DragMoveEvent<TrayEdge>, _, cx| {
+                            this.app.config.layout.tray_height = (f32::from(e.bounds.bottom()) - f32::from(e.event.position.y)).clamp(96.0, 360.0);
+                            cx.notify();
+                        }))
+                        .on_drop(cx.listener(|this, _: &TrayEdge, window, cx| {
+                            let tall = this.app.config.layout.tray_height;
+                            this.edit_config(window, cx, move |c| c.layout.tray_height = tall);
+                        }))
+                        .child(strip)
+                        .child(edge)
+                }),
+                self.app.config.layout.status_bar.then(|| self.status_bar(selected, &p, cx)),
+            )
+        };
         let card = self.job_card(&p, cx);
         let quick = self.quick_view(window, &p, cx);
         let dialog = self.dialog_view(window, &p, cx);
+        self.sync_finder(window, cx);
+        let finder = self.finder_view(window, &p, cx);
+        let network = self.network_view(window, &p, cx);
         let more = self.more.as_ref().map(|(menu, position, _)| {
             let layer = gpui::anchored().position(*position).snap_to_window_with_margin(px(8.0)).child(div().occlude().child(menu.clone()));
             gpui::deferred(layer).with_priority(1)
@@ -3833,6 +4610,7 @@ impl Render for Explorer {
             .font_family(theme::font())
             .text_size(px(13.5))
             .text_color(rgb(p.text))
+            .bg(bar_color(p.chrome))
             // Without a Windows frame the window blends into the background.
             .when(!window.is_maximized(), |d| d.border_1().border_color(rgb(p.line)))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
@@ -3843,7 +4621,13 @@ impl Render for Explorer {
             .on_key_down(cx.listener(Self::key))
             // Escape in a text field.
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                if this.app.dialog.is_some() {
+                if this.net.is_some() {
+                    this.net = None;
+                } else if this.finder.is_some() {
+                    this.finder = None;
+                } else if this.editing_layout {
+                    this.editing_layout = false;
+                } else if this.app.dialog.is_some() {
                     this.app.resolve(false, None);
                 } else {
                     this.app.editing_address = false;
@@ -3860,12 +4644,29 @@ impl Render for Explorer {
                 }
             }))
             .child(title_bar)
-            .child(top_bar.bg(bar_color(p.surface)))
-            .child(div().flex().flex_1().min_h_0().child(sidebar).child(
-                div().flex().flex_col().flex_1().min_w_0().bg(rgb(p.surface)).child(content).children(status),
-            ))
+            .child(body.child(side).child(
+                div().flex().flex_col().flex_1().min_w_0().child(tab_row).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .rounded(px(theme::round(12.0)))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .bg(rgb(p.surface))
+                    .child(toolbar)
+                    .children(filters)
+                    .child(content)
+                    .children(tray)
+                    .children(status),
+                ),
+            ).when(sidebar_right, |d| d.flex_row_reverse()))
             .children(card)
             .children(quick)
+            .children(finder)
+            .children(network)
             .children(dialog)
             .children(more)
     }

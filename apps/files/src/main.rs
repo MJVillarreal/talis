@@ -3,10 +3,12 @@
 mod cloud;
 mod config;
 mod extras;
+mod filter;
 mod frame;
 mod git;
 mod index;
 mod launcher;
+mod network;
 mod ops;
 mod player;
 mod recent;
@@ -17,6 +19,7 @@ mod tags;
 mod tray;
 mod ui;
 mod usage;
+mod workspaces;
 mod zips;
 
 use talis_shared::{i18n, qr, setup, share, theme, update};
@@ -50,10 +53,14 @@ struct Entry {
 
 impl Entry {
     fn kind(&self) -> String {
-        if self.is_dir {
+        Self::kind_of(&self.path, self.is_dir)
+    }
+
+    fn kind_of(path: &Path, is_dir: bool) -> String {
+        if is_dir {
             return tr("Folder", "Carpeta").into();
         }
-        match self.path.extension() {
+        match path.extension() {
             Some(e) if e.eq_ignore_ascii_case("lnk") => tr("Shortcut", "Acceso directo").into(),
             Some(e) if e.eq_ignore_ascii_case("exe") => tr("Application", "Aplicación").into(),
             Some(e) => trf!("{} File", "Archivo {}", e.to_string_lossy().to_uppercase()),
@@ -62,10 +69,14 @@ impl Entry {
     }
 
     fn icon(&self) -> Icon {
-        if self.is_dir {
+        Self::icon_of(&self.path, self.is_dir)
+    }
+
+    fn icon_of(path: &Path, is_dir: bool) -> Icon {
+        if is_dir {
             return Icon::Folder;
         }
-        let ext = self.path.extension().unwrap_or_default();
+        let ext = path.extension().unwrap_or_default();
         let (r, g, b): (u8, u8, u8) = match ext.to_string_lossy().to_lowercase().as_str() {
             "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" => (46, 160, 110),
             "mp3" | "wav" | "flac" | "ogg" => (222, 100, 50),
@@ -231,7 +242,7 @@ fn title(path: &Path) -> String {
         return trf!("Space: {}", "Espacio: {}", title(&folder));
     }
     // The virtual locations are identified by their English name and shown in the user's language.
-    for (id, spanish) in [(THIS_PC, "Este equipo"), (SETTINGS, "Configuración"), (TRASH, "Papelera")] {
+    for (id, spanish) in [(THIS_PC, "Este equipo"), (HOME, "Inicio"), (SETTINGS, "Configuración"), (TRASH, "Papelera")] {
         if path == Path::new(id) {
             return tr(id, spanish).to_owned();
         }
@@ -272,7 +283,8 @@ enum Dialog {
     /// Source, destination, whether it moves and how many names already exist.
     Conflict(Vec<PathBuf>, PathBuf, bool, usize),
     /// Folder sizes are computed on another thread.
-    Properties(PathBuf, Arc<ops::Progress>),
+    /// The path, what is counted inside, and the name and attributes as edited.
+    Properties(PathBuf, Arc<ops::Progress>, String, u32),
     BulkRename(Vec<PathBuf>, String),
     /// The selected files, offered to a phone while this is open.
     Phone(Arc<share::Server>),
@@ -514,6 +526,13 @@ enum Action {
     ResetFavorites,
     /// Opens or closes the split view (two panes, each with its folder, selection and tabs).
     ToggleSplit,
+    /// Shows or hides the panel with the preview of the selection.
+    TogglePreview,
+    AddToTray(Vec<PathBuf>),
+    RemoveFromTray(PathBuf),
+    ClearTray,
+    /// Moves (or copies) what is in the tray to the current folder.
+    TrayHere(bool),
     /// Put what is selected in the recycle bin back.
     Restore,
     EmptyTrash,
@@ -591,6 +610,8 @@ struct App {
     spin: Option<Instant>,
     /// Drives of "This PC", filled from the listing thread.
     volumes: Arc<std::sync::Mutex<Vec<Volume>>>,
+    /// What the home page shows of the files opened lately.
+    recents: Arc<std::sync::Mutex<Vec<(PathBuf, SystemTime)>>>,
     /// What is in the recycle bin, to restore or delete it.
     trash: Arc<std::sync::Mutex<recycle::Items>>,
     focus_address: bool,
@@ -654,6 +675,8 @@ struct App {
     search_everywhere: bool,
     /// The search looks inside the files of this folder, not at their names.
     search_contents: bool,
+    /// Kind, size and date: what does not pass is not listed.
+    filter: filter::Filter,
     focus_search: bool,
     /// When the running search started (to spin the icon in the box).
     search_since: Option<Instant>,
@@ -668,6 +691,9 @@ struct App {
     /// The next list is of a just opened folder: top and animated.
     fresh: bool,
     quick: Option<Quick>,
+    /// Files set aside to move or copy them later, and whether its strip shows.
+    tray: Vec<PathBuf>,
+    tray_open: bool,
     icon_size: f32,
     /// Folder being hovered while dragging.
     spring: Option<(PathBuf, Instant)>,
@@ -694,6 +720,25 @@ const COLLAPSE: f32 = 0.18;
 
 /// Virtual location with all the drives. Not a real folder.
 const THIS_PC: &str = "This PC";
+
+/// The home page: favorites, drives and recent files. Another virtual location.
+const HOME: &str = "Home";
+
+fn is_home(path: &Path) -> bool {
+    path == Path::new(HOME)
+}
+
+/// "5 min ago", "yesterday"...: how long ago something happened.
+fn ago(then: SystemTime) -> String {
+    let seconds = SystemTime::now().duration_since(then).map_or(0, |d| d.as_secs());
+    match seconds {
+        0..60 => tr("Just now", "Ahora").to_owned(),
+        60..3600 => trf!("{} min ago", "hace {} min", seconds / 60),
+        3600..86_400 => trf!("{} h ago", "hace {} h", seconds / 3600),
+        86_400..172_800 => tr("Yesterday", "Ayer").to_owned(),
+        _ => trf!("{} days ago", "hace {} días", seconds / 86_400),
+    }
+}
 
 /// Timestamp of the settings file, to know whether it changed.
 fn config_stamp() -> Option<SystemTime> {
@@ -736,7 +781,7 @@ fn in_trash(path: &Path) -> bool {
 
 /// Locations that are not real folders.
 fn is_virtual(path: &Path) -> bool {
-    is_this_pc(path) || is_settings(path) || is_trash(path) || usage_of(path).is_some()
+    is_this_pc(path) || is_home(path) || is_settings(path) || is_trash(path) || usage_of(path).is_some()
 }
 
 #[derive(Clone)]
@@ -784,7 +829,7 @@ fn volumes() -> Vec<Volume> {
 
 /// User folders shown in Favorites by default: symbol, name (English, Spanish) and subfolder of the home.
 const KNOWN: [(Lucide, (&str, &str), &str); 7] = [
-    (Lucide::House, ("Home", "Inicio"), ""),
+    (Lucide::User, ("Personal folder", "Carpeta personal"), ""),
     (Lucide::Monitor, ("Desktop", "Escritorio"), "Desktop"),
     (Lucide::Download, ("Downloads", "Descargas"), "Downloads"),
     (Lucide::FileText, ("Documents", "Documentos"), "Documents"),
@@ -805,6 +850,8 @@ fn default_favorites() -> Vec<PathBuf> {
 /// Icon and name of a favorite: the default ones have their own, the rest is a folder.
 fn favorite(path: &Path) -> (Icon, String) {
     match KNOWN.iter().find(|k| known_path(k.2).as_deref() == Some(path)) {
+        // The personal folder is named as it is on disk.
+        Some(k) if k.2.is_empty() => (Icon::Symbol(k.0), title(path)),
         Some(k) => (Icon::Symbol(k.0), tr(k.1.0, k.1.1).to_owned()),
         None => (Icon::Folder, title(path)),
     }
@@ -856,6 +903,7 @@ impl App {
             changed: Instant::now(),
             spin: None,
             volumes: Arc::default(),
+            recents: Arc::default(),
             trash: Arc::default(),
             focus_address: false,
             search: String::new(),
@@ -908,6 +956,7 @@ impl App {
             index_pending: false,
             search_everywhere: false,
             search_contents: false,
+            filter: filter::Filter::default(),
             focus_search: false,
             search_since: None,
             watch: None,
@@ -918,6 +967,8 @@ impl App {
             loading: None,
             fresh: true,
             quick: None,
+            tray: Vec::new(),
+            tray_open: false,
             icon_size: config.general.icon_size,
             spring: None,
             garbage: Vec::new(),
@@ -1093,11 +1144,13 @@ impl App {
             "toggle_hidden" => Action::ToggleHidden,
             "toggle_view" => Action::ToggleGrid,
             "preview" => Action::Preview,
+            "add_to_tray" => Action::AddToTray(path.map_or_else(|| self.targets(), |p| vec![p.to_path_buf()])),
             "deep_search" => Action::DeepSearch,
             "settings" => Action::OpenSettings,
             "disk_usage" => Action::ShowUsage(self.dir()),
             "search_everywhere" => Action::SearchEverywhere,
             "split_view" => Action::ToggleSplit,
+            "preview_panel" => Action::TogglePreview,
             _ => return None,
         })
     }
@@ -1158,6 +1211,9 @@ impl App {
         if self.hide_recent {
             text += "recent=0\n";
         }
+        for path in &self.tray {
+            text += &format!("tray={}\n", path.display());
+        }
         text += "favorites=1\n";
         for path in &self.favorites {
             text += &format!("favorite={}\n", path.display());
@@ -1187,9 +1243,10 @@ impl App {
                     favorites.get_or_insert_with(Vec::new);
                 }
                 "favorite" if Path::new(value).is_dir() => favorites.get_or_insert_with(Vec::new).push(value.into()),
+                "tray" if Path::new(value).exists() => self.tray.push(value.into()),
                 "current" => current = value.parse().unwrap_or(0),
                 // Folders that no longer exist are skipped.
-                "tab" if Path::new(value).is_dir() => {
+                "tab" if Path::new(value).is_dir() || is_home(Path::new(value)) => {
                     tabs.push(Tab { history: vec![value.into()], pos: 0 });
                 }
                 _ => {}
@@ -1352,6 +1409,7 @@ impl App {
         self.loading = Some(rx);
         let wake = self.wake.clone();
         let disks = self.volumes.clone();
+        let recents = self.recents.clone();
         let bin = self.trash.clone();
         if !is_virtual(&dir) {
             // Apart from the listing: the folder shows without waiting for Git.
@@ -1370,6 +1428,10 @@ impl App {
                 })
             } else if is_this_pc(&dir) {
                 *disks.lock().unwrap() = volumes();
+                Ok(Vec::new())
+            } else if is_home(&dir) {
+                *disks.lock().unwrap() = volumes();
+                *recents.lock().unwrap() = recent::timed(12);
                 Ok(Vec::new())
             } else {
                 match zips::split(&dir) {
@@ -1443,10 +1505,11 @@ impl App {
     fn visible(&self) -> Vec<usize> {
         // Results of looking inside files need not have the text in their name.
         let needle = if self.search_contents { String::new() } else { self.search.to_lowercase() };
+        let now = SystemTime::now();
         (0..self.entries.len())
             .filter(|&i| {
                 let e = &self.entries[i];
-                (self.show_hidden || !e.hidden) && name_matches(&e.name, &needle)
+                (self.show_hidden || !e.hidden) && name_matches(&e.name, &needle) && self.filter.allows(&e.name, e.is_dir, e.size, e.modified, now)
             })
             .collect()
     }
@@ -1682,6 +1745,23 @@ impl App {
         }
     }
 
+    fn open_with(&mut self, path: &Path) {
+        // rundll32 takes the rest of the line as a path; it goes through no console.
+        let spawned = std::process::Command::new("rundll32.exe").raw_arg(format!("shell32.dll,OpenAs_RunDLL {}", path.display())).spawn();
+        if let Err(e) = spawned {
+            self.dialog = Some(Dialog::Message(trf!("Could not open: {e}", "No se pudo abrir: {e}")));
+        }
+    }
+
+    fn rename_to(&mut self, path: PathBuf, name: &str) {
+        let result = ops::rename(&path, name);
+        if result.is_ok() {
+            self.tags.moved(&path, &path.with_file_name(name));
+            self.record(Step::Moved(vec![(path.with_file_name(name), path)]));
+        }
+        self.report(result);
+    }
+
     fn show_properties(&mut self, path: PathBuf) {
         let progress = Arc::new(ops::Progress::default());
         let (counter, target, wake) = (progress.clone(), path.clone(), self.wake.clone());
@@ -1689,7 +1769,9 @@ impl App {
             ops::measure(&target, &counter);
             wake.ping();
         });
-        self.dialog = Some(Dialog::Properties(path, progress));
+        let name = title(&path);
+        let marks = fs::metadata(&path).map_or(0, |m| std::os::windows::fs::MetadataExt::file_attributes(&m));
+        self.dialog = Some(Dialog::Properties(path, progress, name, marks));
     }
 
     fn verify_hash(&mut self, path: PathBuf) {
@@ -1793,6 +1875,7 @@ impl App {
             | Action::SendToPhone
             | Action::VerifyHash
             | Action::FolderProperties
+            | Action::AddToTray(_)
             | Action::DeepSearch
             | Action::Compress
             | Action::CompressAs(_)
@@ -2081,13 +2164,7 @@ impl App {
             }
             Action::OpenWith => {
                 if let [one] = self.targets().as_slice() {
-                    // rundll32 takes the rest of the line as a path; it goes through no console.
-                    let spawned = std::process::Command::new("rundll32.exe")
-                        .raw_arg(format!("shell32.dll,OpenAs_RunDLL {}", one.display()))
-                        .spawn();
-                    if let Err(e) = spawned {
-                        self.dialog = Some(Dialog::Message(trf!("Could not open: {e}", "No se pudo abrir: {e}")));
-                    }
+                    self.open_with(one);
                 }
             }
             Action::CopyPath => {
@@ -2118,6 +2195,28 @@ impl App {
                 self.grid = !self.grid;
                 self.sort_entries();
                 self.scroll_to = Some(self.cursor);
+            }
+            Action::AddToTray(files) => {
+                for file in files {
+                    if !self.tray.contains(&file) {
+                        self.tray.push(file);
+                    }
+                }
+                self.tray_open = true;
+            }
+            Action::RemoveFromTray(file) => self.tray.retain(|f| *f != file),
+            Action::ClearTray => self.tray.clear(),
+            Action::TrayHere(copy) => {
+                let dir = self.dir();
+                let items: Vec<PathBuf> = self.tray.iter().filter(|f| f.exists() && f.parent() != Some(&dir)).cloned().collect();
+                if !is_virtual(&dir) {
+                    self.transfer_to(items, dir, !copy);
+                }
+            }
+            Action::TogglePreview => {
+                let mut config = self.config.clone();
+                config.layout.preview = !config.layout.preview;
+                self.set_config(config);
             }
             Action::ToggleSplit => {
                 if self.other.is_some() {
@@ -2307,9 +2406,19 @@ impl App {
         };
         self.fading = Some((dialog.clone(), Instant::now()));
         self.dialog_opened = None;
-        if let Dialog::Properties(_, progress) = &dialog {
+        if let Dialog::Properties(path, progress, name, marks) = &dialog {
             // It stops counting if closed before finishing.
             progress.cancel.store(true, Relaxed);
+            if let (true, Ok(meta)) = (accept, fs::metadata(path)) {
+                // Attributes first: they go by the old path.
+                if std::os::windows::fs::MetadataExt::file_attributes(&meta) != *marks {
+                    let result = ops::set_attributes(path, *marks);
+                    self.report(result);
+                }
+                if path.file_name().is_some() && *name != title(path) {
+                    self.rename_to(path.clone(), name);
+                }
+            }
             return;
         }
         if let (Some(policy), Dialog::Conflict(sources, dir, cut, _)) = (policy, &dialog) {
@@ -2325,14 +2434,7 @@ impl App {
             return;
         }
         match dialog {
-            Dialog::Rename(path, name) => {
-                let result = ops::rename(&path, &name);
-                if result.is_ok() {
-                    self.tags.moved(&path, &path.with_file_name(&name));
-                    self.record(Step::Moved(vec![(path.with_file_name(&name), path)]));
-                }
-                self.report(result);
-            }
+            Dialog::Rename(path, name) => self.rename_to(path, &name),
             Dialog::BulkRename(paths, pattern) => {
                 let (done, errors) = ops::bulk_rename(&paths, &pattern);
                 if !done.is_empty() {

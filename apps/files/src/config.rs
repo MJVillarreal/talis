@@ -149,7 +149,7 @@ impl Default for MenuConfig {
                 "open", "open_in_tab", "open_with", "pin", "-", "cut", "copy", "compress", "extract", "-", "rename",
                 "delete", "-", "send_qr", "properties", "windows",
             ]),
-            more: strings(&["copy_path", "verify_hash", "-", "windows"]),
+            more: strings(&["copy_path", "add_to_tray", "verify_hash", "-", "windows"]),
             background: strings(&["new", "paste", "undo", "select_all", "reload", "pin_here", "disk_usage", "folder_properties"]),
             destructive: strings(&["delete"]),
             revision: MENU_REVISION,
@@ -252,6 +252,13 @@ impl Default for Toolbar {
 /// The sections of the sidebar and the buttons beside the address bar that exist.
 pub const SIDEBAR_SECTIONS: [&str; 3] = ["favorites", "drives", "tags"];
 pub const NAVIGATION: [&str; 4] = ["back", "forward", "up", "reload"];
+pub const BAR_RIGHT: [&str; 5] = ["new_folder", "toggle_hidden", "toggle_view", "split_view", "preview_panel"];
+
+/// What can go in each of the three rows of buttons (before the address bar, after it, and at the bottom).
+pub const TOOL_ITEMS: [&str; 24] = [
+    "back", "forward", "up", "reload", "new_folder", "toggle_hidden", "toggle_view", "split_view", "preview_panel", "new_tab", "cut", "copy", "paste", "rename",
+    "delete", "compress", "extract", "open", "properties", "copy_path", "undo", "settings", "deep_search", "search_everywhere",
+];
 
 /// What shows in the window, and in what order.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -259,13 +266,24 @@ pub const NAVIGATION: [&str; 4] = ["back", "forward", "up", "reload"];
 pub struct Layout {
     pub sidebar: Vec<String>,
     pub sidebar_width: f32,
+    /// On the right of the window instead of the left.
+    pub sidebar_right: bool,
+    /// Only the icons, in a narrow strip.
+    pub collapsed: bool,
+    /// The panel on the right with a preview and the data of the selection.
+    pub preview: bool,
+    pub preview_width: f32,
+    /// Height of the tray strip; taller, its items wrap onto more lines.
+    pub tray_height: f32,
     pub navigation: Vec<String>,
+    /// The buttons after the address bar.
+    pub bar_right: Vec<String>,
     pub status_bar: bool,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Layout { sidebar: strings(&SIDEBAR_SECTIONS), sidebar_width: 216.0, navigation: strings(&NAVIGATION), status_bar: true }
+        Layout { sidebar: strings(&SIDEBAR_SECTIONS), sidebar_width: 216.0, sidebar_right: false, collapsed: false, preview: false, preview_width: 300.0, tray_height: 96.0, navigation: strings(&NAVIGATION), bar_right: strings(&BAR_RIGHT), status_bar: true }
     }
 }
 
@@ -288,16 +306,16 @@ pub struct Config {
 }
 
 /// The built-in actions that can go in a menu or the toolbar, or have a shortcut.
-pub const BUILTINS: [&str; 37] = [
+pub const BUILTINS: [&str; 39] = [
     "disk_usage", "send_qr", "verify_hash",
     "open", "open_in_tab", "open_with", "pin", "unpin", "cut", "copy", "paste", "compress", "extract", "copy_path", "rename", "delete",
     "properties", "new_folder", "undo", "redo", "select_all", "reload", "pin_here", "folder_properties", "back", "forward", "up", "edit_address",
-    "new_tab", "close_tab", "toggle_hidden", "toggle_view", "settings", "preview", "deep_search", "search_everywhere", "split_view",
+    "new_tab", "close_tab", "toggle_hidden", "toggle_view", "settings", "preview", "deep_search", "search_everywhere", "split_view", "preview_panel", "add_to_tray",
 ];
 
 /// Built-in shortcuts. Several are separated by comma. Arrows, Esc and typing to jump to a name
 /// cannot be changed.
-pub const DEFAULT_SHORTCUTS: [(&str, &str); 23] = [
+pub const DEFAULT_SHORTCUTS: [(&str, &str); 24] = [
     ("open", "enter"),
     ("properties", "alt+enter"),
     ("cut", "ctrl+x"),
@@ -321,6 +339,7 @@ pub const DEFAULT_SHORTCUTS: [(&str, &str); 23] = [
     ("copy_path", "ctrl+shift+c"),
     ("search_everywhere", "ctrl+shift+f"),
     ("split_view", "ctrl+shift+s"),
+    ("preview_panel", "alt+p"),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -478,11 +497,22 @@ impl Config {
         }
         self.menu.revision = MENU_REVISION;
         // Only what exists, once each.
-        for (list, known) in [(&mut self.layout.sidebar, &SIDEBAR_SECTIONS[..]), (&mut self.layout.navigation, &NAVIGATION[..])] {
+        let mut seen = std::collections::HashSet::new();
+        self.layout.sidebar.retain(|id| SIDEBAR_SECTIONS.contains(&id.as_str()) && seen.insert(id.clone()));
+        for list in [&mut self.layout.navigation, &mut self.layout.bar_right] {
             let mut seen = std::collections::HashSet::new();
-            list.retain(|id| known.contains(&id.as_str()) && seen.insert(id.clone()));
+            list.retain(|id| (TOOL_ITEMS.contains(&id.as_str()) || id.starts_with("cmd:")) && seen.insert(id.clone()));
+        }
+        // Three switches that came before the lists of buttons: what they turned off leaves the list.
+        for (on, id) in [(&mut self.toolbar.new_folder, "new_folder"), (&mut self.toolbar.hidden_toggle, "toggle_hidden"), (&mut self.toolbar.view_switch, "toggle_view")] {
+            if !*on {
+                self.layout.bar_right.retain(|b| b != id);
+                *on = true;
+            }
         }
         self.layout.sidebar_width = self.layout.sidebar_width.clamp(160.0, 360.0);
+        self.layout.preview_width = self.layout.preview_width.clamp(220.0, 600.0);
+        self.layout.tray_height = self.layout.tray_height.clamp(96.0, 360.0);
         self.general.icon_size = self.general.icon_size.clamp(48.0, 192.0);
         self.general.double_click_ms = self.general.double_click_ms.clamp(150, 2000);
         let mut seen = std::collections::HashSet::new();

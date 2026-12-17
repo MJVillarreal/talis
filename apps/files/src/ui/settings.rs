@@ -19,6 +19,8 @@ pub(super) enum List {
     Sidebar,
     /// The buttons beside the address bar.
     Navigation,
+    /// The buttons after the address bar.
+    BarRight,
     /// The entries of a custom submenu (by its position in `groups`).
     Group(usize),
 }
@@ -86,8 +88,23 @@ fn add_row(config: &mut Config, new: &DragNew, to: List, at: usize) {
     }
 }
 
+/// What the list on the left of Settings chooses.
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Section {
+    #[default]
+    Appearance,
+    General,
+    Windows,
+    Menu,
+    Layout,
+    Shortcuts,
+    About,
+}
+
 #[derive(Default)]
 pub(super) struct State {
+    /// The section shown.
+    section: Section,
     /// List being added to (the open "Add" panel).
     adding: Option<List>,
     /// Shortcut being recorded: the next key sets it.
@@ -120,7 +137,7 @@ pub(super) fn shortcut_text(ctrl: bool, shift: bool, alt: bool, key: &str) -> St
     parts.join("+")
 }
 
-fn list_mut(config: &mut Config, list: List) -> Option<&mut Vec<String>> {
+pub(super) fn list_mut(config: &mut Config, list: List) -> Option<&mut Vec<String>> {
     Some(match list {
         List::Menu => &mut config.menu.items,
         List::More => &mut config.menu.more,
@@ -128,11 +145,12 @@ fn list_mut(config: &mut Config, list: List) -> Option<&mut Vec<String>> {
         List::Toolbar => &mut config.toolbar.buttons,
         List::Sidebar => &mut config.layout.sidebar,
         List::Navigation => &mut config.layout.navigation,
+        List::BarRight => &mut config.layout.bar_right,
         List::Group(i) => &mut config.groups.get_mut(i)?.items,
     })
 }
 
-fn list_ref(config: &Config, list: List) -> Vec<String> {
+pub(super) fn list_ref(config: &Config, list: List) -> Vec<String> {
     match list {
         List::Menu => config.menu.items.clone(),
         List::More => config.menu.more.clone(),
@@ -140,11 +158,12 @@ fn list_ref(config: &Config, list: List) -> Vec<String> {
         List::Toolbar => config.toolbar.buttons.clone(),
         List::Sidebar => config.layout.sidebar.clone(),
         List::Navigation => config.layout.navigation.clone(),
+        List::BarRight => config.layout.bar_right.clone(),
         List::Group(i) => config.groups.get(i).map(|g| g.items.clone()).unwrap_or_default(),
     }
 }
 
-fn list_key(list: List) -> String {
+pub(super) fn list_key(list: List) -> String {
     match list {
         List::Menu => "lm".to_owned(),
         List::More => "lo".to_owned(),
@@ -152,6 +171,7 @@ fn list_key(list: List) -> String {
         List::Toolbar => "lt".to_owned(),
         List::Sidebar => "ls".to_owned(),
         List::Navigation => "ln".to_owned(),
+        List::BarRight => "lr".to_owned(),
         List::Group(i) => format!("lg{i}"),
     }
 }
@@ -161,10 +181,10 @@ fn allowed(list: List) -> &'static [&'static str] {
     match list {
         List::Menu | List::More | List::Group(_) => &[
             "open", "open_in_tab", "open_with", "pin", "unpin", "cut", "copy", "paste", "compress", "extract", "copy_path", "rename", "delete", "send_qr",
-            "verify_hash", "properties",
+            "verify_hash", "properties", "add_to_tray",
         ],
         List::Sidebar => &config::SIDEBAR_SECTIONS,
-        List::Navigation => &config::NAVIGATION,
+        List::Navigation | List::BarRight => &config::TOOL_ITEMS,
         List::Background => &["new_folder", "paste", "undo", "select_all", "reload", "pin_here", "folder_properties"],
         List::Toolbar => &[
             "cut", "copy", "paste", "rename", "delete", "compress", "extract", "open", "properties", "copy_path", "undo", "back", "forward", "up", "reload", "new_tab",
@@ -174,9 +194,9 @@ fn allowed(list: List) -> &'static [&'static str] {
 }
 
 /// Actions with a shortcut shown in the table.
-const SHORTCUT_ROWS: [&str; 23] = [
+const SHORTCUT_ROWS: [&str; 24] = [
     "open", "properties", "cut", "copy", "paste", "rename", "delete", "new_folder", "undo", "select_all", "reload", "back", "forward", "up", "edit_address", "new_tab",
-    "close_tab", "toggle_hidden", "copy_path", "deep_search", "search_everywhere", "split_view", "settings",
+    "close_tab", "toggle_hidden", "copy_path", "deep_search", "search_everywhere", "split_view", "preview_panel", "settings",
 ];
 
 /// "Add…" options that create something instead of adding an existing entry.
@@ -186,7 +206,7 @@ const PRESET_TERMINAL: &str = "preset:terminal";
 const PRESET_CODE: &str = "preset:vscode";
 
 /// Icon and name of a list entry.
-fn entry_info(config: &Config, id: &str) -> (Lucide, String) {
+pub(super) fn entry_info(config: &Config, id: &str) -> (Lucide, String) {
     match id {
         "favorites" => (Lucide::Star, tr("Favorites", "Favoritos").to_owned()),
         "drives" => (Lucide::HardDrive, tr("Drives", "Unidades").to_owned()),
@@ -218,7 +238,7 @@ fn entry_info(config: &Config, id: &str) -> (Lucide, String) {
 
 impl Explorer {
     /// Changes the settings, saves them and applies them at once.
-    fn edit_config(&mut self, window: &mut Window, cx: &mut Context<Self>, change: impl FnOnce(&mut Config)) {
+    pub(super) fn edit_config(&mut self, window: &mut Window, cx: &mut Context<Self>, change: impl FnOnce(&mut Config)) {
         let mut config = self.app.config.clone();
         change(&mut config);
         if config != self.app.config {
@@ -273,7 +293,7 @@ impl Explorer {
             .child(control)
     }
 
-    fn segmented(
+    pub(super) fn segmented(
         &self,
         id: &'static str,
         labels: &[&'static str],
@@ -323,7 +343,7 @@ impl Explorer {
         row
     }
 
-    fn toggle(&self, id: impl Into<gpui::ElementId>, on: bool, name: &str, p: &Palette, cx: &mut Context<Self>, change: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
+    pub(super) fn toggle(&self, id: impl Into<gpui::ElementId>, on: bool, name: &str, p: &Palette, cx: &mut Context<Self>, change: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
         div()
             .id(id)
             .role(Role::Button)
@@ -370,7 +390,7 @@ impl Explorer {
             .child(step("+", Lucide::Plus, Box::new(more), cx))
     }
 
-    fn small_button(&self, id: impl Into<gpui::ElementId>, label: &str, icon: Option<Lucide>, p: &Palette) -> Stateful<Div> {
+    pub(super) fn small_button(&self, id: impl Into<gpui::ElementId>, label: &str, icon: Option<Lucide>, p: &Palette) -> Stateful<Div> {
         self.small_button_colored(id, label, icon, p.accent_text, p)
     }
 
@@ -399,49 +419,68 @@ impl Explorer {
 
     pub(super) fn settings_view(&mut self, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
         let c = self.app.config.clone();
-        let title = div().flex().items_center().gap(px(10.0)).pt(px(6.0)).child(lucide(Lucide::Settings, 20.0)).child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(20.0)).child(tr("Settings", "Configuración")));
-        let appearance = self.appearance_section(&c, window, p, cx);
-        let general = self.general_section(&c, p, cx);
-        let windows = self.windows_section(p, cx);
-        let menus = self.menu_section(&c, window, p, cx);
-        let toolbar = self.toolbar_section(&c, window, p, cx);
-        let layout = self.layout_section(&c, window, p, cx);
-        let shortcuts = self.shortcuts_section(&c, p, cx);
-        let footer = self.footer(p, cx);
-        let column = || div().flex().flex_col().gap(px(14.0)).flex_1().min_w_0();
-        // With lots of width, two columns: general and toolbar on one side, menus and shortcuts on the other.
-        let wide = f32::from(window.viewport_size().width) >= 1400.0;
-        let content = if wide {
-            div()
+        let shown = self.settings.section;
+        let sections = [
+            (Section::Appearance, Lucide::Palette, tr("Appearance", "Apariencia")),
+            (Section::General, Lucide::SlidersHorizontal, tr("General", "General")),
+            (Section::Windows, Lucide::AppWindow, "Windows"),
+            (Section::Menu, Lucide::SquareMenu, tr("Context menu", "Menú contextual")),
+            (Section::Layout, Lucide::PanelsTopLeft, tr("Layout and toolbar", "Diseño y barra")),
+            (Section::Shortcuts, Lucide::Keyboard, tr("Shortcuts", "Atajos")),
+            (Section::About, Lucide::Info, tr("About", "Acerca de")),
+        ];
+        let title = div().px(px(10.0)).pb(px(8.0)).font_weight(FontWeight::SEMIBOLD).text_size(px(18.0)).child(tr("Settings", "Configuración"));
+        let mut list = div().flex().flex_col().flex_none().w(px(190.0)).gap(px(2.0)).pt(px(4.0)).pr(px(12.0)).child(title);
+        for (section, icon, name) in sections {
+            // Only the installed copy changes how Windows behaves.
+            if section == Section::Windows && !system::installed() {
+                continue;
+            }
+            let row = div()
+                .id(("section", section as usize))
+                .role(Role::Tab)
+                .aria_label(name)
                 .flex()
-                .flex_col()
-                .gap(px(14.0))
-                .w_full()
-                .max_w(px(1760.0))
-                .pb(px(40.0))
-                .child(title)
-                .child(div().flex().items_start().gap(px(14.0)).child(column().child(appearance).child(general).children(windows).child(layout).child(toolbar)).child(column().child(shortcuts)))
-                .child(menus)
-                .child(footer)
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(14.0))
-                .w_full()
-                .max_w(px(900.0))
-                .pb(px(40.0))
-                .child(title)
-                .child(appearance)
-                .child(general)
-                .children(windows)
-                .child(menus)
-                .child(layout)
-                .child(toolbar)
-                .child(shortcuts)
-                .child(footer)
+                .flex_none()
+                .items_center()
+                .gap(px(9.0))
+                .h(px(32.0))
+                .px(px(10.0))
+                .rounded(px(theme::round(8.0)))
+                .map(|r| match section == shown {
+                    true => r.bg(rgb(p.selected)),
+                    false => r.hover(|s| s.bg(rgb(p.hover))),
+                })
+                .child(lucide(icon, 16.0).text_color(rgb(p.accent_text)))
+                .child(div().min_w_0().truncate().child(name))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // What was half done in the section left behind is dropped.
+                    let settings = &mut this.settings;
+                    (settings.section, settings.recording, settings.adding, settings.confirm_reset) = (section, None, None, false);
+                    cx.notify();
+                }));
+            list = list.child(row);
+        }
+        let content = div().flex().flex_col().gap(px(14.0)).w_full().max_w(px(900.0)).pb(px(24.0));
+        let content = match shown {
+            Section::Appearance => content.child(self.appearance_section(&c, window, p, cx)),
+            Section::General => content.child(self.general_section(&c, p, cx)),
+            Section::Windows => content.children(self.windows_section(p, cx)),
+            Section::Menu => content.child(self.menu_section(&c, window, p, cx)),
+            Section::Layout => {
+                let layout = self.layout_section(&c, window, p, cx);
+                content.child(layout).child(self.toolbar_section(&c, window, p, cx))
+            }
+            Section::Shortcuts => content.child(self.shortcuts_section(&c, p, cx)),
+            Section::About => {
+                let footer = self.footer(p, cx);
+                content.child(self.card("Talis Files", "", p).child(footer))
+            }
         };
-        div().flex().flex_1().min_h_0().px(px(12.0)).pt(px(8.0)).child(div().id("settings").size_full().overflow_y_scroll().child(content))
+        // One scroll per section: each opens at its top.
+        let scroll = div().id(("settings", shown as usize)).flex_1().min_w_0().h_full().overflow_y_scroll().child(content);
+        div().flex().flex_1().min_h_0().px(px(12.0)).pt(px(8.0)).child(list).child(scroll)
     }
 
     /// The same that is chosen when installing. Only on the installed copy.
@@ -769,7 +808,7 @@ impl Explorer {
                     .rounded(px(theme::round(8.0)))
                     .bg(rgb(p.surface))
                     .hover(|s| s.bg(rgb(p.hover)))
-                    .on_drag(new, move |_, at, _, cx| cx.new(|_| Ghost { what: ghost.clone(), at, plain: true }))
+                    .on_drag(new, move |_, at, _, cx| cx.new(|_| Ghost { what: ghost.clone(), at }))
                     // A click adds it too, without dragging.
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -846,20 +885,7 @@ impl Explorer {
     }
 
     fn toolbar_section(&mut self, c: &Config, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let new_folder = self.toggle("tb-new", c.toolbar.new_folder, tr("New folder button", "Botón Nueva carpeta"), p, cx, |this, window, cx| {
-            this.edit_config(window, cx, |c| c.toolbar.new_folder = !c.toolbar.new_folder);
-        });
-        let hidden = self.toggle("tb-hidden", c.toolbar.hidden_toggle, tr("Hidden files button", "Botón de archivos ocultos"), p, cx, |this, window, cx| {
-            this.edit_config(window, cx, |c| c.toolbar.hidden_toggle = !c.toolbar.hidden_toggle);
-        });
-        let views = self.toggle("tb-view", c.toolbar.view_switch, tr("View selector", "Selector de vista"), p, cx, |this, window, cx| {
-            this.edit_config(window, cx, |c| c.toolbar.view_switch = !c.toolbar.view_switch);
-        });
         self.card(tr("Toolbar", "Barra de herramientas"), tr("The action buttons (at the bottom, when something is selected), in order. \"Add…\" also creates custom commands; click them in the list to edit them.", "Los botones de acción (abajo, al seleccionar algo), en su orden. «Añadir…» también crea comandos propios; púlsalos en la lista para editarlos."), p)
-            .child(self.setting_row(tr("\"New folder\" button", "Botón «Nueva carpeta»"), "", new_folder, p))
-            .child(self.setting_row(tr("Hidden files button", "Botón de archivos ocultos"), "", hidden, p))
-            .child(self.setting_row(tr("View selector (icons or details)", "Selector de vista (iconos o detalles)"), "", views, p))
-            .child(div().pt(px(6.0)).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child(tr("Action buttons", "Botones de acción")))
             .child(self.list_editor(List::Toolbar, c, window, p, cx))
     }
 
@@ -878,7 +904,15 @@ impl Explorer {
                 }
                 cx.notify();
             }));
+        let edit = self
+            .small_button("ly-edit", tr("Customize on the window", "Personalizar en la ventana"), Some(Lucide::PencilRuler), p)
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.editing_layout = true;
+                this.act(Action::Go(PathBuf::from(HOME)), cx);
+            }));
         self.card(tr("Layout and look", "Disposición y aspecto"), tr("Drag to reorder; remove what you do not use. Colors, font and corners are in the theme file, and its folder has a guide to ask your AI agent for changes.", "Arrastrá para ordenar; quitá lo que no uses. Los colores, la fuente y los bordes están en el archivo de tema, y su carpeta trae una guía para pedirle cambios a tu agente de IA."), p)
+            .child(div().flex().child(edit))
             .child(self.setting_row(tr("Status bar", "Barra de estado"), "", status, p))
             .child(heading(tr("Sidebar sections", "Secciones de la barra lateral")))
             .child(self.list_editor(List::Sidebar, c, window, p, cx))
@@ -944,7 +978,7 @@ impl Explorer {
                 .px(px(8.0))
                 .rounded(px(theme::round(8.0)))
                 .bg(rgb(p.surface))
-                .on_drag(DragRow { list, from: i }, move |_, at, _, cx| cx.new(|_| Ghost { what: ghost.clone(), at, plain: true }))
+                .on_drag(DragRow { list, from: i }, move |_, at, _, cx| cx.new(|_| Ghost { what: ghost.clone(), at }))
                 .drag_over::<DragRow>(move |s, _, _, _| s.border_t_2().border_color(rgb(accent)))
                 .on_drop(cx.listener(move |this, d: &DragRow, window, cx| {
                     let from = (d.list, d.from);
