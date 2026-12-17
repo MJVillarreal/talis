@@ -448,6 +448,18 @@ pub fn apply(dark: bool, window: &mut Window, cx: &mut App) {
         c.ring = color(p.accent_text);
         c.selection = color(p.accent).opacity(0.55);
     });
+    // Scroll bars (also in menus) are slim and hug the edge of what they scroll, so they do not cover the text
+    // that ends near it, such as a menu's shortcuts. The library rebuilds this theme from its own, so it goes after.
+    let base = gpui_base::Theme::global_mut(cx);
+    let styles = base
+        .scrollbar
+        .styles()
+        .clone()
+        .track(|s| s.width(px(10.0)))
+        .thumb(|s| s.width(px(4.0)).inset(px(2.0)))
+        .thumb_hover(|s| s.width(px(6.0)).inset(px(2.0)))
+        .thumb_active(|s| s.width(px(6.0)).inset(px(2.0)));
+    base.scrollbar = base.scrollbar.clone().with_styles(styles);
 }
 
 pub fn lucide(icon: Lucide, size: f32) -> gpui::Div {

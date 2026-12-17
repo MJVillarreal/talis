@@ -6,6 +6,7 @@ license = "MIT"
 
 [dependencies]
 gpui.workspace = true
+gpui-base = "1.0.0"
 gpui-component.workspace = true
 gpui-kit-assets.workspace = true
 gpui_platform.workspace = true
