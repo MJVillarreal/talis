@@ -413,40 +413,74 @@ fn saved_bounds(saved: &str) -> Option<WindowBounds> {
     Some(if max == 1.0 { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) })
 }
 
-pub fn run() {
-    gpui_platform::application().with_assets(gpui_kit_assets::Assets).run(|cx: &mut Gpui| {
+/// Opens a window with the tabs of last time.
+fn open_explorer(cx: &mut Gpui) {
+    let saved = fs::read_to_string(state_file()).unwrap_or_default();
+    let options = WindowOptions {
+        window_bounds: Some(saved_bounds(&saved).map(cascaded).unwrap_or_else(|| {
+            WindowBounds::Windowed(Bounds::centered(None, size(px(1100.0), px(700.0)), cx))
+        })),
+        // The title bar goes in the tab row.
+        titlebar: Some(TitlebarOptions {
+            title: Some("Talis Files".into()),
+            appears_transparent: true,
+            ..Default::default()
+        }),
+        window_min_size: Some(size(px(760.0), px(420.0))),
+        ..Default::default()
+    };
+    cx.open_window(options, move |window, cx| {
+        let view = cx.new(|cx| Explorer::new(&saved, window, cx));
+        let closing = view.downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            closing.update(cx, |this, _| this.may_close(window)).unwrap_or(true)
+        });
+        cx.new(|cx| Root::new(view, window, cx))
+    })
+    .detach();
+    cx.activate(true);
+}
+
+/// With `background` it starts without a window and waits for a folder to open (`--background`).
+pub fn run(background: bool) {
+    gpui_platform::application().with_assets(gpui_kit_assets::Assets).with_quit_mode(gpui::QuitMode::Explicit).run(move |cx: &mut Gpui| {
         gpui_component::init(cx);
         theme::load_fonts(cx);
-        let saved = fs::read_to_string(state_file()).unwrap_or_default();
-        let options = WindowOptions {
-            window_bounds: Some(saved_bounds(&saved).map(cascaded).unwrap_or_else(|| {
-                WindowBounds::Windowed(Bounds::centered(None, size(px(1100.0), px(700.0)), cx))
-            })),
-            // The title bar goes in the tab row.
-            titlebar: Some(TitlebarOptions {
-                title: Some("Talis Files".into()),
-                appears_transparent: true,
-                ..Default::default()
-            }),
-            window_min_size: Some(size(px(760.0), px(420.0))),
-            ..Default::default()
-        };
-        cx.open_window(options, move |window, cx| {
-            let view = cx.new(|cx| Explorer::new(&saved, window, cx));
-            let closing = view.downgrade();
-            window.on_window_should_close(cx, move |window, cx| {
-                closing.update(cx, |this, _| this.may_close(window)).unwrap_or(true)
-            });
-            cx.new(|cx| Root::new(view, window, cx))
+        if !background {
+            open_explorer(cx);
+        }
+        // With no window open the launches that arrive wake this: a folder opens a window, and a request to end ends it.
+        let (idle, mut launches) = unbounded();
+        let waiting = Wake(idle);
+        system::listen(waiting.clone());
+        cx.spawn(async move |cx| {
+            while launches.next().await.is_some() {
+                while launches.try_recv().is_ok() {}
+                cx.update(|cx| {
+                    if !cx.windows().is_empty() {
+                        return;
+                    }
+                    if system::take_quit() {
+                        cx.quit();
+                    } else if system::has_launches() {
+                        open_explorer(cx);
+                    }
+                });
+            }
         })
         .detach();
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+        cx.on_window_closed(move |cx, _| {
+            if !cx.windows().is_empty() {
+                return;
+            }
+            if system::stays_running() {
+                // From here on the launches wake the program and not a window that is gone.
+                system::listen(waiting.clone());
+            } else {
                 cx.quit();
             }
         })
         .detach();
-        cx.activate(true);
     });
 }
 
@@ -920,6 +954,8 @@ impl Explorer {
             });
         }
         app.open_arg();
+        // What was asked for while there was no window (the program was running in the background).
+        app.receive_opened();
         app.load();
         // When the window opens the list appears already in place: the rise is for folder changes.
         app.fresh = false;
@@ -2636,12 +2672,23 @@ impl Explorer {
 
     /// Bottom left, only when there is a new version.
     fn update_button(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        // How much of the bar is painted: the download as it goes, all of it while installing.
+        let mut filled = None;
         let (label, ready): (SharedString, bool) = match &*self.app.update.lock().unwrap() {
             update::State::Ready(release) => (trf!("Update to {}", "Actualizar a {}", release.version).into(), true),
             update::State::Failed(..) => (tr("Retry update", "Reintentar actualización").into(), true),
-            update::State::Working => (tr("Updating…", "Actualizando…").into(), false),
+            update::State::Working(update::Stage::Downloading(percent)) => {
+                filled = Some(f32::from(*percent) / 100.0);
+                (trf!("Downloading {}%", "Descargando {}%", percent).into(), false)
+            }
+            update::State::Working(update::Stage::Installing) => {
+                filled = Some(1.0);
+                (tr("Installing…", "Instalando…").into(), false)
+            }
             update::State::Idle | update::State::Done => return None,
         };
+        // A lighter blue over the button in the dark theme, a darker one in the light theme.
+        let paint = if self.dark { gpui::hsla(0.0, 0.0, 1.0, 0.30) } else { gpui::hsla(0.0, 0.0, 0.0, 0.28) };
         let why: Option<SharedString> = match &*self.app.update.lock().unwrap() {
             update::State::Failed(_, error) => Some(error.clone().into()),
             _ => None,
@@ -2662,12 +2709,15 @@ impl Explorer {
                 .bg(rgb(p.accent))
                 .text_color(rgb(p.on_accent))
                 .font_weight(FontWeight::MEDIUM)
+                .relative()
+                .overflow_hidden()
+                .when_some(filled, |d, part| d.child(div().absolute().top_0().left_0().bottom_0().w(gpui::relative(part)).bg(paint)))
                 .child(lucide(Lucide::CircleArrowDown, 17.0))
                 .when(!self.rail(), |d| d.child(div().min_w_0().truncate().child(label.clone())))
                 .when_some(why.or_else(|| self.rail().then(|| label.clone())), |d, why| d.tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)))
                 .map(|d| match ready {
                     true => d.hover(|s| s.opacity(0.85)).cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.act(Action::Update, cx))),
-                    false => d.opacity(0.6),
+                    false => d,
                 }),
         )
     }
@@ -3576,6 +3626,7 @@ impl Explorer {
             Dialog::Properties(..) => tr("Properties", "Propiedades"),
             Dialog::Phone(_) => tr("Transfer by QR", "Transferir por QR"),
             Dialog::Hash(..) => tr("Verify SHA-256", "Verificar SHA-256"),
+            Dialog::Report(_) => tr("Report a problem", "Informar de un problema"),
         };
         let small = |text: String| div().text_size(px(11.5)).text_color(rgb(p.dim)).child(text);
         let field = || {
@@ -3669,6 +3720,12 @@ impl Explorer {
             Dialog::Properties(path, progress, name, marks) => {
                 body = body.child(self.properties(path, progress, name, *marks, p, cx));
             }
+            Dialog::Report(text) => {
+                body = body
+                    .child(small(tr("This is everything that will be sent. It holds no file or folder names, and nothing leaves your computer until you send the form on GitHub.", "Esto es todo lo que se enviará. No tiene nombres de archivos ni carpetas, y nada sale de tu equipo hasta que envíes el formulario en GitHub.").into()))
+                    .child(div().id("report-text").max_h(px(260.0)).overflow_y_scroll().p(px(10.0)).rounded(px(theme::round(8.0))).bg(rgb(p.field)).text_size(px(11.5)).font_family("Consolas").child(text.clone()))
+                    .child(small(tr("The whole text is copied to the clipboard: paste it in the form if it is cut.", "Todo el texto se copia al portapapeles: pegalo en el formulario si queda cortado.").into()));
+            }
         }
         // As Apple does: the main action, on the right.
         let mut buttons = div().flex().justify_end().gap(px(8.0)).pt(px(14.0));
@@ -3681,7 +3738,8 @@ impl Explorer {
             )));
         }
         if !matches!(dialog, Dialog::Conflict(..)) {
-            buttons = buttons.child(pill("accept", tr("OK", "Aceptar"), p.accent, p.on_accent).cursor_pointer().on_click(cx.listener(
+            let accept = if matches!(dialog, Dialog::Report(_)) { tr("Copy and open GitHub", "Copiar y abrir GitHub") } else { tr("OK", "Aceptar") };
+            buttons = buttons.child(pill("accept", accept, p.accent, p.on_accent).cursor_pointer().on_click(cx.listener(
                 |this, _, _, cx| {
                     this.app.resolve(true, None);
                     cx.notify();
@@ -3692,7 +3750,7 @@ impl Explorer {
             .child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).child(heading))
             .child(body)
             .child(buttons);
-        let width = if matches!(dialog, Dialog::Properties(..)) { 500.0 } else { 420.0 };
+        let width = if matches!(dialog, Dialog::Properties(..) | Dialog::Report(_)) { 520.0 } else { 420.0 };
         let (veil, panel) = self.popup("dialog-veil", width, opening, closing, p, panel);
         let veil = veil
             .on_mouse_down(
@@ -4361,6 +4419,8 @@ impl Render for Explorer {
         let updated = matches!(*self.app.update.lock().unwrap(), update::State::Done);
         if updated {
             *self.app.update.lock().unwrap() = update::State::Idle;
+            // It ends with this window even if it stays running otherwise: the new version takes its place.
+            system::leave();
             let reopen = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(format!("--after={}", std::process::id())).spawn());
             self.app.quit = reopen.is_ok();
         }

@@ -14,12 +14,19 @@ use std::{
 };
 
 use crate::extras::Wake;
-use talis_shared::install::{env_dir, install_dir, start_menu_link, start_menu_shortcut, words};
+use talis_shared::install::{env_dir, install_dir, log_failure, replace_exe, roll_back, start_menu_link, start_menu_shortcut, start_staying, words};
 pub use talis_shared::install::run_registry;
 
 /// What other launches sent and the window has not picked up yet.
 static INBOX: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static OWNER: AtomicBool = AtomicBool::new(false);
+/// Who is told when something arrives: the open window, or the program itself when there is none.
+static WAKE: Mutex<Option<Wake>> = Mutex::new(None);
+static LISTENING: AtomicBool = AtomicBool::new(false);
+/// Set when the program must really end (an update is replacing it), whatever "keep running" says.
+static LEAVING: AtomicBool = AtomicBool::new(false);
+/// What a launch sends to an idle resident program to make it end.
+const QUIT_IF_IDLE: &str = "--quit-if-idle";
 
 pub const APP: &str = "Talis Files";
 /// The launcher's name.
@@ -86,9 +93,57 @@ pub fn forward(arg: &str) -> bool {
     false
 }
 
-/// The owner window listens to the other launches.
+/// This process is the user's first (the one that other launches talk to).
+pub fn is_owner() -> bool {
+    OWNER.load(Relaxed)
+}
+
+/// The program must end with its last window even if it is meant to stay running.
+pub fn leave() {
+    LEAVING.store(true, Relaxed);
+}
+
+/// Should the program stay running when its last window closes? Only the installed copy, only if chosen.
+pub fn stays_running() -> bool {
+    // `TALIS_STAY=1` stands for the option in a build that is not installed, to try it without touching the registry.
+    is_owner() && !LEAVING.load(Relaxed) && (std::env::var_os("TALIS_STAY").is_some() || installed() && background_on())
+}
+
+/// Is it chosen that Talis Files stays running in the background?
+pub fn background_on() -> bool {
+    reg_query(RUN, &["/v", BACKGROUND]).is_some()
+}
+
+/// Passes `arg` to the program that listens, once and without waiting. `true` if someone received it.
+fn tell_running(arg: &str) -> bool {
+    fs::OpenOptions::new().write(true).open(pipe_name()).is_ok_and(|mut pipe| pipe.write_all(arg.as_bytes()).is_ok())
+}
+
+/// Asks the resident program, if it has no window open, to end. Whoever has a window open is not closed.
+pub fn stop_idle() {
+    tell_running(QUIT_IF_IDLE);
+}
+
+/// Was the end asked for? Takes that request out of the inbox.
+pub fn take_quit() -> bool {
+    INBOX.lock().map(|mut inbox| {
+        let before = inbox.len();
+        inbox.retain(|text| text != QUIT_IF_IDLE);
+        inbox.len() != before
+    }).unwrap_or(false)
+}
+
+/// Is there something in the inbox that is not a request to end?
+pub fn has_launches() -> bool {
+    INBOX.lock().is_ok_and(|inbox| inbox.iter().any(|text| text != QUIT_IF_IDLE))
+}
+
+/// The owner listens to the other launches, and tells `wake` when one arrives: calling it again changes who is told.
 pub fn listen(wake: Wake) {
-    if !OWNER.load(Relaxed) {
+    if let Ok(mut current) = WAKE.lock() {
+        *current = Some(wake);
+    }
+    if !OWNER.load(Relaxed) || LISTENING.swap(true, Relaxed) {
         return;
     }
     std::thread::spawn(move || {
@@ -110,7 +165,9 @@ pub fn listen(wake: Wake) {
                 if let Ok(mut inbox) = INBOX.lock() {
                     inbox.push(text);
                 }
-                wake.ping();
+                if let Some(wake) = WAKE.lock().ok().and_then(|w| w.clone()) {
+                    wake.ping();
+                }
             }
         }
     });
@@ -184,6 +241,8 @@ pub fn installed() -> bool {
 /// What starts with the user session.
 const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const LAUNCHER: &str = "TalisFilesLauncher";
+/// Starts the program without a window, so that opening a folder does not have to start it.
+const BACKGROUND: &str = "TalisFilesBackground";
 /// The "Installed apps" entry.
 const UNINSTALL: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Talis Files";
 
@@ -237,21 +296,43 @@ pub fn update() -> io::Result<()> {
     let dir = install_dir(APP)?;
     let target = dir.join(EXE);
     fs::create_dir_all(&dir)?;
+    let (was_launcher, was_background) = (options().launcher, background_on());
     stop_launcher(EXE);
-    if source != target {
-        // One in use cannot be overwritten, but it can be set aside: that way it updates with windows open.
-        let old = dir.join("talis-files.old.exe");
-        let _ = fs::remove_file(&old);
-        let _ = fs::rename(&target, &old);
-        fs::copy(&source, &target)?;
+    stop_idle();
+    let old = dir.join("talis-files.old.exe");
+    let swapped = source != target;
+    let done = (|| {
+        if swapped {
+            replace_exe(&source, &target, &old)?;
+        }
+        let exe = target.display().to_string();
+        let entry = [("DisplayName", APP.to_owned()), ("DisplayVersion", crate::VERSION.to_owned()), ("DisplayIcon", exe.clone()), ("Publisher", APP.to_owned()), ("UninstallString", format!("\"{exe}\" --uninstall"))];
+        run_registry(entry.iter().map(|(name, value)| words(&["add", UNINSTALL, "/v", name, "/d", value, "/f"])).collect(), false)?;
+        if was_launcher {
+            start_staying({
+                let mut command = Command::new(&target);
+                command.arg("--launcher");
+                command
+            })?;
+        }
+        if was_background {
+            Command::new(&target).arg("--background").spawn()?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = &done {
+        // The previous version comes back; if there is none to bring back and the installed one is gone, the
+        // default explorer is given up so that Windows opens folders again.
+        let restored = swapped && roll_back(&target, &old);
+        if !target.is_file() {
+            let _ = run_registry(default_off_commands(), true);
+        }
+        log_failure(&dir, crate::VERSION, e, restored);
+        if restored && was_launcher {
+            let _ = Command::new(&target).arg("--launcher").spawn();
+        }
     }
-    let exe = target.display().to_string();
-    let entry = [("DisplayName", APP.to_owned()), ("DisplayVersion", crate::VERSION.to_owned()), ("DisplayIcon", exe.clone()), ("Publisher", APP.to_owned()), ("UninstallString", format!("\"{exe}\" --uninstall"))];
-    run_registry(entry.iter().map(|(name, value)| words(&["add", UNINSTALL, "/v", name, "/d", value, "/f"])).collect(), false)?;
-    if options().launcher {
-        Command::new(target).arg("--launcher").spawn()?;
-    }
-    Ok(())
+    done
 }
 
 /// What is chosen when installing and later changed in Settings. The registry is the truth.
@@ -261,6 +342,8 @@ pub struct Options {
     pub launcher: bool,
     /// The launcher takes the Windows key.
     pub windows_key: bool,
+    /// Talis Files stays running without a window, so that opening a folder is instant.
+    pub background: bool,
 }
 
 fn reg_query(key: &str, value: &[&str]) -> Option<String> {
@@ -273,13 +356,14 @@ pub fn options() -> Options {
         default_explorer: reg_query(&format!(r"{CLASSES}\Directory\shell"), &["/ve"]).is_some_and(|out| out.contains(APP)),
         launcher: reg_query(RUN, &["/v", LAUNCHER]).is_some(),
         windows_key: crate::config::Config::load(&crate::config::file()).0.launcher.windows_key,
+        background: background_on(),
     }
 }
 
 /// What is proposed when installing: what was already chosen or, from scratch, everything.
 pub fn proposed() -> Options {
     let fresh = !install_dir(APP).is_ok_and(|dir| dir.join(EXE).is_file());
-    if fresh { Options { default_explorer: true, launcher: true, windows_key: false } } else { options() }
+    if fresh { Options { default_explorer: true, launcher: true, windows_key: false, background: false } } else { options() }
 }
 
 pub fn set_default_explorer(on: bool) -> io::Result<()> {
@@ -303,6 +387,21 @@ pub fn set_windows_key(on: bool) -> io::Result<()> {
         config.launcher.windows_key = on;
         config.save(&file)?;
         crate::tray::reload_running();
+    }
+    Ok(())
+}
+
+/// Turns "keep running in the background" on or off: its start with Windows and the process itself.
+pub fn set_background(on: bool) -> io::Result<()> {
+    let target = install_dir(APP)?.join(EXE);
+    if on {
+        let autostart = format!("\"{}\" --background", target.display());
+        run_registry(vec![words(&["add", RUN, "/v", BACKGROUND, "/d", &autostart, "/f"])], false)?;
+        // If it is already running (with or without a window) the new one finds out and ends at once.
+        Command::new(target).arg("--background").spawn()?;
+    } else {
+        run_registry(vec![words(&["delete", RUN, "/v", BACKGROUND, "/f"])], true)?;
+        stop_idle();
     }
     Ok(())
 }
@@ -335,8 +434,9 @@ pub fn product() -> crate::setup::Product {
             setup::Choice { icon: Lucide::FolderOpen, title: tr("Default file explorer", "Explorador predeterminado").into(), detail: tr("Folders and Win+E open Talis Files.", "Las carpetas y Win+E abren Talis Files.").into(), on: now.default_explorer },
             setup::Choice { icon: Lucide::Search, title: LAUNCHER_NAME.into(), detail: trf!("{keys} to open programs and files. Starts with Windows.", "{keys} para abrir programas y archivos. Arranca con Windows.").into(), on: now.launcher },
             setup::Choice { icon: Lucide::LayoutGrid, title: tr("Windows key", "Tecla Windows").into(), detail: tr("Opens the launcher instead of Start.", "Abre el launcher en vez de Inicio.").into(), on: now.windows_key },
+            setup::Choice { icon: Lucide::Zap, title: tr("Keep running in the background", "Mantener en segundo plano").into(), detail: tr("Folders open instantly. Uses some memory all the time.", "Las carpetas abren al instante. Usa algo de memoria todo el tiempo.").into(), on: now.background },
         ],
-        install: |on| install(Options { default_explorer: on[0], launcher: on[1], windows_key: on[2] }),
+        install: |on| install(Options { default_explorer: on[0], launcher: on[1], windows_key: on[2], background: on[3] }),
         open: || Command::new(install_dir(APP)?.join(EXE)).spawn().map(drop),
         tip: Some(setup::Tip {
             choice: 1,
@@ -357,6 +457,7 @@ pub fn install(chosen: Options) -> io::Result<()> {
     // The launcher watches the settings folder: it is closed before bringing the data over.
     stop_launcher(EXE);
     stop_launcher(OLD_EXE);
+    stop_idle();
     migrate(&env_dir("APPDATA")?);
     migrate(&env_dir("LOCALAPPDATA")?);
     retire_old(&dir)?;
@@ -373,6 +474,7 @@ pub fn install(chosen: Options) -> io::Result<()> {
     start_menu_shortcut(APP, &target)?;
     run_registry(register_commands(&target.display().to_string(), false), false)?;
     set_default_explorer(chosen.default_explorer)?;
+    set_background(chosen.background)?;
     // The Windows key needs the launcher running.
     set_launcher(chosen.launcher || chosen.windows_key)
 }
@@ -398,7 +500,8 @@ pub fn wait_for(pid: u32) {
 /// Undoes `install`. Settings and tags are kept.
 pub fn uninstall() -> io::Result<()> {
     run_registry(unregister_commands(), true)?;
-    run_registry(vec![words(&["delete", RUN, "/v", LAUNCHER, "/f"]), words(&["delete", UNINSTALL, "/f"])], true)?;
+    run_registry(vec![words(&["delete", RUN, "/v", LAUNCHER, "/f"]), words(&["delete", RUN, "/v", BACKGROUND, "/f"]), words(&["delete", UNINSTALL, "/f"])], true)?;
+    stop_idle();
     // The key goes back to Start with the process gone; a later install does not take it again by itself.
     stop_launcher(EXE);
     let _ = set_windows_key(false);
@@ -437,6 +540,17 @@ mod tests {
         migrate(&base);
         assert!(base.join(OLD).is_dir() && base.join(APP).join("tags.txt").is_file());
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_request_to_end_is_not_taken_for_a_folder() {
+        INBOX.lock().unwrap().extend([QUIT_IF_IDLE.to_owned()]);
+        assert!(!has_launches());
+        INBOX.lock().unwrap().push(r"C:\x".to_owned());
+        assert!(has_launches() && take_quit());
+        // Only the request left; the folder stays for the window.
+        assert_eq!(take_inbox(), vec![r"C:\x".to_owned()]);
+        assert!(!take_quit());
     }
 
     #[test]

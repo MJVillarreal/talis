@@ -492,6 +492,9 @@ impl Explorer {
         let default = self.toggle("default-explorer", now.default_explorer, tr("Default file explorer", "Explorador predeterminado"), p, cx, move |this, _, cx| {
             this.set_windows(cx, system::Options { default_explorer: !now.default_explorer, ..now }, move || system::set_default_explorer(!now.default_explorer));
         });
+        let background = self.toggle("background", now.background, tr("Keep running in the background", "Mantener en segundo plano"), p, cx, move |this, _, cx| {
+            this.set_windows(cx, system::Options { background: !now.background, ..now }, move || system::set_background(!now.background));
+        });
         let launcher = self.toggle("launcher", now.launcher, system::LAUNCHER_NAME, p, cx, move |this, _, cx| {
             this.set_windows(cx, system::Options { launcher: !now.launcher, ..now }, move || system::set_launcher(!now.launcher));
         });
@@ -556,6 +559,7 @@ impl Explorer {
         Some(
             self.card("Windows", "", p)
                 .child(self.setting_row(tr("Default file explorer", "Explorador predeterminado"), tr("Folders and Win+E open Talis Files.", "Las carpetas y Win+E abren Talis Files."), default, p))
+                .child(self.setting_row(tr("Keep running in the background", "Mantener en segundo plano"), tr("Starts with Windows without a window, so folders open instantly. Uses some memory all the time.", "Arranca con Windows sin ventana, así las carpetas abren al instante. Usa algo de memoria todo el tiempo."), background, p))
                 .child(self.setting_row(system::LAUNCHER_NAME, tr("Opens programs and files from anywhere. Starts with Windows.", "Abre programas y archivos desde cualquier lado. Arranca con Windows."), launcher, p))
                 .when(now.launcher, |card| {
                     card.child(self.setting_row(tr("Launcher shortcut", "Atajo del launcher"), &also, keys, p))
@@ -643,8 +647,7 @@ impl Explorer {
             this.edit_theme(saved, window, cx);
         });
         // Half a window drawn small: sidebar, content and a button.
-        let drawing = |dark: bool, width: f32| {
-            let colors = theme::palette(dark);
+        let drawing_with = |colors: theme::Palette, width: f32| {
             let bar = |w: f32, color: u32| div().w(px(w)).h(px(4.0)).rounded(px(theme::round(2.0))).bg(rgb(color));
             div()
                 .flex()
@@ -655,6 +658,7 @@ impl Explorer {
                 .child(div().flex().flex_col().flex_none().gap(px(5.0)).w(px(28.0)).h_full().px(px(5.0)).py(px(9.0)).bg(rgb(colors.chrome)).children([16.0, 12.0, 14.0].map(|w| bar(w, colors.dim))))
                 .child(div().flex().flex_col().flex_none().items_start().gap(px(6.0)).p(px(9.0)).child(bar(38.0, colors.text)).child(bar(30.0, colors.track)).child(bar(34.0, colors.track)).child(bar(22.0, accent).h(px(9.0))))
         };
+        let drawing = |dark: bool, width: f32| drawing_with(theme::palette(dark), width);
         let mut cards = div().flex().flex_wrap().gap(px(10.0));
         for (theme_of, name) in [(config::Theme::Light, tr("Light", "Claro")), (config::Theme::Dark, tr("Dark", "Oscuro")), (config::Theme::Auto, tr("System", "Sistema"))] {
             let chosen = c.general.theme == theme_of;
@@ -682,6 +686,34 @@ impl Explorer {
                     .child(div().text_size(px(12.5)).when(chosen, |d| d.font_weight(FontWeight::SEMIBOLD)).child(name))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| this.edit_config(window, cx, |c| c.general.theme = theme_of))),
+            );
+        }
+        // How dark the dark theme is: three small drawings, like the theme ones.
+        let depth_now = theme::depth();
+        let mut depths = div().flex().flex_wrap().gap(px(10.0));
+        for (level, name) in [(0u8, tr("Standard", "Estándar")), (1, tr("Deep", "Profundo")), (2, tr("Black", "Negro"))] {
+            let chosen = depth_now == level;
+            depths = depths.child(
+                div()
+                    .id(("depth-card", usize::from(level)))
+                    .role(Role::Button)
+                    .aria_label(name)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(6.0))
+                    .p(px(6.0))
+                    .rounded(px(theme::round(10.0)))
+                    .border_2()
+                    .border_color(rgb(if chosen { accent } else { p.line }))
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .child(div().flex().child(drawing_with(theme::depth_palette(level, true), 100.0)).h(px(62.0)).rounded(px(theme::round(6.0))).overflow_hidden())
+                    .child(div().text_size(px(12.5)).when(chosen, |d| d.font_weight(FontWeight::SEMIBOLD)).child(name))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let saved = theme::set_depth(level);
+                        this.edit_theme(saved, window, cx);
+                    })),
             );
         }
         let using = theme::accent();
@@ -717,6 +749,8 @@ impl Explorer {
         self.card(tr("Theme and color", "Tema y color"), "", p)
             .child(label(tr("Theme", "Tema"), tr("System follows Windows.", "Sistema sigue al de Windows.")))
             .child(cards)
+            .child(label(tr("Dark theme level", "Nivel del tema oscuro"), tr("How dark the surfaces are. Black suits OLED screens.", "Qué tan oscuras son las superficies. Negro va bien con pantallas OLED.")))
+            .child(depths)
             .child(label(tr("Accent color", "Color de acento"), tr("Buttons, focus and icons, in the whole suite.", "Botones, foco e iconos, en toda la suite.")))
             .child(dots)
             .child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(color_name))
@@ -1375,6 +1409,17 @@ impl Explorer {
                         }
                     })),
             )
+            .child(self.small_button("report-problem", tr("Report a problem", "Informar de un problema"), Some(Lucide::Bug), p).cursor_pointer().on_click(cx.listener(|this, _, window, cx| {
+                let size = window.viewport_size();
+                let extra = [
+                    ("Window", format!("{} x {} px, scale {:.2}", f32::from(size.width), f32::from(size.height), window.scale_factor())),
+                    ("Theme", if this.dark { "dark" } else { "light" }.to_owned()),
+                    ("Language", if talis_shared::i18n::spanish() { "Spanish" } else { "English" }.to_owned()),
+                ];
+                let text = talis_shared::log::report("Talis Files", crate::VERSION, system::installed(), &extra);
+                this.app.dialog = Some(Dialog::Report(text));
+                cx.notify();
+            })))
             .child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(trf!("File: {}", "Archivo: {}", config::file().display())))
     }
 }

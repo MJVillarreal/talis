@@ -290,6 +290,8 @@ enum Dialog {
     Phone(Arc<share::Server>),
     /// The file, its hash (computed on another thread) and the one pasted to compare.
     Hash(PathBuf, Arc<Hashing>, String),
+    /// The text of a problem report, shown before anything is sent.
+    Report(String),
 }
 
 #[derive(Default)]
@@ -1354,6 +1356,10 @@ impl App {
     /// Folders other launches sent to this window: each one in a new tab.
     fn receive_opened(&mut self) {
         for text in system::take_inbox() {
+            // A request to the program itself ("--quit-if-idle"), not a folder: with a window open it does not apply.
+            if text.starts_with("--") {
+                continue;
+            }
             self.front = true;
             let mut path = PathBuf::from(text.trim().trim_matches('"'));
             let file = path.is_file().then(|| path.clone());
@@ -1754,6 +1760,11 @@ impl App {
     }
 
     fn rename_to(&mut self, path: PathBuf, name: &str) {
+        // shortcut: any running job blocks renaming a folder, not only one copying into it; refining it needs the job's destination.
+        if self.job.is_some() && path.is_dir() {
+            self.dialog = Some(Dialog::Message(tr("A copy is in progress: wait for it to finish before renaming a folder.", "Hay una copia en curso: esperá a que termine para renombrar una carpeta.").into()));
+            return;
+        }
         let result = ops::rename(&path, name);
         if result.is_ok() {
             self.tags.moved(&path, &path.with_file_name(name));
@@ -1990,10 +2001,13 @@ impl App {
                 if self.job.is_some() || !self.binning.is_empty() {
                     return;
                 }
-                *self.update.lock().unwrap() = update::State::Working;
+                *self.update.lock().unwrap() = update::State::Working(update::Stage::Downloading(0));
                 let (state, wake) = (self.update.clone(), self.wake.clone());
                 std::thread::spawn(move || {
-                    let next = match update::apply(&release) {
+                    let next = match update::apply(&release, |stage| {
+                        *state.lock().unwrap() = update::State::Working(stage);
+                        wake.ping();
+                    }) {
                         Ok(()) => update::State::Done,
                         Err(e) => update::State::Failed(release, e.to_string()),
                     };
@@ -2435,6 +2449,14 @@ impl App {
         }
         match dialog {
             Dialog::Rename(path, name) => self.rename_to(path, &name),
+            Dialog::Report(text) => {
+                // The whole report goes by the clipboard (the address of the form has a limit) and the form opens.
+                self.copy_text = Some(text.clone());
+                let url = talis_shared::log::issue_url("juanigarciadev/talis", &format!("Talis Files {}: ", VERSION), &text);
+                if let Err(e) = opener::open(url) {
+                    self.dialog = Some(Dialog::Message(trf!("Could not open the browser: {e}", "No se pudo abrir el navegador: {e}")));
+                }
+            }
             Dialog::BulkRename(paths, pattern) => {
                 let (done, errors) = ops::bulk_rename(&paths, &pattern);
                 if !done.is_empty() {
@@ -2682,6 +2704,13 @@ fn main() {
             std::process::exit(i32::from(result.is_err()));
         }
         Some("--launcher") => return launcher::run(),
+        // Resident without a window: if the program is already running there is nothing to do.
+        Some("--background") => {
+            if system::first_instance() {
+                ui::run(true);
+            }
+            return;
+        }
         // Opened by hand as TalisFiles-Setup.exe: it is the installer.
         None if exe.to_lowercase().ends_with("setup.exe") => return setup::run(system::product()),
         _ => {}
@@ -2698,7 +2727,10 @@ fn main() {
             return;
         }
     }
-    ui::run();
+    if let Some(dir) = config::file().parent() {
+        talis_shared::log::init(dir);
+    }
+    ui::run(false);
     // What was extracted from ZIPs to open or copy.
     let _ = fs::remove_dir_all(zips::temp_root());
 }
