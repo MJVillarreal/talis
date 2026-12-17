@@ -1,5 +1,24 @@
 # Talis Files
 
+## 0.3.2
+
+### Changes
+
+- Updates are signed: the program only installs a download whose minisign signature is valid, besides its SHA-256.
+- If an update fails or the new version closes at once, the previous version comes back by itself and
+  `setup-failed.log` says why. If even that fails, Windows opens folders again.
+- The Update button fills like a progress bar and says "Downloading 42%" or "Installing…".
+- Settings > About > Report a problem builds a report (version, Windows, window scale, latest errors, no file names),
+  copies it and opens the GitHub form. Failed copies, moves and renames are noted in `talis.log` without names.
+- A folder cannot be renamed while a copy is in progress.
+- Small files (up to 16 MB) are copied eight at a time, so copying many of them takes half the time: 10,000 files went
+  from 3.98 s to 1.89 s, as fast as robocopy with 16 threads. Bigger files still go one by one.
+- **Keep running in the background** (installer and Settings > Windows, off by default): Talis Files starts with Windows
+  without a window and stays running when you close the last one, so opening a folder takes about 31 ms
+  instead of 125 ms for a whole start (Windows Explorer: 279 ms). It uses about 42 MB while it waits. Turning it off, updating or uninstalling ends it.
+- A dark theme level (Standard, Deep, Black) in Settings > Appearance; Deep is now the default.
+- The launcher searches again when its list of programs finishes loading, so what was typed early is not lost.
+
 ## 0.3.1
 
 ### Changes

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="290" viewBox="0 0 980 290" role="img" aria-label="Copying 10,000 small files from C: to D:, in seconds: robocopy with 16 threads 1.89, Talis Files 1.89, Copy-Item 4.35, robocopy 4.86, the Windows Explorer engine 15.46">
+  <rect width="980" height="290" rx="16" fill="#0d1117"/>
+  <g font-family="Inter, Segoe UI, Arial, sans-serif" fill="#e6edf3">
+    <text x="32" y="40" font-size="18" font-weight="700">Copying 10,000 small files (40 MB), in seconds (shorter is better)</text>
+    <text x="32" y="86" font-size="14" fill="#9da7b3">robocopy, 16 threads</text>
+    <rect x="210" y="68" width="73" height="26" rx="6" fill="#3d3d44"/><text x="293" y="87" font-size="14" fill="#9da7b3">1.89 s</text>
+    <text x="32" y="124" font-size="14" font-weight="700">Talis Files</text>
+    <rect x="210" y="106" width="73" height="26" rx="6" fill="#0a64c8"/><text x="293" y="125" font-size="14" font-weight="600">1.89 s, 8.2 times faster than Explorer</text>
+    <text x="32" y="162" font-size="14" fill="#9da7b3">PowerShell Copy-Item</text>
+    <rect x="210" y="144" width="169" height="26" rx="6" fill="#3d3d44"/><text x="389" y="163" font-size="14" fill="#9da7b3">4.35 s</text>
+    <text x="32" y="200" font-size="14" fill="#9da7b3">robocopy</text>
+    <rect x="210" y="182" width="189" height="26" rx="6" fill="#3d3d44"/><text x="409" y="201" font-size="14" fill="#9da7b3">4.86 s</text>
+    <text x="32" y="238" font-size="14" fill="#9da7b3">Windows Explorer engine</text>
+    <rect x="210" y="220" width="600" height="26" rx="6" fill="#3d3d44"/><text x="820" y="239" font-size="14" fill="#9da7b3">15.46 s</text>
+  </g>
+</svg>

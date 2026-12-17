@@ -111,6 +111,9 @@ installed `git`, shows in list view, and a repository without changes shows noth
 - It can be turned off in Settings. No administrator permissions needed.
 
 ### Talis Launcher (`Win+Alt+Space`)
+
+![Talis Launcher searching for "dis": Discord, two Windows settings and Disk Cleanup](docs/launcher.png)
+
 - The shortcut can be changed in Settings (the Windows key, `Ctrl+Alt+Space`, `Alt+Shift+Space` or `Ctrl+Space`). There is also an
   icon next to the clock: click it to open the bar, right click to hide it.
 - A floating bar to find and open programs, Microsoft Store ones too. Arrows to choose, `Enter` to open,
@@ -167,6 +170,20 @@ Ideas for later, in no particular order:
 - [ ] **Compare folders** in split view: what is missing or changed.
 - [ ] **Join and split PDFs** from the right click menu.
 - [ ] **Command palette:** one shortcut and type any action.
+- [ ] **Folder vaults:** a folder that is an encrypted container (AES), opened with a password and closed when you are done.
+  It has to be real encryption: Windows has no password for a folder, and a lock inside Talis Files alone would not stop
+  Explorer or any other program from reading the files, so that is not offered. A lost password cannot be recovered.
+- [ ] **Open RAR without WinRAR**, with a pure-Rust reader. [rarchive](https://crates.io/crates/rarchive) is MIT
+  licensed and could be a dependency; it is young, so it needs vetting first.
+- [ ] **Convert** from the right click menu: pictures, sound, video, documents and tables into other formats.
+- [ ] **Organize rules** for a folder (by name, kind, size or age), shown in a preview and undoable, with nothing
+  deleted for good.
+- [ ] **Commands in the address bar:** type `cmd`, `wt` or `code .` there and run it in the open folder.
+- [ ] **A speed test inside the app**, so anyone can measure opening, copying and deleting on their own computer.
+- [ ] **Open and Save dialogs of other programs** drawn by Talis Files.
+- [ ] **A photos view** that lays pictures out at their own shapes, and tabs that can be pinned and named.
+- [ ] **More languages**, one translation file each, open to corrections.
+- [ ] **A Scoop bucket and winget package**, to install and update from a terminal.
 
 ## Shortcuts
 
@@ -260,6 +277,10 @@ opens a drop-down menu.
 
 - **A single window.** Opening the program again (or `talis-files.exe D:\photos`) reuses the open window and
   opens the folder in a new tab. `--new-window` forces a separate one.
+- **Keep running in the background** (installer, or Settings > Windows; off by default). The program starts with Windows
+  without a window (`talis-files.exe --background`) and stays running when you close the last one, so the next folder
+  opens in about 31 ms instead of the 125 ms of starting the program again. While it waits it uses about 42 MB. Turning the
+  option off, updating or uninstalling ends it, and so does closing the window when it is off.
 - **Install:** `talis-files.exe --install` copies it to `%LOCALAPPDATA%\Programs\Talis Files` and adds it to the
   Start menu. The default explorer and Talis Launcher stay as they were (from scratch, enabled). To update,
   repeat it with the new `.exe`. `--uninstall` removes it.
@@ -324,8 +345,23 @@ Measured on Windows 10 with a Ryzen 5 5600G, against Windows Explorer:
 
 | | Talis Files | Explorer |
 |---|-------------|----------|
-| Window visible | about 125 ms | 260-280 ms |
-| Ready to use | 217 ms | 315-327 ms |
+| Window visible, from scratch | about 125 ms | 260-280 ms |
+| Window visible, kept running in the background | 31 ms | 279 ms |
+| Ready to use (what it shows stops changing), from scratch | 199 ms | 526 ms |
+| Ready to use, kept running in the background | 72 ms | 526 ms |
+
+Copying from C: to D: (an NVMe SSD), median of three runs, against the engine Explorer uses (driven through Windows' shell
+object), robocopy and PowerShell's `Copy-Item`:
+
+| | Talis Files | Explorer's engine | robocopy | robocopy, 16 threads | Copy-Item |
+|---|--:|--:|--:|--:|--:|
+| 10,000 small files (40 MB) | **1.89 s** | 15.46 s (8.2×) | 4.86 s | 1.89 s | 4.35 s |
+| 100 files of 20 MB (2 GB) | **3.74 s** | 4.07 s | 3.81 s | 3.65 s | 3.83 s |
+| One 2 GB file | **0.86 s** | 0.98 s | 1.02 s | 0.99 s | 0.87 s |
+
+With big files every tool is limited by the disk. Small files (up to 16 MB) are copied eight at a time, which took the
+10,000-file test from 3.98 s to 1.89 s; bigger ones go one by one. To repeat it, set `TALIS_BENCH_SRC` and `TALIS_BENCH_DST` and run
+`cargo test --release -p talis-files copy_speed -- --ignored --nocapture`.
 
 Memory: 57 to 65 MB. The index of 1.3 million names loads from disk in 57 ms and answers in 5-45 ms.
 

@@ -1,6 +1,59 @@
-# Talis
+<p align="center">
+  <b>English</b> |
+  <a href="README.es.md">Español</a>
+</p>
 
-Small, fast desktop programs written in Rust, with one calm look shared by all of them.
+<img alt="Talis: small, fast desktop programs written in Rust, with one calm look shared by all of them" src="docs/banner.svg" width="100%">
+
+<p align="center">
+  <b>Small, fast desktop programs written in Rust,<br>with one calm look shared by all of them.</b><br>
+  No accounts, no ads, nothing sent anywhere. MIT licensed, every line here to read.
+</p>
+
+<p align="center">
+  <a href="https://github.com/juanigarciadev/talis/releases?q=files-v"><img alt="Latest Talis Files" src="https://img.shields.io/github/v/release/juanigarciadev/talis?filter=files-v*&label=Talis%20Files&labelColor=232326&color=0a64c8"></a>
+  <a href="https://github.com/juanigarciadev/talis/releases?q=shot-v"><img alt="Latest Talis Shot" src="https://img.shields.io/github/v/release/juanigarciadev/talis?filter=shot-v*&label=Talis%20Shot&labelColor=232326&color=0a64c8"></a>
+  <img alt="Windows 10 and later" src="https://img.shields.io/badge/Windows-10_and_later-3d3d44?labelColor=232326">
+  <img alt="Written in Rust" src="https://img.shields.io/badge/Rust-GPUI-3d3d44?labelColor=232326">
+  <a href="https://www.virustotal.com"><img alt="Every release is scanned on VirusTotal" src="https://img.shields.io/badge/VirusTotal-every_release_scanned-3d3d44?labelColor=232326"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-3d3d44?labelColor=232326"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/juanigarciadev/talis/releases/download/hub-v0.1.0/Talis.exe"><img alt="Download Talis, the portable hub" src="https://img.shields.io/badge/Download_Talis-0A64C8?style=for-the-badge&logo=windows11&logoColor=white"></a>
+  <a href="https://github.com/juanigarciadev/talis/releases/download/files-v0.3.1/TalisFiles-Setup.exe"><img alt="Download Talis Files" src="https://img.shields.io/badge/Talis_Files-232326?style=for-the-badge"></a>
+  <a href="https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.5/TalisShot-Setup.exe"><img alt="Download Talis Shot" src="https://img.shields.io/badge/Talis_Shot-232326?style=for-the-badge"></a>
+</p>
+
+> [!IMPORTANT]
+> **Get Talis only from this repository's [Releases](https://github.com/juanigarciadev/talis/releases).** An installer
+> offered anywhere else is not from this project. Every release file is signed, and the programs only install an
+> update whose signature checks out: see [Checking your installer](#checking-your-installer).
+
+> [!NOTE]
+> The installers are not signed with a code-signing certificate yet, so Windows or your antivirus may warn you the
+> first time (**More info, then Run anyway**). Each release links to its VirusTotal scan.
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <b>Calm and consistent</b><br>
+      One look for the whole suite: the same colors, type and motion, with a dark theme you can make as deep as black.
+    </td>
+    <td width="33%" valign="top">
+      <b>Yours to change</b><br>
+      Menus, toolbar, layout, shortcuts and colors are settings, and what settings cannot do lives in plain files.
+    </td>
+    <td width="33%" valign="top">
+      <b>Honest about trust</b><br>
+      Signed releases, updates that roll back if they fail, and a problem report that shows you everything before it goes anywhere.
+    </td>
+  </tr>
+</table>
+
+<img alt="Talis Files in the dark theme, showing a folder in the details list" src="docs/files-list.png" width="100%">
+
+<sub>Talis Files with its default dark theme (Settings, Appearance, lets you choose a lighter or a blacker one).</sub>
 
 ## The name
 
@@ -25,9 +78,79 @@ program that installs and updates any of the others. See [its README](apps/hub/R
 | **[Talis Shot](apps/shot/README.md)** | Screenshots you can draw on: arrows, boxes, text and covering what must not be seen. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.5/TalisShot-Setup.exe)** |
 | **[Talis Files](apps/files/README.md)** | A file explorer that replaces Windows Explorer, with tabs, previews, instant search and a launcher. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.3.1/TalisFiles-Setup.exe)** |
 
+## At a glance
+
+<table>
+  <tr>
+    <td align="center" width="25%"><h3>9×</h3>faster to open a folder, kept running in the background<br><sub>31 ms, Explorer: 279 ms (2.2× from scratch: 125 ms)</sub></td>
+    <td align="center" width="25%"><h3>7×</h3>faster to show the folder, ready to use<br><sub>72 ms in the background, Explorer: 526 ms (2.6× from scratch: 199 ms)</sub></td>
+    <td align="center" width="25%"><h3>8.2×</h3>faster copying 10,000 small files<br><sub>1.9 s, Explorer's engine: 15.5 s</sub></td>
+    <td align="center" width="25%"><h3>5 to 45 ms</h3>to search 1.3 million names<br><sub>the index loads in 57 ms</sub></td>
+  </tr>
+</table>
+
+<img alt="Copying 10,000 small files from C: to D:, in seconds: robocopy with 16 threads 1.89, Talis Files 1.89, Copy-Item 4.35, robocopy 4.86, the Windows Explorer engine 15.46" src="docs/copy.svg" width="100%">
+
+<details>
+<summary><b>Every measurement, and how it was taken</b></summary>
+
+Windows 10 on a Ryzen 5 5600G, one run of each at a time and nothing else working. Memory in use: 57 to 65 MB, and
+about 42 MB while it waits in the background.
+
+| Time until the window of a folder is visible (median of 10) | Talis Files |
+|---|--:|
+| From scratch (a new process each time) | 125 ms (2.2× faster than Explorer) |
+| Kept running in the background (optional) | **31 ms** (9× faster than Explorer) |
+| Windows Explorer, always running | 279 ms |
+
+| Time until the list stops changing, "ready to use" (median of 8) | Talis Files |
+|---|--:|
+| From scratch | 199 ms (2.6× faster than Explorer) |
+| Kept running in the background (optional) | **72 ms** (7× faster than Explorer) |
+| Windows Explorer, always running | 526 ms |
+
+
+| Copying from C: to D: (an NVMe SSD) | Talis Files | Explorer's engine | robocopy | robocopy, 16 threads | PowerShell Copy-Item |
+|---|--:|--:|--:|--:|--:|
+| 10,000 small files (40 MB) | **1.89 s** | 15.46 s (8.2×) | 4.86 s (2.6×) | 1.89 s | 4.35 s (2.3×) |
+| 100 files of 20 MB (2 GB) | **3.74 s** | 4.07 s (1.1×) | 3.81 s | 3.65 s | 3.83 s |
+| One 2 GB file | **0.86 s** | 0.98 s (1.1×) | 1.02 s | 0.99 s | 0.87 s |
+
+Median of three runs, with the files already in Windows' cache. The number in brackets is how many times slower that
+tool was than Talis Files. "Explorer's engine" is what Explorer uses to copy, driven through Windows' own shell object
+instead of the window. Both tables were taken with the current version, the same way for the three: from the moment of launching, until the
+window exists (first table) and until what it shows stops changing (second table, found by capturing the window over and
+over, with a resolution of about 25 ms).
+
+An honest reading: with big files every tool is limited by the disk, so they tie. With many small files Talis Files
+copies several at once and matches robocopy with 16 threads. Before that was added (it copied one file at a time) the
+same test took 3.98 s, twice as long. The speed of one big file or a few is the disk's, and no program improves it.
+
+You can repeat it: `TALIS_BENCH_SRC` and `TALIS_BENCH_DST` set to two folders, then
+`cargo test --release -p talis-files copy_speed -- --ignored --nocapture`.
+
+</details>
+
+<details>
+<summary><b>More of Talis Files</b></summary>
+
+<img alt="Settings, Appearance: the theme, three levels of the dark theme and the accent color" src="docs/files-appearance.png" width="100%">
+
+<sub>Settings, Appearance: light, dark or the system's, three levels of the dark one, and an accent color for the whole suite.</sub>
+
+<p align="center"><img alt="Talis Launcher searching for dis: Discord, two Windows settings and Disk Cleanup" src="docs/launcher.png" width="520"></p>
+
+<sub>Talis Launcher (`Win+Alt+Space`): programs, files and Windows settings from one box.</sub>
+
+</details>
+
 ## Roadmap
 
 Ideas for later, in no particular order. What belongs to one program is in its own README.
+
+<details>
+<summary><b>The ideas</b></summary>
+
 
 - [ ] **Linux and macOS.** Today the programs are Windows only. The interface already comes from
   [GPUI](https://crates.io/crates/gpui), which also runs on both, so the work is the code that talks to Windows.
@@ -45,6 +168,8 @@ Ideas for later, in no particular order. What belongs to one program is in its o
   With that layer, a system is a new implementation of it, not a rewrite. Talis Shot is the smaller one and goes
   first; for Talis Files the first goal would be to browse, preview and operate on files, leaving out replacing
   the system's explorer.
+
+</details>
 
 ## Installing
 
@@ -71,12 +196,23 @@ The `Hash` it prints must be the `sha256` shown next to that file in its
 [release](https://github.com/juanigarciadev/talis/releases) (upper or lower case does not matter). If it differs,
 do not run it.
 
+Every release also carries a `.minisig` signature next to the installer, made with a key that only the maintainer
+holds (its public half is in [`shared/src/update.rs`](shared/src/update.rs)). The programs check it before
+installing an update; to check one by hand, use [minisign](https://jedisct1.github.io/minisign/):
+
+```powershell
+minisign -Vm .\TalisFiles-Setup.exe -P RWRNVVm7bs+edPvyS0nENPz8ELTvNERWS7312Wh2HD04uNSdKbih90o3
+```
+
 Releases link to a [VirusTotal](https://www.virustotal.com) scan of their installer. How to report a problem, and
 what the programs change in your system, is in the [security policy](SECURITY.md).
 
 All programs speak English, or Spanish when Windows is in Spanish.
 
 ## Building from source
+
+<details>
+<summary><b>How to build it</b></summary>
 
 Developed on Windows 10 with Rust 1.100 (`x86_64-pc-windows-gnu` toolchain). No Visual Studio or Windows SDK
 needed.
@@ -90,6 +226,8 @@ needed.
 5. `cargo test --release` runs all the tests.
 
 Some programs need something else; see their README.
+
+</details>
 
 ## Contributing
 
