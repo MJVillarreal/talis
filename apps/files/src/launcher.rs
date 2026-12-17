@@ -366,6 +366,8 @@ struct Launcher {
     grow: (f32, Instant),
     /// There is something typed waiting for the index to be ready.
     query_waiting: bool,
+    /// How many programs the results were made from: when the list arrives or changes, what is typed is searched again.
+    listed: usize,
     /// The last file search ended with nothing.
     none: bool,
     /// The first row in sight, when there are more than fit.
@@ -449,10 +451,15 @@ impl Launcher {
                 }
             }),
         ];
+        // `--query=text` opens it with that typed, for screenshots (see `--show`).
+        let typed = std::env::args().find_map(|a| a.strip_prefix("--query=").map(str::to_owned)).unwrap_or_default();
+        if !typed.is_empty() {
+            input.update(cx, |input, cx| input.set_value(typed.clone(), window, cx));
+        }
         let now = Instant::now();
         let animation = if animate { 0.18 } else { 0.0 };
-        let mut launcher = Launcher { programs, thumbs, input, mode: Mode::Programs, switched: now - Duration::from_secs(1), files, search: None, wake, results: Vec::new(), selected: 0, dark, animation, opened: now, closing: None, grow: (0.0, now), query_waiting: false, none: false, first: 0, all: false, run: None, history: more::History::load(), recent: config.launcher.recent, wheel: 0.0, menu: None, _subscriptions: subscriptions };
-        launcher.find("");
+        let mut launcher = Launcher { programs, thumbs, input, mode: Mode::Programs, switched: now - Duration::from_secs(1), files, search: None, wake, results: Vec::new(), selected: 0, dark, animation, opened: now, closing: None, grow: (0.0, now), query_waiting: false, listed: 0, none: false, first: 0, all: false, run: None, history: more::History::load(), recent: config.launcher.recent, wheel: 0.0, menu: None, _subscriptions: subscriptions };
+        launcher.find(&typed);
         launcher
     }
 
@@ -856,6 +863,15 @@ impl Launcher {
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.receive(cx);
+        // The list of programs is read on another thread (about a second): what was typed before it arrived found nothing.
+        let known = self.programs.lock().unwrap().len();
+        if known != self.listed {
+            self.listed = known;
+            if self.mode == Mode::Programs {
+                let typed = self.input.read(cx).value().to_string();
+                self.find(&typed);
+            }
+        }
         let p = theme::palette(self.dark);
         // It comes in moving down and appearing; it leaves the other way round.
         let shown = match self.closing {
@@ -1090,16 +1106,23 @@ fn toggle(open: &Open, shared: &Shared, cx: &mut App) {
 }
 
 pub fn run() {
+    // `--show` opens it at once and without the shortcut or the single-instance claim: for screenshots and checking
+    // the look while the installed launcher keeps running.
+    let show = std::env::args().any(|a| a == "--show");
     // Only one: a second process could not register the combination.
-    if !system::claim("Talis Files-launcher") {
+    if !show && !system::claim("Talis Files-launcher") {
         return;
     }
-    gpui_platform::application().with_assets(gpui_kit_assets::Assets).with_quit_mode(QuitMode::Explicit).run(|cx: &mut App| {
+    gpui_platform::application().with_assets(gpui_kit_assets::Assets).with_quit_mode(QuitMode::Explicit).run(move |cx: &mut App| {
         gpui_component::init(cx);
         theme::load_fonts(cx);
         let (pressed, mut presses) = unbounded();
         let (wake, mut woken) = unbounded();
-        tray::listen(pressed);
+        if show {
+            let _ = pressed.unbounded_send(());
+        } else {
+            tray::listen(pressed);
+        }
         let programs: Programs = Arc::default();
         refresh(&programs, Wake(wake.clone()));
         let thumbs = Rc::new(RefCell::new(extras::Thumbs::new(Wake(wake.clone()))));
