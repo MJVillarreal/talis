@@ -24,7 +24,17 @@ without it.
 
 ## Features
 
+### Home, tray and preview panel
+- **Home** (first in the sidebar): your favorites, the drives with their free space and the files opened lately.
+- **Preview panel** (`Alt+P`): a large preview of the selection on the right, quick actions and its data. Its width
+  is changed by dragging its left edge.
+- **Tray**: set files aside by dropping them on its button, drag them out to any folder, or move or copy them all to
+  the folder you are in. Its height is changed by dragging its top edge.
+- **Properties**: rename in the window, open, copy the path, check the SHA-256 and mark a file read only or hidden.
+
 ### Navigation
+- **New tab** asks where to go: recent folders, places, a path or a folder inside the current one. **Workspaces**
+  save the open tabs under a name.
 - Tabs (middle click closes them; drag them to reorder, or release outside the window to open a new one), back
   and forward history, go up a level.
 - **Recent** in the sidebar: the last files opened, also from other programs. Right click removes it, and right
@@ -146,6 +156,9 @@ HEIC and AVIF are not supported.
 
 Ideas for later, in no particular order:
 
+- [ ] **SFTP** locations next to shared folders and WebDAV.
+- [ ] **Search filters typed in the box** (`kind:image`, `>100mb`) as well as clicked.
+- [ ] **Move the tray and the workspaces button** from the layout editor.
 - [ ] **Rooms:** connect two computers with Talis Files by a code and send files between them.
 - [ ] **Duplicate finder**, to free space, next to Analyze space.
 - [ ] **Signed installers** (SignPath Foundation), so Windows trusts them.
@@ -222,10 +235,21 @@ terminal = "ctrl+shift+t"
 items = ["open", "-", "cmd:terminal", "-", "copy", "delete", "windows"]
 ```
 
+### Network locations
+Paste an address in "Network location" (sidebar, under Drives) and Talis tells whether it is a shared folder
+(`\\nas\photos`) or a WebDAV server (`https://cloud.example.com/dav`), picks a free drive letter and connects
+through Windows, with your account or another one. SFTP is not supported yet.
+
+### Search filters
+While searching, or in a list of results, filters for **kind**, **size** and **date** narrow what is listed; each one
+opens a drop-down menu.
+
 ### Make it yours
 
-- **Layout and look**, in Settings: which sidebar sections and navigation buttons show and in what order, and the
-  status bar.
+- **Layout editor**: the pencil in the title bar turns the window into an editor. Drag the sidebar sections and the
+  buttons of the rows above and below the list where you want them, also from one row to another; take out what
+  you do not use and add it back from what was left out. The sidebar can go on the right and its width is changed
+  by dragging its edge.
 - **Theme and color**, in Settings: light, dark or system, an accent color (yours too) and acrylic bars.
 - **Theme file**, `%APPDATA%\Talis\theme.toml`, for the whole suite: colors, font, corners and row height.
 - Both folders are plain text and documented in [CUSTOMIZING.md](../../shared/assets/CUSTOMIZING.md) (copied next

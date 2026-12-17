@@ -12,6 +12,19 @@ animations. What follows describes what is in the code; if something changes, ch
 4. **What is pressed has a name:** `Role::Button` and `aria_label`; an icon-only button also has a description.
 5. **"No animations" is respected** (from Windows or Settings): the duration becomes 0.
 
+## Window
+
+One `chrome` background for the title bar and the sidebar, with the content in a `surface` panel inside it (large
+radius, 1 px `line` border, 8 px margin). The title bar holds the collapse button, the search box in the middle and
+the window buttons. The tabs have their own row over the panel, with "+" and, on the right, the workspaces; with
+many tabs they narrow so that all stay in sight. "+" asks where to go before opening (a centered list: typed path or
+name, Enter for the picked row). Settings sits at the bottom of the sidebar, which collapses to a 52 wide strip of
+icons (drives show their letter; names go to tooltips). The pencil next to it turns the window into the layout
+editor: the sidebar and the rows of buttons become dashed zones whose pieces are dragged (36 px squares with a
+small × at the corner), and the middle shows what is left out, the window switches and "Done".
+
+The preview panel (right, 300 wide by default), the tray (strip above the status bar, 96 high by default) and the sidebar take their size from a 6 px edge that is dragged and shows a `line` color on hover; opening and closing glide in about a second with the animation setting. Search filters are rounded chips under the toolbar that open a `chrome` drop-down with a check on the current option. The panel starts with a thin row of navigation, path and view buttons, without boxes around them.
+
 ## Color
 
 | Token | Dark | Light | Use |

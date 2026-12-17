@@ -1,5 +1,41 @@
 # Talis Files
 
+## 0.3.0
+
+### Features
+
+- Dragged files follow the pointer as a small heap of their thumbnails, with how many there are.
+- Customize the layout: the pencil in the title bar turns the window into an editor. Drag the sidebar sections and
+  the buttons of the rows above and below the list where you want them, also from one row to another, take out
+  what you do not use and add it back from what was left out.
+- Network locations: paste an address in the sidebar's "Network location" and Talis tells whether it is a shared folder or a
+  WebDAV server, picks a free drive letter and connects through Windows. The account is only asked for when the one of the
+  session is not enough.
+- Filters for kind, size and date over the list while searching or browsing results: each chip opens a drop-down menu, and "Clear"
+  removes them all.
+- The sidebar can go on the right (in the layout editor) and its width is changed by dragging its edge, and so is the width of the preview panel.
+- A home page: your favorites, the drives with their space, and the files opened lately.
+- A preview panel on the right (Alt+P): a large preview of the selection, quick actions and its data.
+- A tray to set files aside: drop them on its button, drag them out to any folder, or move or copy them all
+  to the folder you are in. "Add to the tray" can go in the context menu.
+- The sidebar collapses to its icons.
+- A new tab asks where to go: recent folders, places, a path, or a folder inside the current one.
+- Workspaces: save the open tabs under a name and open them again.
+- Each drive in the sidebar shows its free space.
+- A new Properties window: rename there, open, copy the path or check the SHA-256, and mark a file as read only
+  or hidden.
+
+### Changes
+
+- A new frame: one background around a rounded panel, with the search box in the middle of the title bar, the tabs on their own row and
+  Settings at the bottom of the sidebar.
+- Many tabs narrow to stay in sight.
+- Settings is split into sections, listed on the left.
+
+### Fixes
+
+- The list's scroll bar sits at the edge of the panel.
+
 ## 0.2.2
 
 ### Security
