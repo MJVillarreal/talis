@@ -8,6 +8,7 @@ version="${2:?missing version, e.g. 0.2.0}"
 case "$app" in
     files) name="Talis Files"; setup=TalisFiles-Setup.exe ;;
     shot) name="Talis Shot"; setup=TalisShot-Setup.exe ;;
+    replay) name="Talis Replay"; setup=TalisReplay-Setup.exe ;;
     hub) name="Talis"; setup=Talis.exe ;;
     *) echo "unknown program: $app"; exit 1 ;;
 esac
