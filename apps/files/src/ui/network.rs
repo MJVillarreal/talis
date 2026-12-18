@@ -232,7 +232,7 @@ impl Explorer {
             .child(dim(tr("Paste the address: Talis tells what it is. It becomes a drive that every program can use.", "Pegá la dirección: Talis reconoce qué es. Queda como una unidad que usan todos los programas.")))
             .child(body)
             .child(div().flex().justify_end().gap(px(8.0)).pt(px(6.0)).child(cancel).child(connect));
-        let (veil, panel) = self.popup("net-veil", 500.0, opened, None, p, panel);
+        let (veil, panel) = popup("net-veil", 500.0, opened, None, p, panel);
         let veil = veil
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.net = None;

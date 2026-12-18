@@ -1,6 +1,7 @@
 //! The interface, drawn with GPUI. The logic is in `main.rs`.
 
 use crate::i18n::{tr, trf};
+use talis_shared::modal::{pill, popup};
 use std::{
     cell::Cell, rc::Rc, sync::atomic::Ordering::Relaxed};
 
@@ -525,24 +526,6 @@ fn qr_view(code: [[bool; crate::qr::SIZE]; crate::qr::SIZE]) -> impl IntoElement
         },
     )
     .size(side)
-}
-
-/// Button with text.
-fn pill(id: &'static str, label: &'static str, fill: u32, color: u32) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .flex()
-        .items_center()
-        .h(px(30.0))
-        .px(px(16.0))
-        .rounded(px(theme::round(8.0)))
-        .bg(rgb(fill))
-        .text_color(rgb(color))
-        .font_weight(FontWeight::MEDIUM)
-        .hover(|s| s.opacity(0.85))
-        .child(label)
 }
 
 /// A Windows menu command: 15 px icon and 8 of gap (measured: that way its text aligns with that of
@@ -1906,10 +1889,8 @@ impl Explorer {
                 })
         };
         // Lucide drawings do not fill their box equally (the X, only half): the size evens them out.
-        // Windows draws "restore" with the front square at the bottom left: Lucide's copy, mirrored.
-        const RESTORE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="2" y="8" rx="2"/><path d="M8 4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2"/></svg>"#;
         let maximize = match window.is_maximized() {
-            true => div().child(gpui::svg().data(RESTORE).size(px(13.0)).text_color(rgb(p.text))),
+            true => div().child(gpui::svg().data(theme::RESTORE).size(px(13.0)).text_color(rgb(p.text))),
             false => lucide(Lucide::Square, 13.0),
         };
         div()
@@ -3554,41 +3535,6 @@ impl Explorer {
         )
     }
 
-    /// Dimmed background and a panel that comes in rising and leaves going down.
-    fn popup(&self, id: &'static str, width: f32, opening: f32, closing: Option<f32>, p: &Palette, panel: Div) -> (Stateful<Div>, Div) {
-        const DROP: f32 = 90.0;
-        let (drop, opacity) = match closing {
-            Some(t) => (DROP * t * t, 1.0 - t),
-            // The fade ends well before the movement.
-            None => (DROP * (1.0 - opening).powi(3), (opening * 2.5).min(1.0)),
-        };
-        let veil = div()
-            .id(id)
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .occlude()
-            .bg(gpui::black().opacity(0.39 * opacity));
-        let panel = panel
-            .relative()
-            .top(px(drop))
-            .opacity(opacity)
-            .flex()
-            .flex_col()
-            .w(px(width))
-            .p(px(18.0))
-            .rounded(px(theme::round(14.0)))
-            .bg(rgb(p.chrome))
-            .border_1()
-            .border_color(rgb(p.line))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        (veil, panel)
-    }
-
     fn dialog_view(&mut self, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let closed_at = if self.app.dialog.is_some() {
             self.app.fading = None;
@@ -3751,7 +3697,7 @@ impl Explorer {
             .child(body)
             .child(buttons);
         let width = if matches!(dialog, Dialog::Properties(..) | Dialog::Report(_)) { 520.0 } else { 420.0 };
-        let (veil, panel) = self.popup("dialog-veil", width, opening, closing, p, panel);
+        let (veil, panel) = popup("dialog-veil", width, opening, closing, p, panel);
         let veil = veil
             .on_mouse_down(
                 MouseButton::Left,
@@ -4194,7 +4140,7 @@ impl Explorer {
             head = head.child(div().flex_none().text_size(px(12.5)).text_color(rgb(p.dim)).child(label));
         }
         let panel = div().child(head).child(body.child(inner));
-        let (veil, panel) = self.popup("view-veil", aw + 38.0, opening, closing, p, panel);
+        let (veil, panel) = popup("view-veil", aw + 38.0, opening, closing, p, panel);
         let release = |this: &mut Self, _: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
             if this.seeking.take().is_some()
                 && let Some(Shown::Media(_, Some(player))) = this.app.quick.as_ref().map(|q| &q.shown)

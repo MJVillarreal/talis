@@ -295,7 +295,7 @@ impl Explorer {
         let panel = panel
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_pick(false, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_pick(true, cx)));
-        let (veil, panel) = self.popup("finder-veil", if workspaces { 460.0 } else { 600.0 }, opening, None, p, panel);
+        let (veil, panel) = popup("finder-veil", if workspaces { 460.0 } else { 600.0 }, opening, None, p, panel);
         let veil = veil
             .on_mouse_down(
                 MouseButton::Left,
