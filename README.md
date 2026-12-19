@@ -77,6 +77,23 @@ program that installs and updates any of the others. See [its README](apps/hub/R
 |---------|------------|---------|--------|
 | **[Talis Shot](apps/shot/README.md)** | Screenshots you can draw on: arrows, boxes, text and covering what must not be seen. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.5/TalisShot-Setup.exe)** |
 | **[Talis Files](apps/files/README.md)** | A file explorer that replaces Windows Explorer, with tabs, previews, instant search and a launcher. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.3.1/TalisFiles-Setup.exe)** |
+| **[Talis Replay](apps/replay/README.md)** | Saves what just happened on screen. PC, Discord and microphone stay apart, so you can [take one out after saving](#talis-replay-fix-the-sound-after-the-clip). | Windows 10 (2004) and later, with a graphics card that encodes H.264 | No installer yet: [build it from source](#building-from-source) |
+
+## Talis Replay: fix the sound after the clip
+
+A great play with someone talking over it, or your own microphone picking up what it should not: with most of the
+sound mixed into one, the clip is lost. Replay keeps **PC sound, Discord and your microphone as separate tracks**, so
+you decide what is heard **after** saving.
+
+1. Press **Ctrl+Alt+S** to keep the last seconds.
+2. In the clip, open **⋯ → Edit audio** and leave only what you want: PC sound, Discord, microphone.
+3. **Save a copy like this.** The original stays as it was, and the picture is copied as it is, with no loss of quality.
+
+The clip plays anywhere with everything mixed, and a video editor also finds each track on its own. Separate tracks
+are on by default; Discord gets its own when it is open while you record.
+
+It also records on demand with pause, cuts clips, makes a copy small enough for Discord, and records any of your
+monitors. More in [its README](apps/replay/README.md).
 
 ## At a glance
 

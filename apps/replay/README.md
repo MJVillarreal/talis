@@ -3,6 +3,12 @@
 Save what just happened on screen. It keeps the last seconds in memory and writes them to an MP4 when you press
 **Ctrl+Alt+S**. The graphics card does the encoding.
 
+## Fix the sound after the clip
+
+PC sound, Discord and microphone are kept as separate tracks. In a clip, **⋯ → Edit audio** leaves only what you
+choose and saves a copy: the original stays, and the picture is copied without loss. Players hear everything mixed,
+and a video editor also finds each track. Discord gets its own track when it is open while you record.
+
 ## Capture
 
 - Save 30 s to 5 min, with a second shortcut for another length.
@@ -10,7 +16,6 @@ Save what just happened on screen. It keeps the last seconds in memory and write
   and the sound.
 - While recording, the icon next to the clock shows a blinking red dot, and a click on it stops the recording.
   Windows hides new icons behind the arrow: drag it out once to keep it in sight.
-- PC sound, Discord and microphone in separate tracks: remove any of them later.
 - On PCs with several monitors, choose which one to record, also one that is turned or plugged into the
   processor's own graphics.
 
