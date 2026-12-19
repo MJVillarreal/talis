@@ -229,7 +229,7 @@ impl Explorer {
             .flex_col()
             .gap(px(12.0))
             .child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).child(tr("Connect to a network location", "Conectar a una ubicación de red")))
-            .child(dim(tr("Paste the address: Talis tells what it is. It becomes a drive that every program can use.", "Pegá la dirección: Talis reconoce qué es. Queda como una unidad que usan todos los programas.")))
+            .child(dim(tr("Paste the address: Talis tells what it is. It becomes a drive that every program can use.", "Talis reconoce qué es cualquier dirección que pegues. Queda como una unidad que usan todos los programas.")))
             .child(body)
             .child(div().flex().justify_end().gap(px(8.0)).pt(px(6.0)).child(cancel).child(connect));
         let (veil, panel) = popup("net-veil", 500.0, opened, None, p, panel);

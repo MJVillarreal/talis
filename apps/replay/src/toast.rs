@@ -194,7 +194,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
 pub fn show(clip: Option<PathBuf>, corner: u32) {
     let (title, detail) = match &clip {
         Some(_) => (tr("Clip saved", "Clip guardado"), tr("Click to open it", "Clic para abrirlo")),
-        None => (tr("The clip could not be saved", "No se pudo guardar el clip"), tr("Try again in a few seconds", "Probá de nuevo en unos segundos")),
+        None => (tr("The clip could not be saved", "No se pudo guardar el clip"), tr("Try again in a few seconds", "Se puede volver a probar en unos segundos")),
     };
     note(title, detail, clip, corner);
 }

@@ -10,7 +10,6 @@ mod export;
 mod game;
 mod install;
 mod library;
-mod player;
 mod pointer;
 mod save;
 mod select;
@@ -349,7 +348,7 @@ fn message(text: &str) {
 fn update_now(window: HWND) {
     // The installer it downloads closes this process.
     if RECORDING.load(Relaxed) {
-        return message(tr("Stop the recording before updating.", "Frená la grabación antes de actualizar."));
+        return message(tr("Stop the recording before updating.", "Hay que detener la grabación antes de actualizar."));
     }
     if UPDATING.swap(true, Relaxed) {
         return;
@@ -363,7 +362,7 @@ fn update_now(window: HWND) {
                     message(&e.to_string());
                 }
             }
-            Ok(None) => message(&trf!("You have the latest version ({}).", "Ya tenés la última versión ({}).", RELEASES.version)),
+            Ok(None) => message(&trf!("You have the latest version ({}).", "Ya está instalada la última versión ({}).", RELEASES.version)),
             Err(e) => message(&e.to_string()),
         }
         UPDATING.store(false, Relaxed);

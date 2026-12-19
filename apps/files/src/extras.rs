@@ -229,7 +229,7 @@ pub fn shell_icon(path: &Path) -> Option<Arc<RenderImage>> {
     }
 }
 
-/// What mpv plays. No `.ts`: it is almost always code.
+/// What is tried with the player; which of these play depends on the codecs Windows has. No `.ts`: it is almost always code.
 fn is_media(path: &Path) -> bool {
     matches!(
         kind(path).as_str(),

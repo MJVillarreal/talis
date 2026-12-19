@@ -287,7 +287,7 @@ impl Explorer {
                 let id = new.id.clone();
                 this.edit_config(window, cx, move |c| add_item(c, &id, list, end));
             }))
-            .when(ids.is_empty(), |s| s.child(tr("Drop here", "Soltá acá")));
+            .when(ids.is_empty(), |s| s.child(tr("Drop here", "Soltar aquí")));
         zone.child(slot)
     }
 
@@ -453,10 +453,10 @@ impl Explorer {
                     .child(reset)
                     .child(done),
             )
-            .child(dim(tr("Drag the pieces of the sidebar and of the rows of buttons to where you want them, also from one row to another. Take out with the × what you do not use; what is left out waits here.", "Arrastrá las secciones de la barra lateral y los botones de las barras a donde quieras, también de una barra a otra. Sacá con la × lo que no uses; lo que quede afuera espera acá.")))
+            .child(dim(tr("Drag the pieces of the sidebar and of the rows of buttons to where you want them, also from one row to another. Take out with the × what you do not use; what is left out waits here.", "Las secciones de la barra lateral y los botones de las barras se pueden arrastrar a cualquier lugar, también de una barra a otra. La × quita lo que no uses; lo que quede fuera espera aquí.")))
             .child(heading(tr("Left out", "Afuera")))
             .child(shelf)
-            .child(dim(tr("Click one to add it, or drag it into place.", "Hacé clic para sumarlo, o arrastralo a su lugar.")))
+            .child(dim(tr("Click one to add it, or drag it into place.", "Un clic lo suma; también se puede arrastrar a su lugar.")))
             .child(heading(tr("Window", "Ventana")))
             .child(switches)
             .child(div().flex().items_center().justify_between().gap(px(12.0)).child(tr("Sidebar side (its width is changed by dragging its edge)", "Lado de la barra lateral (su ancho se cambia arrastrando el borde)")).child(side));

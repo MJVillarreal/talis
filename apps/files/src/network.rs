@@ -120,7 +120,7 @@ pub fn connect(remote: &str, letter: char, user: &str, password: &str, remember:
 
 fn explain(code: u32) -> String {
     match code {
-        53 | 67 | 1203 | 1222 => tr("That address was not found. Check the name and that the device is on.", "No se encontró esa dirección. Revisá el nombre y que el equipo esté encendido.").to_owned(),
+        53 | 67 | 1203 | 1222 => tr("That address was not found. Check the name and that the device is on.", "No se encontró esa dirección. Puede que el nombre esté mal o que el equipo esté apagado.").to_owned(),
         86 | 1326 => tr("The user or the password is wrong.", "El usuario o la contraseña no son correctos.").to_owned(),
         85 => tr("That drive letter is already in use.", "Esa letra de unidad ya está en uso.").to_owned(),
         1219 => tr("Windows already has a connection to that server with another user. Disconnect it first.", "Windows ya tiene una conexión a ese servidor con otro usuario. Desconectala primero.").to_owned(),

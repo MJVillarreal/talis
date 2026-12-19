@@ -6,7 +6,7 @@ use std::{
 };
 
 use talis_shared::log;
-use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
+pub use talis_shared::shortcut::keys;
 
 pub const DURATIONS: [u32; 4] = [30, 60, 120, 300];
 pub const LIMITS: [u32; 5] = [0, 5, 10, 25, 50];
@@ -168,31 +168,6 @@ impl Config {
     }
 }
 
-/// "Ctrl+Shift+S" as modifiers and virtual key. A key that types needs a modifier.
-pub fn keys(text: &str) -> Option<(u32, u32)> {
-    let mut parts: Vec<&str> = text.split('+').collect();
-    let key = parts.pop()?.to_ascii_uppercase();
-    let mut modifiers = 0;
-    for part in parts {
-        modifiers |= match part.to_ascii_lowercase().as_str() {
-            "ctrl" => MOD_CONTROL.0,
-            "alt" => MOD_ALT.0,
-            "shift" => MOD_SHIFT.0,
-            "win" => MOD_WIN.0,
-            _ => return None,
-        };
-    }
-    let function = key.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()).filter(|n| (1..=24).contains(n));
-    let vk = match function {
-        Some(n) => 0x6F + n,
-        None => match key.as_bytes() {
-            [c] if c.is_ascii_alphanumeric() && modifiers & !MOD_SHIFT.0 != 0 => u32::from(*c),
-            _ => return None,
-        },
-    };
-    Some((modifiers, vk))
-}
-
 fn file() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|data| PathBuf::from(data).join("Talis Replay").join("replay.toml"))
 }
@@ -235,7 +210,7 @@ mod tests {
 
     #[test]
     fn shortcuts_and_sizes() {
-        assert_eq!(keys("Alt+F10"), Some((MOD_ALT.0, 0x79)));
+        assert_eq!(keys("Alt+F10"), Some((1, 0x79)));
         assert_eq!(keys("F9"), Some((0, 0x78)));
         assert_eq!(keys("Shift+A"), None);
         assert_eq!(keys("Ctrl+"), None);

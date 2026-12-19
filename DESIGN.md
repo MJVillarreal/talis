@@ -24,7 +24,7 @@ A new program starts from [`shared/`](shared/src): see [Starting a program](#sta
 ## Words
 
 English by default and Spanish when Windows is in Spanish: every visible text goes through `tr(en, es)` or
-`trf!`. Spanish is the Rioplatense one (voseo). The same action has the same word and drawing everywhere:
+`trf!`. Spanish is neutral, without voseo: prefer saying what happens (impersonal or infinitive) over giving orders. The same action has the same word and drawing everywhere:
 Edit / Editar, Copy / Copiar, Rename / Renombrar, Delete / Eliminar, Save copy / Guardar copia, Cancel / Cancelar.
 
 ## Window
@@ -135,6 +135,7 @@ Reuse before creating. In `shared/src/`, for any program:
 |--------|---------------|
 | `theme` | `Palette`, depths and accents, `lucide` (icons, already centered), `round`, `font`, `load_look`, `load_fonts`, `apply`, the file and folder drawings |
 | `controls` | `toggle`, `segmented` (tabs and choices with a sliding highlight), `select` (dropdown), `animated` / `set_animated` |
+| `player` | Video and sound with Windows' media engine (`Player`), and its bar (`bar`): play, time, position and volume |
 | `modal` | `popup` (dimmed background and a panel that rises in and drops out), `pill` (its buttons) |
 | `i18n` | `tr`, `trf!`, `spanish` |
 | `setup` | The installer of the suite: `run` with a `Product`. 460 × 560; 84 badge, option rows with radius 12, 40 primary button |
@@ -149,7 +150,6 @@ those already written twice are the first to move.
 
 | Pattern | Where it is |
 |---------|-------------|
-| Player bar and sliders (position, volume) | Files (`media` in `ui.rs`), Replay (`trim.rs`): twice |
 | Context menu of its own | Files (`ui.rs`), Replay (`library.rs`): twice |
 | Confirmation before deleting | Files (`ui.rs`), Replay (`question` in `library.rs`): twice |
 | Window buttons | Files, Replay, hub: each its own |

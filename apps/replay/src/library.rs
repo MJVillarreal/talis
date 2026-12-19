@@ -938,7 +938,7 @@ impl Settings {
         let page = div().flex().flex_col().flex_1().min_h_0().child(bar);
         if shown.is_empty() {
             let why = if self.library.clips.is_empty() {
-                trf!("No clips yet. Press {} to save one.", "Todavía no hay clips. Apretá {} para guardar uno.", self.config.shortcut)
+                trf!("No clips yet. Press {} to save one.", "Todavía no hay clips. Con {} se guarda uno.", self.config.shortcut)
             } else {
                 tr("No clip has that name.", "Ningún clip tiene ese nombre.").to_owned()
             };

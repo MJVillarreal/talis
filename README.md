@@ -289,4 +289,4 @@ and links the scan in the release notes.
 - [Lucide](https://lucide.dev): ISC license.
 - GPUI (whose compiled shaders are in `build/shaders`) and
   [gpui-component](https://github.com/longbridge/gpui-kit): Apache-2.0.
-- mpv and WinRAR are separate programs with their own licenses.
+- WinRAR is a separate program with its own license.

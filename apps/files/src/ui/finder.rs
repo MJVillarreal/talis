@@ -88,7 +88,7 @@ impl Explorer {
                 finder.ready = true;
                 let (text, hint) = match finder.workspaces {
                     true => (title(&self.app.dir()), tr("Name", "Nombre")),
-                    false => (String::new(), tr("Type a folder or a path", "Escribí una carpeta o una ruta")),
+                    false => (String::new(), tr("Type a folder or a path", "Carpeta o ruta")),
                 };
                 self.find.update(cx, |s, cx| {
                     s.set_placeholder(hint, window, cx);
@@ -252,7 +252,7 @@ impl Explorer {
             div()
                 .gap(px(10.0))
                 .child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).child(tr("Workspaces", "Espacios de trabajo")))
-                .child(dim(tr("Save these tabs to come back to them later. Opening one replaces the open tabs.", "Guardá estas pestañas para volver después. Abrir un espacio reemplaza las pestañas abiertas.").to_owned()))
+                .child(dim(tr("Save these tabs to come back to them later. Opening one replaces the open tabs.", "Guardar estas pestañas permite volver después. Abrir un espacio reemplaza las pestañas abiertas.").to_owned()))
                 .child(div().flex().gap(px(8.0)).child(field).child(save))
                 .child(list)
         } else {

@@ -913,7 +913,7 @@ impl Explorer {
                 this.editing_layout = true;
                 this.act(Action::Go(PathBuf::from(HOME)), cx);
             }));
-        self.card(tr("Layout and look", "Disposición y aspecto"), tr("Drag to reorder; remove what you do not use. Colors, font and corners are in the theme file, and its folder has a guide to ask your AI agent for changes.", "Arrastrá para ordenar; quitá lo que no uses. Los colores, la fuente y los bordes están en el archivo de tema, y su carpeta trae una guía para pedirle cambios a tu agente de IA."), p)
+        self.card(tr("Layout and look", "Disposición y aspecto"), tr("Drag to reorder; remove what you do not use. Colors, font and corners are in the theme file, and its folder has a guide to ask your AI agent for changes.", "Se ordena arrastrando y puedes quitar lo que no uses. Los colores, la fuente y los bordes están en el archivo de tema, y su carpeta trae una guía para pedirle cambios a tu agente de IA."), p)
             .child(div().flex().child(edit))
             .child(self.setting_row(tr("Status bar", "Barra de estado"), "", status, p))
             .child(heading(tr("Sidebar sections", "Secciones de la barra lateral")))

@@ -10,7 +10,6 @@ mod index;
 mod launcher;
 mod network;
 mod ops;
-mod player;
 mod recent;
 mod recycle;
 mod shellmenu;
@@ -22,6 +21,7 @@ mod usage;
 mod workspaces;
 mod zips;
 
+use talis_shared::player::Player;
 use talis_shared::{i18n, qr, setup, share, theme, update};
 use i18n::{tr, trf};
 use std::{
@@ -411,9 +411,23 @@ enum Shown {
     Text(TextView),
     /// Animated image.
     Frames(Arc<RenderImage>),
-    /// The player is created when drawing, once it is known where it goes.
-    Media(PathBuf, Option<player::Player>),
+    /// `None` if Windows could not even start a player.
+    Media(Option<Film>),
     Nothing(&'static str),
+}
+
+/// Video or sound being previewed, and the last picture of it.
+struct Film {
+    player: Player,
+    picture: Option<Arc<RenderImage>>,
+}
+
+impl Film {
+    fn open(file: &Path) -> Option<Self> {
+        let mut player = Player::open(file).ok()?;
+        player.play();
+        Some(Film { player, picture: None })
+    }
 }
 
 struct Quick {
@@ -882,16 +896,6 @@ fn places(favorites: &[PathBuf]) -> Vec<(Icon, String, PathBuf)> {
     }
     list.push((Icon::Symbol(Lucide::Trash2), title(Path::new(TRASH)), PathBuf::from(TRASH)));
     list
-}
-
-fn clock(seconds: f64) -> String {
-    let total = seconds.max(0.0) as u64;
-    let (hours, minutes, seconds) = (total / 3600, total / 60 % 60, total % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
 }
 
 impl App {
@@ -1795,7 +1799,7 @@ impl App {
     fn rename_to(&mut self, path: PathBuf, name: &str) {
         // shortcut: any running job blocks renaming a folder, not only one copying into it; refining it needs the job's destination.
         if self.job.is_some() && path.is_dir() {
-            self.dialog = Some(Dialog::Message(tr("A copy is in progress: wait for it to finish before renaming a folder.", "Hay una copia en curso: esperá a que termine para renombrar una carpeta.").into()));
+            self.dialog = Some(Dialog::Message(tr("A copy is in progress: wait for it to finish before renaming a folder.", "Hay una copia en curso: para renombrar una carpeta hay que esperar a que termine.").into()));
             return;
         }
         let result = ops::rename(&path, name);
@@ -1853,6 +1857,7 @@ impl App {
             Some(Shown::Pages(pages)) => self.garbage.extend(pages),
             Some(Shown::Document(view)) => self.garbage.extend(view.pages.into_iter().flatten()),
             Some(Shown::Frames(image)) => self.garbage.push(image),
+            Some(Shown::Media(Some(film))) => self.garbage.extend(film.picture),
             _ => {}
         }
     }
@@ -1862,8 +1867,8 @@ impl App {
             && quick.closing.is_none()
         {
             quick.closing = Some(Instant::now());
-            if let Shown::Media(_, Some(player)) = &quick.shown {
-                player.pause();
+            if let Shown::Media(Some(film)) = &mut quick.shown {
+                film.player.pause();
             }
         }
     }
@@ -2319,8 +2324,8 @@ impl App {
             }
             // With a video or audio open, Space pauses; Escape closes it.
             Action::Preview => match &mut self.quick {
-                Some(quick) if quick.closing.is_none() => match &quick.shown {
-                    Shown::Media(_, Some(player)) => player.toggle(),
+                Some(quick) if quick.closing.is_none() => match &mut quick.shown {
+                    Shown::Media(Some(film)) => film.player.toggle(),
                     _ => self.close_quick(),
                 },
                 _ => {
@@ -2669,7 +2674,7 @@ impl App {
                     quick.later = Some(full);
                     Shown::Frames(still)
                 }
-                extras::Preview::Media(file) => Shown::Media(file, None),
+                extras::Preview::Media(file) => Shown::Media(Film::open(&file)),
                 extras::Preview::Nothing(why) => Shown::Nothing(why),
             };
         }

@@ -10,20 +10,20 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, AppContext as _, Bounds, Context, DispatchPhase, Div, DragMoveEvent, Empty, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, RenderImage,
-    Role, Stateful, StyledImage as _, Window, canvas, div, img, prelude::*, px, relative, rgb,
+    AnyElement, AppContext as _, Context, Div, DragMoveEvent, Empty, FontWeight, ObjectFit, RenderImage, Role, Stateful, StyledImage as _, Window, div, img,
+    prelude::*, px, relative, rgb,
 };
-use gpui_component::{Sizable as _, spinner::Spinner, tooltip::Tooltip};
+use gpui_component::{Sizable as _, spinner::Spinner};
 use talis_shared::{
     controls,
     i18n::{tr, trf},
     log,
     modal::pill,
+    player::{self, Control, Player, image_of},
     theme::{self, Lucide, Palette, lucide},
 };
 
 use crate::{export, save};
-use crate::player::Player;
 use crate::settings::Settings;
 
 /// Pictures along the timeline.
@@ -99,8 +99,6 @@ pub struct Trim {
     player: Option<Player>,
     /// While the position bar is held: whether it was playing, to go on when let go.
     held: Option<bool>,
-    /// The volume bar is being held.
-    turning: bool,
     /// The sources of sound kept apart in the clip, which of them stay, and which the player has.
     sources: Vec<String>,
     keep: Vec<bool>,
@@ -122,11 +120,6 @@ fn clock(seconds: f32) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-fn picture(frame: Option<(u32, u32, Vec<u8>)>) -> Option<Arc<RenderImage>> {
-    let (width, height, pixels) = frame?;
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_raw(width, height, pixels)?)])))
-}
-
 impl Settings {
     pub fn start_trim(&mut self, clip: PathBuf, seconds: u64, sources: Vec<String>, cx: &mut Context<Self>) {
         let end = seconds.max(1) as f32;
@@ -138,12 +131,12 @@ impl Settings {
                 player.set_volume(volume);
             }
             player
-        }), sources, heard: keep.clone(), keep, mixed: None, mixing: false, next: None, room: (0, 0), held: None, turning: false, picture: None, saving: false, failed: false });
+        }), sources, heard: keep.clone(), keep, mixed: None, mixing: false, next: None, room: (0, 0), held: None, picture: None, saving: false, failed: false });
         cx.spawn(async move |this, cx| {
             for i in 0..FRAMES {
                 let from = clip.clone();
                 let at = ((i as f32 + 0.5) * end / FRAMES as f32).floor();
-                let found = cx.background_executor().spawn(async move { picture(export::frame(&from, f64::from(at))) }).await;
+                let found = cx.background_executor().spawn(async move { image_of(export::frame(&from, f64::from(at))) }).await;
                 // Closed, or another clip: the rest is not wanted.
                 let kept = this.update(cx, |this, cx| {
                     let Some(trim) = this.library.trim.as_mut().filter(|t| t.clip == clip) else { return false };
@@ -268,7 +261,7 @@ impl Settings {
     fn take_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(trim) = self.library.trim.as_mut() else { return };
         let Some(next) = &mut trim.next else { return };
-        let new = picture(next.player.frame(trim.room));
+        let new = next.player.picture(trim.room);
         if new.is_none() && !next.player.failed() && next.since.elapsed() < Duration::from_secs(3) {
             return window.request_animation_frame();
         }
@@ -340,7 +333,7 @@ impl Settings {
         if player.playing() && (hidden || player.at() >= trim.to) {
             player.pause();
         }
-        if let Some(new) = picture(player.frame(trim.room))
+        if let Some(new) = player.picture(trim.room)
             && let Some(old) = trim.picture.replace(new)
         {
             cx.drop_image(old, Some(window));
@@ -350,146 +343,32 @@ impl Settings {
         }
     }
 
-    /// The player bar of Talis Files: play, the time, the position in the whole clip, its length and the sound,
-    /// here with how loud.
-    fn controls(&self, trim: &Trim, width: f32, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let (at, playing, muted, volume) = trim.player.as_ref().map_or((0.0, false, false, 1.0), |player| (player.at(), player.playing(), player.muted(), player.volume()));
-        let hover = p.hover;
-        let round = |id: &'static str, icon: Lucide, tip: &'static str| {
-            lucide(icon, 16.0)
-                .id(id)
-                .role(Role::Button)
-                .aria_label(tip)
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(36.0))
-                .rounded(px(theme::round(18.0)))
-                .hover(move |s| s.bg(rgb(hover)))
-                .cursor_pointer()
-                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-        };
-        let play = round("play-cut", if playing { Lucide::Pause } else { Lucide::Play }, tr("Play or pause", "Reproducir o pausar"))
-            .on_click(cx.listener(|this, _, _, cx| this.play_trim(cx)));
-        let loud = if muted { 0.0 } else { volume };
-        let icon = match loud {
-            0.0 => Lucide::VolumeX,
-            ..0.5 => Lucide::Volume1,
-            _ => Lucide::Volume2,
-        };
-        let sound = round("mute-cut", icon, tr("Mute", "Silenciar")).on_click(cx.listener(|this, _, _, cx| {
-            if let Some(player) = this.library.trim.as_mut().and_then(|t| t.player.as_mut()) {
-                player.mute();
+    /// What the player bar asks for.
+    fn control(&mut self, control: Control, cx: &mut Context<Self>) {
+        match control {
+            Control::Play => self.play_trim(cx),
+            Control::Seek(share) => {
+                let Some(trim) = self.library.trim.as_mut() else { return };
+                trim.held.get_or_insert(trim.player.as_ref().is_some_and(Player::playing));
+                let at = share * trim.length;
+                self.seek(at, cx);
+            }
+            Control::LetGo => {
+                if self.library.trim.as_mut().and_then(|t| t.held.take()) == Some(true) {
+                    self.play_trim(cx);
+                }
+            }
+            Control::Mute | Control::Volume(_) => {
+                let Some(player) = self.library.trim.as_mut().and_then(|t| t.player.as_mut()) else { return };
+                if let Control::Volume(volume) = control {
+                    player.set_volume(volume);
+                    // Kept for the next clip edited.
+                    self.library.volume = Some(volume);
+                } else {
+                    player.mute();
+                }
                 cx.notify();
             }
-        }));
-        let time = |seconds: f32| div().flex_none().w(px(60.0)).text_center().text_size(px(12.5)).text_color(rgb(p.dim)).child(clock(seconds));
-        let position = self
-            .slider("position", tr("Position", "Posición"), at / trim.length, Self::hold, Self::let_go, p, cx)
-            .flex_1();
-        let level = self.slider("volume", tr("Volume", "Volumen"), loud, Self::turn, Self::stop_turning, p, cx).flex_none().w(px(80.0));
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(14.0))
-            .w(px(width))
-            .child(play)
-            .child(time(at))
-            .child(position)
-            .child(time(trim.length))
-            .child(div().flex().flex_none().items_center().gap(px(8.0)).pr(px(6.0)).child(sound).child(level))
-    }
-
-    /// A bar with a knob at `share` of it. `set` gets where it is pressed or dragged to, and `release` the end of that.
-    #[allow(clippy::too_many_arguments)]
-    fn slider(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        share: f32,
-        set: fn(&mut Self, f32, &mut Context<Self>),
-        release: fn(&mut Self, &mut Context<Self>),
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        const KNOB: f32 = 14.0;
-        let share = share.clamp(0.0, 1.0);
-        let line = |color: u32| div().absolute().top(px(9.5)).left_0().h(px(5.0)).rounded(px(theme::round(2.5))).bg(rgb(color));
-        // The press, the move and the release are of the window: the bar is held also with the pointer off it.
-        let holder = cx.entity().downgrade();
-        let press = canvas(
-            |_, _, _| (),
-            move |bounds: Bounds<Pixels>, _, window, _| {
-                let to = move |x: Pixels| (f32::from(x - bounds.origin.x) / f32::from(bounds.size.width)).clamp(0.0, 1.0);
-                let down = holder.clone();
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble && event.button == MouseButton::Left && bounds.contains(&event.position) {
-                        let _ = down.update(cx, |this, cx| set(this, to(event.position.x), cx));
-                    }
-                });
-                let drag = holder.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble && event.dragging() {
-                        let _ = drag.update(cx, |this, cx| {
-                            let held = this.library.trim.as_ref().is_some_and(|t| if id == "volume" { t.turning } else { t.held.is_some() });
-                            if held {
-                                set(this, to(event.position.x), cx);
-                            }
-                        });
-                    }
-                });
-                let up = holder.clone();
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble {
-                        let _ = up.update(cx, release);
-                    }
-                });
-            },
-        )
-        .absolute()
-        .size_full();
-        div()
-            .id(id)
-            .role(Role::Slider)
-            .aria_label(label)
-            .relative()
-            .h(px(24.0))
-            .cursor_pointer()
-            .child(line(p.track).w_full())
-            .child(line(p.accent).w(relative(share)))
-            .child(div().absolute().top(px(5.0)).left(relative(share)).ml(px(-KNOB / 2.0)).size(px(KNOB)).rounded(px(theme::round(7.0))).bg(rgb(p.text)))
-            .child(press)
-    }
-
-    fn hold(&mut self, share: f32, cx: &mut Context<Self>) {
-        let Some(trim) = self.library.trim.as_mut() else { return };
-        trim.held.get_or_insert(trim.player.as_ref().is_some_and(Player::playing));
-        let at = share * trim.length;
-        self.seek(at, cx);
-    }
-
-    fn let_go(&mut self, cx: &mut Context<Self>) {
-        if self.library.trim.as_mut().and_then(|t| t.held.take()) == Some(true) {
-            self.play_trim(cx);
-        }
-    }
-
-    fn turn(&mut self, share: f32, cx: &mut Context<Self>) {
-        let Some(trim) = self.library.trim.as_mut() else { return };
-        trim.turning = true;
-        if let Some(player) = &mut trim.player {
-            player.set_volume(share);
-            // Kept for the next clip edited.
-            self.library.volume = Some(share);
-            cx.notify();
-        }
-    }
-
-    fn stop_turning(&mut self, _: &mut Context<Self>) {
-        if let Some(trim) = &mut self.library.trim {
-            trim.turning = false;
         }
     }
 
@@ -711,7 +590,11 @@ impl Settings {
             .items_center()
             .gap(px(12.0))
             .child(preview)
-            .child(self.controls(trim, width, p, cx))
+            .child({
+                // The length is the one the timeline has, known before the player says.
+                let shown = trim.player.as_ref().map_or_else(player::Shown::default, Player::shown);
+                player::bar(player::Shown { length: trim.length, ..shown }, width, p, window, cx, Self::control)
+            })
             .child(self.timeline(trim, width, p, cx));
         // As tall as the video, its bar and the timeline together.
         let panel = self.panel(trim, height + 130.0, p, window, cx);

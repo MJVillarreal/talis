@@ -1,7 +1,10 @@
 //! The interface, drawn with GPUI. The logic is in `main.rs`.
 
 use crate::i18n::{tr, trf};
-use talis_shared::modal::{pill, popup};
+use talis_shared::{
+    modal::{pill, popup},
+    player::{self, Control},
+};
 use std::{
     cell::Cell, rc::Rc, sync::atomic::Ordering::Relaxed};
 
@@ -10,7 +13,7 @@ use gpui::{
     AnyElement, App as Gpui, Bounds, ClickEvent, ClipboardItem, Context, Div, DragMoveEvent, Empty,
     Entity, ExternalPaths, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Role,
     ScrollStrategy, ScrollEvent, SharedString, Stateful, Subscription, TitlebarOptions,
-    UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowControlArea, WindowOptions,
+    ObjectFit, StyledImage as _, UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowControlArea, WindowOptions,
     canvas, div, img, point, prelude::*, px, rgb, size, uniform_list,
 };
 use gpui_component::{Theme, button::{Button, ButtonVariants as _}, menu::DropdownMenu as _, Sizable as _, 
@@ -370,7 +373,6 @@ struct Explorer {
     /// Widths of Name, Date and Type.
     columns: [f32; 3],
     /// Grabbed time bar: where it starts and how long it is.
-    seeking: Option<(f32, f32)>,
     dialog_focused: bool,
     dark: bool,
     animation: f32,
@@ -1096,7 +1098,6 @@ impl Explorer {
             rows: Vec::new(), targets: Rc::default(), headers: Vec::new(), tab_pressed: None,
             context: None,
             columns: [380.0, 150.0, 130.0],
-            seeking: None,
             dialog_focused: false,
             dark: true,
             animation: animation_for(&config_now),
@@ -1305,7 +1306,7 @@ impl Explorer {
         }
         self.app.finish_delete();
         if !self.app.binning.is_empty() {
-            let why = tr("Still sending to the Recycle Bin. Close again in a moment.", "Todavía estoy mandando a la Papelera. Cerrá de nuevo en un momento.");
+            let why = tr("Still sending to the Recycle Bin. Close again in a moment.", "Todavía se está enviando a la Papelera. Se puede cerrar en un momento.");
             self.app.dialog = Some(Dialog::Message(why.to_owned()));
             self.app.wake.ping();
             return false;
@@ -2165,7 +2166,7 @@ impl Explorer {
             );
         }
         if items.is_empty() {
-            chips = chips.child(div().text_color(rgb(p.dim)).child(tr("Drag files here to keep them at hand.", "Arrastrá archivos acá para tenerlos a mano.")));
+            chips = chips.child(div().text_color(rgb(p.dim)).child(tr("Drag files here to keep them at hand.", "Los archivos que arrastres aquí quedan a mano.")));
         }
         let here = !is_virtual(&self.app.dir()) && !items.is_empty();
         let mut buttons = div().flex().flex_none().items_center().gap(px(6.0));
@@ -3723,12 +3724,12 @@ impl Explorer {
                 body = body
                     .child(div().flex().justify_center().child(qr_view(server.code)))
                     .child(div().child(match server.count {
-                        1 => tr("Scan it with the phone's camera to download the file.", "Escanealo con la cámara del celular para bajar el archivo.").to_owned(),
-                        many => trf!("Scan it with the phone's camera to download {many} files.", "Escanealo con la cámara del celular para bajar {many} archivos."),
+                        1 => tr("Scan it with the phone's camera to download the file.", "Para bajar el archivo, escanea el código con la cámara del celular.").to_owned(),
+                        many => trf!("Scan it with the phone's camera to download {many} files.", "Para bajar {many} archivos, escanea el código con la cámara del celular."),
                     }))
                     .child(small(server.url.clone()))
-                    .child(small(tr("Both on the same network. Closing this stops sharing. The transfer is not encrypted: avoid public networks.", "Los dos en la misma red. Al cerrar esto se deja de compartir. La transferencia no va cifrada: evitá redes públicas.").into()))
-                    .child(small(tr("If it does not open, allow Talis Files in the Windows firewall (private networks).", "Si no abre, permití Talis Files en el firewall de Windows (redes privadas).").into()));
+                    .child(small(tr("Both on the same network. Closing this stops sharing. The transfer is not encrypted: avoid public networks.", "Los dos en la misma red. Al cerrar esto se deja de compartir. La transferencia no va cifrada: mejor no usarla en redes públicas.").into()))
+                    .child(small(tr("If it does not open, allow Talis Files in the Windows firewall (private networks).", "Si no abre, hay que permitir Talis Files en el firewall de Windows (redes privadas).").into()));
             }
             Dialog::Hash(path, hashing, pasted) => {
                 body = body.child(div().truncate().child(title(path)));
@@ -3738,7 +3739,7 @@ impl Explorer {
                     Some(Ok(hash)) => hash.clone(),
                     Some(Err(e)) => e.clone(),
                 }));
-                body = body.child(small(tr("Paste the published SHA-256:", "Pegá el SHA-256 publicado:").into())).child(field());
+                body = body.child(small(tr("Paste the published SHA-256:", "SHA-256 publicado:").into())).child(field());
                 if let (Some(Ok(hash)), false) = (computed, pasted.trim().is_empty()) {
                     let (text, color) = match ops::find_sha256(pasted) {
                         Some(expected) if expected == *hash => (tr("✓ It matches", "✓ Coincide"), p.accent),
@@ -3906,16 +3907,10 @@ impl Explorer {
         let (aw, ah) = ((vw * 0.75).round(), (vh * 0.75).round());
         let content = ah - 40.0;
         let scale = window.scale_factor();
-        let parent = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
-            Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
-            _ => 0,
-        };
         let opening = self.progress(self.app.quick.as_ref()?.opened);
         if closing.is_some() || opening < 1.0 {
             window.request_animation_frame();
         }
-        // The video window cannot fade: it appears after coming in and leaves before.
-        let settled = closing.is_none() && opening >= 1.0;
 
         let quick = self.app.quick.as_mut()?;
         let path = quick.path.clone();
@@ -3947,7 +3942,6 @@ impl Explorer {
         };
         let body = div().flex().flex_col().items_center().justify_center().w(px(aw)).h(px(content));
         let message = |text: &'static str| div().text_color(rgb(p.dim)).child(text).into_any_element();
-        let mut ended = false;
         // What leaves the page window is released later, once `quick` is no longer borrowed.
         let mut evicted: Vec<Arc<RenderImage>> = Vec::new();
         let mut page_label: Option<String> = None;
@@ -4194,46 +4188,28 @@ impl Explorer {
                     .child(div().absolute().inset_0().child(Scrollbar::vertical(&scroll)))
                     .into_any_element()
             }
-            Shown::Media(file, player) => {
-                // The panel is centered, so the video position is computed.
-                // shortcut: the panel is assumed centered with its fixed measures; measure it if that changes.
-                let left = (vw - (aw + 38.0)) / 2.0 + 19.0;
-                let top = (vh - (ah + 36.0)) / 2.0 + 19.0 + 38.0;
+            Shown::Media(film) => {
                 let video_h = content - 52.0;
-                let place = [left, top, aw, video_h].map(|v| (v * scale).round() as i32);
-                match player {
-                    Some(player) => player.place(place),
-                    None => *player = player::Player::start(parent, place, file),
-                }
-                match player {
-                    Some(player) => {
-                        let showing = player.show(settled);
-                        ended = player.finished();
-                        // The bar advances and mpv's state changes without notice.
-                        window.request_animation_frame();
-                        media(player, showing, left, aw, video_h, p, cx)
+                match film {
+                    Some(film) if !film.player.unplayable() => {
+                        if let Some(new) = film.player.picture(((aw * scale) as u32, (video_h * scale) as u32)) {
+                            evicted.extend(film.picture.replace(new));
+                        }
+                        if closing.is_none() && (film.player.playing() || film.player.waiting) {
+                            window.request_animation_frame();
+                        }
+                        media(film, aw, video_h, p, window, cx)
                     }
-                    None => message(tr("Could not start mpv", "No se pudo iniciar mpv")),
+                    _ => message(tr("No preview for this format", "No hay vista previa para este formato")),
                 }
             }
         };
         self.app.garbage.extend(evicted);
-        if ended {
-            self.app.close_quick();
-        }
         if let Some(label) = page_label {
             head = head.child(div().flex_none().text_size(px(12.5)).text_color(rgb(p.dim)).child(label));
         }
         let panel = div().child(head).child(body.child(inner));
         let (veil, panel) = popup("view-veil", aw + 38.0, opening, closing, p, panel);
-        let release = |this: &mut Self, _: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
-            if this.seeking.take().is_some()
-                && let Some(Shown::Media(_, Some(player))) = this.app.quick.as_ref().map(|q| &q.shown)
-            {
-                player.grab(false);
-                cx.notify();
-            }
-        };
         let veil = veil
             .on_mouse_down(
                 MouseButton::Left,
@@ -4242,126 +4218,48 @@ impl Explorer {
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, _| this.seek_to(f32::from(e.position.x))))
-            .on_mouse_up(MouseButton::Left, cx.listener(release))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(release))
             .child(panel);
         Some(veil.into_any_element())
     }
 
-    /// Takes the video to the point of the bar at `x`.
-    fn seek_to(&mut self, x: f32) {
-        if let Some((left, width)) = self.seeking
-            && let Some(Shown::Media(_, Some(player))) = self.app.quick.as_ref().map(|q| &q.shown)
-        {
-            let part = ((x - left) / width).clamp(0.0, 1.0);
-            player.seek(f64::from(part) * player.state().duration);
-        }
-    }
 }
 
-/// Video and player bar: pause, timeline and sound. Clicking the video also pauses.
-fn media(
-    player: &player::Player,
-    showing: bool,
-    left: f32,
-    width: f32,
-    video_h: f32,
-    p: &Palette,
-    cx: &mut Context<Explorer>,
-) -> AnyElement {
-    const BUTTON: f32 = 36.0;
-    const CLOCK: f32 = 60.0;
-    const GAP: f32 = 14.0;
-    let now = player.state();
-    let track = (width - 2.0 * (BUTTON + CLOCK) - 4.0 * GAP).max(60.0);
-    let start = left + BUTTON + CLOCK + 2.0 * GAP;
-    let part = (now.time / now.duration.max(0.001)).clamp(0.0, 1.0) as f32;
-
-    fn with_player(this: &mut Explorer, act: impl FnOnce(&player::Player)) {
-        if let Some(Shown::Media(_, Some(player))) = this.app.quick.as_ref().map(|q| &q.shown) {
-            act(player);
+/// Video and player bar. Clicking the video also pauses.
+fn media(film: &Film, width: f32, video_h: f32, p: &Palette, window: &mut Window, cx: &mut Context<Explorer>) -> AnyElement {
+    fn control(this: &mut Explorer, control: Control, cx: &mut Context<Explorer>) {
+        let Some(Shown::Media(Some(film))) = this.app.quick.as_mut().map(|q| &mut q.shown) else {
+            return;
+        };
+        match control {
+            Control::Play => film.player.toggle(),
+            Control::Mute => film.player.mute(),
+            Control::Seek(share) => film.player.grab(share),
+            Control::LetGo => film.player.release(),
+            Control::Volume(volume) => film.player.set_volume(volume),
         }
+        cx.notify();
     }
-    let round = |id: &'static str, icon: Lucide, tip: &'static str| {
-        icon_button(id, icon, tip, true, p).size(px(BUTTON)).rounded(px(BUTTON / 2.0))
-    };
-    let time = |seconds| {
-        div().flex_none().w(px(CLOCK)).text_center().text_size(px(12.5)).text_color(rgb(p.dim)).child(clock(seconds))
-    };
     let video = div()
         .id("video")
-        .w(px(width))
-        .h(px(video_h))
         .flex()
         .items_center()
         .justify_center()
-        .when(!showing, |v| {
-            v.bg(gpui::black())
-                // The video background is black in both themes.
-                .text_color(rgb(theme::palette(true).dim))
-                .when(!now.ready, |v| v.child(tr("Loading…", "Cargando…")))
+        .w(px(width))
+        .h(px(video_h))
+        // The video background is black in both themes.
+        .bg(gpui::black())
+        .text_color(rgb(theme::palette(true).dim))
+        .cursor_pointer()
+        .map(|video| match &film.picture {
+            Some(picture) => video.child(img(picture.clone()).size_full().object_fit(ObjectFit::Contain)),
+            None if film.player.duration() == 0.0 => video.child(tr("Loading…", "Cargando…")),
+            // Only sound: nothing to look at.
+            None if !film.player.has_picture() => video.child(lucide(Lucide::Music, 48.0)),
+            None => video,
         })
-        .on_click(cx.listener(|this, _, _, _| with_player(this, player::Player::toggle)));
-    let line = |w: f32, color: u32| {
-        div().absolute().top(px(9.5)).left_0().w(px(w)).h(px(5.0)).rounded(px(theme::round(2.5))).bg(rgb(color))
-    };
-    let timeline = div()
-        .id("timeline")
-        .role(Role::Slider)
-        .aria_label(tr("Position", "Posición"))
-        .relative()
-        .flex_none()
-        .w(px(track))
-        .h(px(24.0))
-        .child(line(track, p.track))
-        .child(line(track * part, p.accent))
-        .child(
-            div()
-                .absolute()
-                .top(px(5.0))
-                .left(px(track * part - 7.0))
-                .size(px(14.0))
-                .rounded(px(theme::round(7.0)))
-                .bg(rgb(p.text)),
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
-                this.seeking = Some((start, track));
-                with_player(this, |player| player.grab(true));
-                this.seek_to(f32::from(e.position.x));
-                cx.notify();
-            }),
-        );
-    let play = if now.paused { Lucide::Play } else { Lucide::Pause };
-    let sound = if now.muted { Lucide::VolumeX } else { Lucide::Volume2 };
-    div()
-        .flex()
-        .flex_col()
-        .child(video)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(GAP))
-                .pt(px(12.0))
-                .h(px(52.0))
-                .child(
-                    round("play", play, tr("Play or pause", "Reproducir o pausar"))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, _| with_player(this, player::Player::toggle))),
-                )
-                .child(time(now.time))
-                .child(timeline)
-                .child(time(now.duration))
-                .child(
-                    round("mute", sound, tr("Mute", "Silenciar"))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, _| with_player(this, player::Player::mute))),
-                ),
-        )
-        .into_any_element()
+        .on_click(cx.listener(|this, _, _, cx| control(this, Control::Play, cx)));
+    let bar = player::bar(film.player.shown(), width, p, window, cx, control);
+    div().flex().flex_col().child(video).child(div().flex().items_center().pt(px(12.0)).h(px(52.0)).child(bar)).into_any_element()
 }
 
 impl Render for Explorer {

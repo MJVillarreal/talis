@@ -255,7 +255,7 @@ impl Settings {
         let text = which.of(&mut c).clone();
         let text_is_empty = text.is_empty();
         let label: SharedString = match () {
-            _ if self.capturing == Some(which) => tr("Press the keys…", "Apretá las teclas…").into(),
+            _ if self.capturing == Some(which) => tr("Press the keys…", "Esperando las teclas…").into(),
             _ if text.is_empty() => tr("Off", "Sin atajo").into(),
             _ => text.into(),
         };

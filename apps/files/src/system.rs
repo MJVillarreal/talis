@@ -267,8 +267,8 @@ fn migrate(base: &Path) {
     }
 }
 
-/// Removes the installation with the previous name, if any, keeping its data and its mpv.
-fn retire_old(dir: &Path) -> io::Result<()> {
+/// Removes the installation with the previous name, if any, keeping its data.
+fn retire_old() -> io::Result<()> {
     let old = install_dir(OLD)?;
     if !old.exists() {
         return Ok(());
@@ -282,9 +282,6 @@ fn retire_old(dir: &Path) -> io::Result<()> {
     commands.push(words(&["delete", &UNINSTALL.replace(APP, OLD), "/f"]));
     run_registry(commands, true)?;
     let _ = fs::remove_file(start_menu_link(OLD)?);
-    if !dir.join("mpv").exists() {
-        let _ = fs::rename(old.join("mpv"), dir.join("mpv"));
-    }
     // With an old window open the .exe stays in use: harmless.
     let _ = fs::remove_dir_all(old);
     Ok(())
@@ -448,9 +445,8 @@ pub fn product() -> crate::setup::Product {
     }
 }
 
-/// Installs: the program (and mpv, if present), the Start menu, "Open in" and what was chosen.
+/// Installs: the program, the Start menu, "Open in" and what was chosen.
 pub fn install(chosen: Options) -> io::Result<()> {
-    let source = std::env::current_exe()?;
     let dir = install_dir(APP)?;
     let target = dir.join(EXE);
     fs::create_dir_all(&dir)?;
@@ -460,16 +456,9 @@ pub fn install(chosen: Options) -> io::Result<()> {
     stop_idle();
     migrate(&env_dir("APPDATA")?);
     migrate(&env_dir("LOCALAPPDATA")?);
-    retire_old(&dir)?;
+    retire_old()?;
     // Before the launcher starts: it reads it then.
     set_windows_key(chosen.windows_key)?;
-    // mpv is next to the executable or at the project root (two levels above target\release).
-    let mpv = source.ancestors().skip(1).take(3).map(|a| a.join(r"mpv\mpv.exe")).find(|p| p.is_file());
-    let installed_mpv = dir.join(r"mpv\mpv.exe");
-    if let Some(mpv) = mpv.filter(|m| *m != installed_mpv) {
-        fs::create_dir_all(dir.join("mpv"))?;
-        fs::copy(mpv, installed_mpv)?;
-    }
     update()?;
     start_menu_shortcut(APP, &target)?;
     run_registry(register_commands(&target.display().to_string(), false), false)?;
