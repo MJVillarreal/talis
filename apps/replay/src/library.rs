@@ -5,7 +5,7 @@ use std::{
     os::windows::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use gpui::{Anchor, AppContext as _, Deferred, Pixels, Point, anchored, deferred, ClickEvent, Context, Div, Empty, Entity, MouseDownEvent, MouseUpEvent, Subscription, FontWeight, MouseButton, ObjectFit, RenderImage, Role, Stateful, StyledImage as _, PathBuilder, Window, canvas, div, img, point, prelude::*, px, rgb, uniform_list};
@@ -62,6 +62,8 @@ fn fit(width: f32) -> (usize, f32) {
     let columns = (((room + GAP) / (CARD + GAP)) as usize).max(1);
     (columns, ((room - (columns - 1) as f32 * GAP) / columns as f32).floor())
 }
+/// Discord's mark, unchanged, to say where the copy is for. Drawing from Simple Icons (CC0); the mark is Discord's.
+const DISCORD: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg>"#;
 // The times of a deleted row in Talis Files.
 const SLIDE: f32 = 0.22;
 const COLLAPSE: f32 = 0.18;
@@ -140,6 +142,8 @@ pub struct Library {
     exporting: Option<PathBuf>,
     /// How the last export went: the clip, and whether its copy is on the clipboard.
     exported: Option<(PathBuf, bool)>,
+    /// Which message of those is on screen, so that an older one's time does not take a newer one away.
+    told: u32,
     /// The clips on their way out, before going to the Recycle Bin.
     pub leaving: Option<(Vec<PathBuf>, Instant)>,
     /// What the question on screen would remove.
@@ -499,7 +503,7 @@ impl Settings {
             .relative()
             .top(px(RISE * away))
             .opacity(1.0 - away)
-            .w(px(230.0))
+            .w(px(270.0))
             .flex()
             .flex_col()
             .p(px(4.0))
@@ -526,12 +530,12 @@ impl Settings {
         ]
     }
 
-    fn row(&self, id: (&'static str, usize), icon: Lucide, label: &'static str, destructive: bool, p: &Palette) -> Stateful<Div> {
+    fn row(&self, id: (&'static str, usize), icon: impl IntoElement, label: String, destructive: bool, p: &Palette) -> Stateful<Div> {
         let (over, ink) = if destructive { (p.danger_fill, p.on_accent) } else { (p.hover, p.text) };
         div()
             .id(id)
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(label.clone())
             .flex()
             .flex_none()
             .items_center()
@@ -544,28 +548,34 @@ impl Settings {
             .hover(move |s| s.bg(rgb(over)).text_color(rgb(ink)))
             .cursor_pointer()
             // The icon takes the color of the row.
-            .child(lucide(icon, 15.0))
+            .child(icon)
             .child(div().flex_1().child(label))
     }
 
     fn choices(&self, index: usize, menu: &Menu, info: &Info, p: &Palette, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
         type Choose = fn(&mut Settings, PathBuf, &Info, &mut Window, &mut Context<Settings>);
-        let mut choices: Vec<(Lucide, &'static str, bool, Choose)> = Vec::new();
+        let mut choices: Vec<(Option<Lucide>, String, bool, Choose)> = Vec::new();
         if info.seconds > 0 {
-            choices.push((Lucide::Scissors, tr("Edit", "Editar"), false, |this, clip, info, _, cx| {
+            choices.push((Some(Lucide::Scissors), tr("Edit", "Editar").into(), false, |this, clip, info, _, cx| {
                 this.close_menu(cx);
                 this.start_trim(clip, info.seconds, info.sources.clone(), cx);
             }));
         }
-        choices.push((Lucide::Send, tr("Copy for Discord", "Copiar para Discord"), false, |this, clip, _, _, cx| {
+        choices.push((Some(Lucide::Copy), tr("Copy", "Copiar").into(), false, |this, clip, _, _, cx| {
+            this.close_menu(cx);
+            this.copy(clip, cx);
+        }));
+        let limit = self.config.discord_mb;
+        // No icon of its own set: Discord's.
+        choices.push((None, trf!("Compress for Discord ({limit} MB)", "Comprimir para Discord ({limit} MB)"), false, |this, clip, _, _, cx| {
             this.close_menu(cx);
             this.export(clip, cx);
         }));
-        choices.push((Lucide::Pencil, tr("Rename", "Renombrar"), false, |this, clip, _, window, cx| {
+        choices.push((Some(Lucide::Pencil), tr("Rename", "Renombrar").into(), false, |this, clip, _, window, cx| {
             this.close_menu(cx);
             this.start_rename(clip, window, cx);
         }));
-        choices.push((Lucide::Trash2, tr("Delete", "Eliminar"), true, |this, clip, _, _, cx| {
+        choices.push((Some(Lucide::Trash2), tr("Delete", "Eliminar").into(), true, |this, clip, _, _, cx| {
             this.close_menu(cx);
             this.library.doomed = vec![clip.clone()];
             this.library.asking = Some(Shown { clip, since: Instant::now(), closing: false });
@@ -576,6 +586,11 @@ impl Settings {
             .enumerate()
             .map(|(i, (icon, label, destructive, run))| {
                 let (clip, info) = (menu.clip.clone(), info.clone());
+                let icon = match icon {
+                    Some(icon) => lucide(icon, 15.0).into_any_element(),
+                    // It is not tinted by the row on its own.
+                    None => gpui::svg().data(DISCORD).flex_none().size(px(15.0)).text_color(rgb(p.text)).into_any_element(),
+                };
                 self.row(("choice", index * 8 + i), icon, label, destructive, p)
                     .on_click(cx.listener(move |this, _, window, cx| run(this, clip.clone(), &info, window, cx)))
             })
@@ -647,6 +662,33 @@ impl Settings {
         .child(panel))
     }
 
+    /// Says under a clip how its copy went, for a while.
+    fn tell(&mut self, clip: PathBuf, done: bool, cx: &mut Context<Self>) {
+        self.library.exported = Some((clip, done));
+        self.library.told += 1;
+        let told = self.library.told;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.library.told == told {
+                    this.library.exported = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The file itself, to paste it anywhere.
+    fn copy(&mut self, clip: PathBuf, cx: &mut Context<Self>) {
+        let done = unsafe { FindWindowW(None, &HSTRING::from(crate::settings::TITLE)) }.and_then(|window| export::copy(std::slice::from_ref(&clip), window));
+        if let Err(e) = &done {
+            log::note("WARN", &format!("could not copy the clip: {e}"));
+        }
+        self.tell(clip, done.is_ok(), cx);
+    }
+
     /// Makes the copy away from the window's thread and leaves it on the clipboard.
     fn export(&mut self, clip: PathBuf, cx: &mut Context<Self>) {
         if self.library.exporting.is_some() {
@@ -664,7 +706,7 @@ impl Settings {
                     log::note("ERROR", &format!("exporting failed: {:#010x}", e.code().0));
                 }
                 this.library.exporting = None;
-                this.library.exported = Some((clip, copied.is_ok()));
+                this.tell(clip, copied.is_ok(), cx);
                 this.refresh(cx);
                 cx.notify();
             });
@@ -673,7 +715,7 @@ impl Settings {
         cx.notify();
     }
 
-    fn card(&self, index: usize, clip: &Clip, p: &Palette, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn card(&self, index: usize, clip: &Clip, p: &Palette, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let info = self.library.info.get(&clip.path).cloned().unwrap_or_default();
         let (path, folder) = (clip.path.clone(), clip.path.parent().map(Path::to_path_buf));
         let size = clip.bytes as f64 / 1e6;
@@ -691,8 +733,6 @@ impl Settings {
         let playable = !writing && info.seconds > 0;
         let thumbnail = div()
             .id(("play", index))
-            .role(Role::Button)
-            .aria_label(trf!("Play {}", "Reproducir {}", clip.name))
             .relative()
             .flex()
             .items_center()
@@ -716,20 +756,16 @@ impl Settings {
                 d.child(div().absolute().inset_0().rounded(px(theme::round(10.0))).border_2().border_color(rgb(p.accent)).bg(wash))
                     .child(div().absolute().left(px(8.0)).top(px(8.0)).flex().items_center().justify_center().size(px(20.0)).rounded(px(10.0)).bg(rgb(p.accent)).child(lucide(Lucide::Check, 13.0).relative().left(px(0.5)).top(px(1.0)).text_color(rgb(p.on_accent))))
             })
-            .when(playable, |d| d.hover(|s| s.opacity(0.85)).cursor_pointer().on_click(cx.listener(move |this, event: &ClickEvent, _, _| {
-                if !this.library.picked.choosing(event.modifiers()) {
-                    open(&path);
-                }
-            })));
+            .when(playable, |d| d.hover(|s| s.opacity(0.85)));
         let title = shown_name(&clip.name).to_owned();
         let renaming = self.library.renaming.as_ref().filter(|(of, ..)| *of == clip.path).map(|(_, input, _)| input.clone());
         let named = clip.path.clone();
         // A click on the name changes it.
         // The same box for the name and for typing it, so that the text does not move; the field draws it a
         // pixel higher, hence its offset.
-        let line = || div().flex_1().min_w_0().h(px(22.0)).px(px(4.0)).mx(px(-4.0)).rounded(px(5.0)).font_weight(FontWeight::MEDIUM);
+        let line = || div().flex_1().min_w_0().h(px(22.0)).px(px(6.0)).rounded(px(5.0)).font_weight(FontWeight::MEDIUM);
         let name = match renaming {
-            Some(input) => line().flex().items_center().bg(rgb(p.field)).child(Input::new(&input).appearance(false).small().h(px(22.0)).px(px(0.0)).relative().top(px(1.0)).text_size(px(13.5))).into_any_element(),
+            Some(input) => line().flex().items_center().bg(rgb(p.hover)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(Input::new(&input).appearance(false).small().h(px(22.0)).px(px(0.0)).relative().top(px(1.0)).text_size(px(13.5))).into_any_element(),
             None => line()
                     .line_height(px(22.0))
                     .id(("name", index))
@@ -740,6 +776,7 @@ impl Settings {
                     .when(!writing, |d| {
                         let hover = p.hover;
                         d.hover(move |s| s.bg(rgb(hover))).cursor_pointer().on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
                             if !this.library.picked.choosing(event.modifiers()) {
                                 this.start_rename(named.clone(), window, cx);
                             }
@@ -751,7 +788,8 @@ impl Settings {
             .flex()
             .flex_none()
             .gap(px(2.0))
-            .child(self.action(("reveal", index), Lucide::FolderOpen, tr("Show in folder", "Ver en la carpeta"), false, p).on_click(move |_, _, _| {
+            .child(self.action(("reveal", index), Lucide::FolderOpen, tr("Show in folder", "Ver en la carpeta"), false, p).on_click(move |_, _, cx| {
+                cx.stop_propagation();
                 if let Some(folder) = &folder {
                     open(folder);
                 }
@@ -763,6 +801,7 @@ impl Settings {
                     .when(open, |d| d.bg(rgb(p.field)))
                     // Upwards and to the left of the three dots.
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
                         let at = event.position() + point(px(14.0), px(-18.0));
                         this.open_menu(clip.clone(), at, Anchor::BottomRight, cx);
                     }))
@@ -780,13 +819,37 @@ impl Settings {
                 .flex()
                 .items_center()
                 .h(px(28.0))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(12.0)).text_color(rgb(color)).child(note))
+                .child(div().flex_1().min_w_0().pl(px(6.0)).truncate().text_size(px(12.0)).text_color(rgb(color)).child(note))
                 // Nothing can be done with it until it is whole.
                 .when(!writing, |d| d.child(buttons)),
         );
         let menu = self.library.menu.as_ref().filter(|m| m.clip == clip.path && !writing);
         let asked = clip.path.clone();
+        // Behind the whole card, a little past its edges; it stays lit while its menu is open.
+        let lit = p.field;
+        let back = div()
+            .absolute()
+            .top(px(-GAP / 2.0))
+            .bottom(px(-GAP / 2.0))
+            .left(px(-GAP / 2.0))
+            .right(px(-GAP / 2.0))
+            .rounded(px(theme::round(14.0)))
+            .when(menu.is_some(), |d| d.bg(rgb(lit)))
+            .group_hover("card", move |s| s.bg(rgb(lit)));
         div()
+            .id(("card", index))
+            .group("card")
+            // Anywhere on it plays the clip: what has a click of its own keeps it.
+            .when(playable, |d| {
+                d.role(Role::Button)
+                    .aria_label(trf!("Play {}", "Reproducir {}", clip.name))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, _| {
+                        if !this.library.picked.choosing(event.modifiers()) {
+                            open(&path);
+                        }
+                    }))
+            })
             .relative()
             .flex()
             .flex_col()
@@ -800,6 +863,7 @@ impl Settings {
                     this.open_menu(asked.clone(), event.position, Anchor::TopLeft, cx);
                 }))
             })
+            .child(back)
             .child(thumbnail)
             .child(details)
             .when_some(menu, |d, menu| d.children(self.menu(index, menu, &info, p, window, cx)))
@@ -848,7 +912,7 @@ impl Settings {
             .px(px(20.0))
             // As far from the tabs as from the clips.
             .pt(px(6.0))
-            .pb(px(12.0))
+            .pb(px(6.0))
             .child(
                 div()
                     .flex()
@@ -895,11 +959,11 @@ impl Settings {
                 let p = theme::palette(this.dark);
                 range
                     .map(|row| {
-                        let cards: Vec<Div> = shown.iter().enumerate().skip(row * columns).take(columns).map(|(i, clip)| {
+                        let cards: Vec<Stateful<Div>> = shown.iter().enumerate().skip(row * columns).take(columns).map(|(i, clip)| {
                             let (x, y, opacity) = motion.of(i, columns);
                             this.card(i, clip, &p, window, cx).relative().left(px(x)).top(px(y)).opacity(opacity)
                         }).collect();
-                        div().flex().gap(px(GAP)).px(px(SIDE)).pb(px(GAP)).children(cards)
+                        div().flex().gap(px(GAP)).px(px(SIDE)).py(px(GAP / 2.0)).children(cards)
                     })
                     .collect()
             })

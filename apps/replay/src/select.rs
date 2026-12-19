@@ -59,7 +59,8 @@ fn swept(a: (f32, f32), b: (f32, f32), count: usize, columns: usize, card: f32) 
     (0..count)
         .filter(|i| {
             let x = SIDE + (i % columns) as f32 * (card + GAP);
-            let y = (i / columns) as f32 * row;
+            // Half the gap is above each row.
+            let y = GAP / 2.0 + (i / columns) as f32 * row;
             left < x + card && right > x && top < y + row - GAP && bottom > y
         })
         .collect()

@@ -5,6 +5,7 @@
 - The sound waits compressed, which takes much less memory with long lengths.
 - The optional shortcuts have a button to turn them off, and the second one says the memory it adds.
 - Right click on a clip opens its menu, which now also renames.
+- The menu also copies the clip as it is; the other copy is now "Compress for Discord", with its size limit.
 - The whole line under a picture can be clicked to rename.
 - "Cut" and "Edit audio" are now one editor, "Edit": a large video that plays with its sound as it will be saved, a selection that can be dragged, and each source of sound with a switch.
 
