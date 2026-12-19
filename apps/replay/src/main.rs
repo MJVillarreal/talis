@@ -12,6 +12,7 @@ mod install;
 mod library;
 mod pointer;
 mod save;
+mod select;
 mod settings;
 mod toast;
 mod trim;

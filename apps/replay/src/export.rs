@@ -176,8 +176,9 @@ pub fn frame(clip: &Path, at: f64) -> Option<(u32, u32, Vec<u8>)> {
             let row = PREVIEW as usize * 4;
             let mut pixels = std::slice::from_raw_parts(data, length as usize).get(..row * height as usize).map(<[u8]>::to_vec).unwrap_or_default();
             buffer.Unlock()?;
-            // The fourth byte means nothing here.
-            pixels.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+            // The colors come in the range of video, 16 to 235; the fourth byte means nothing here.
+            let full = |v: u8| (u32::from(v.saturating_sub(16)) * 255 / 219).min(255) as u8;
+            pixels.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[full(p[0]), full(p[1]), full(p[2]), 255]));
             Ok((PREVIEW, height, pixels))
         }
     }
@@ -379,9 +380,9 @@ unsafe fn transcode(from: &Path, to: &Path, bytes: u64) -> Result<()> {
 }
 
 /// Puts the file itself on the clipboard, as copying it in a file manager does.
-pub fn copy(file: &Path, owner: HWND) -> Result<()> {
-    // The list of files ends with two zeros.
-    let list: Vec<u16> = file.as_os_str().to_string_lossy().encode_utf16().chain([0, 0]).collect();
+pub fn copy(files: &[PathBuf], owner: HWND) -> Result<()> {
+    // Each name ends with a zero, and the list with another.
+    let list: Vec<u16> = files.iter().flat_map(|f| f.as_os_str().to_string_lossy().encode_utf16().chain([0]).collect::<Vec<_>>()).chain([0]).collect();
     let header = size_of::<DROPFILES>();
     unsafe {
         let memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, header + list.len() * 2)?;
