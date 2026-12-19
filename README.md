@@ -13,6 +13,7 @@
 <p align="center">
   <a href="https://github.com/juanigarciadev/talis/releases?q=files-v"><img alt="Latest Talis Files" src="https://img.shields.io/github/v/release/juanigarciadev/talis?filter=files-v*&label=Talis%20Files&labelColor=232326&color=0a64c8"></a>
   <a href="https://github.com/juanigarciadev/talis/releases?q=shot-v"><img alt="Latest Talis Shot" src="https://img.shields.io/github/v/release/juanigarciadev/talis?filter=shot-v*&label=Talis%20Shot&labelColor=232326&color=0a64c8"></a>
+  <a href="https://github.com/juanigarciadev/talis/releases?q=replay-v"><img alt="Latest Talis Replay" src="https://img.shields.io/github/v/release/juanigarciadev/talis?filter=replay-v*&label=Talis%20Replay&labelColor=232326&color=0a64c8"></a>
   <img alt="Windows 10 and later" src="https://img.shields.io/badge/Windows-10_and_later-3d3d44?labelColor=232326">
   <img alt="Written in Rust" src="https://img.shields.io/badge/Rust-GPUI-3d3d44?labelColor=232326">
   <a href="https://www.virustotal.com"><img alt="Every release is scanned on VirusTotal" src="https://img.shields.io/badge/VirusTotal-every_release_scanned-3d3d44?labelColor=232326"></a>
@@ -23,6 +24,7 @@
   <a href="https://github.com/juanigarciadev/talis/releases/download/hub-v0.1.0/Talis.exe"><img alt="Download Talis, the portable hub" src="https://img.shields.io/badge/Download_Talis-0A64C8?style=for-the-badge&logo=windows11&logoColor=white"></a>
   <a href="https://github.com/juanigarciadev/talis/releases/download/files-v0.3.1/TalisFiles-Setup.exe"><img alt="Download Talis Files" src="https://img.shields.io/badge/Talis_Files-232326?style=for-the-badge"></a>
   <a href="https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.5/TalisShot-Setup.exe"><img alt="Download Talis Shot" src="https://img.shields.io/badge/Talis_Shot-232326?style=for-the-badge"></a>
+  <a href="https://github.com/juanigarciadev/talis/releases/download/replay-v0.1.0/TalisReplay-Setup.exe"><img alt="Download Talis Replay" src="https://img.shields.io/badge/Talis_Replay-232326?style=for-the-badge"></a>
 </p>
 
 > [!IMPORTANT]
@@ -77,23 +79,7 @@ program that installs and updates any of the others. See [its README](apps/hub/R
 |---------|------------|---------|--------|
 | **[Talis Shot](apps/shot/README.md)** | Screenshots you can draw on: arrows, boxes, text and covering what must not be seen. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.5/TalisShot-Setup.exe)** |
 | **[Talis Files](apps/files/README.md)** | A file explorer that replaces Windows Explorer, with tabs, previews, instant search and a launcher. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.3.1/TalisFiles-Setup.exe)** |
-| **[Talis Replay](apps/replay/README.md)** | Saves what just happened on screen. PC, Discord and microphone stay apart, so you can [take one out after saving](#talis-replay-fix-the-sound-after-the-clip). | Windows 10 (2004) and later, with a graphics card that encodes H.264 | No installer yet: [build it from source](#building-from-source) |
-
-## Talis Replay: fix the sound after the clip
-
-A great play with someone talking over it, or your own microphone picking up what it should not: with most of the
-sound mixed into one, the clip is lost. Replay keeps **PC sound, Discord and your microphone as separate tracks**, so
-you decide what is heard **after** saving.
-
-1. Press **Ctrl+Alt+S** to keep the last seconds.
-2. In the clip, open **⋯ → Edit audio** and leave only what you want: PC sound, Discord, microphone.
-3. **Save a copy like this.** The original stays as it was, and the picture is copied as it is, with no loss of quality.
-
-The clip plays anywhere with everything mixed, and a video editor also finds each track on its own. Separate tracks
-are on by default; Discord gets its own when it is open while you record.
-
-It also records on demand with pause, cuts clips, makes a copy small enough for Discord, and records any of your
-monitors. More in [its README](apps/replay/README.md).
+| **[Talis Replay](apps/replay/README.md)** | Saves what just happened on screen. PC, Discord and microphone stay apart, so you can [take one out after saving](#talis-replay-fix-the-sound-after-the-clip). | Windows 10 (2004) and later, with a graphics card that encodes H.264 | **[Download](https://github.com/juanigarciadev/talis/releases/download/replay-v0.1.0/TalisReplay-Setup.exe)** |
 
 ## At a glance
 
@@ -160,6 +146,22 @@ You can repeat it: `TALIS_BENCH_SRC` and `TALIS_BENCH_DST` set to two folders, t
 <sub>Talis Launcher (`Win+Alt+Space`): programs, files and Windows settings from one box.</sub>
 
 </details>
+
+## Talis Replay: fix the sound after the clip
+
+A great play with someone talking over it, or your own microphone picking up what it should not: with most of the
+sound mixed into one, the clip is lost. Replay keeps **PC sound, Discord and your microphone as separate tracks**, so
+you decide what is heard **after** saving.
+
+1. Press **Ctrl+Alt+S** to keep the last seconds.
+2. In the clip, open **⋯ → Edit audio** and leave only what you want: PC sound, Discord, microphone.
+3. **Save a copy like this.** The original stays as it was, and the picture is copied as it is, with no loss of quality.
+
+The clip plays anywhere with everything mixed, and a video editor also finds each track on its own. Separate tracks
+are on by default; Discord gets its own when it is open while you record.
+
+It also records on demand with pause, cuts clips, makes a copy small enough for Discord, and records any of your
+monitors. More in [its README](apps/replay/README.md).
 
 ## Roadmap
 

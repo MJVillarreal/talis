@@ -3,6 +3,8 @@
 Save what just happened on screen. It keeps the last seconds in memory and writes them to an MP4 when you press
 **Ctrl+Alt+S**. The graphics card does the encoding.
 
+**[Download](https://github.com/juanigarciadev/talis/releases/download/replay-v0.1.0/TalisReplay-Setup.exe)**
+
 ## Fix the sound after the clip
 
 PC sound, Discord and microphone are kept as separate tracks. In a clip, **⋯ → Edit audio** leaves only what you

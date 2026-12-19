@@ -1,5 +1,9 @@
 # Talis
 
+## 0.2.0
+
+- Talis Replay joins the suite: save what just happened on screen, and take a sound out afterwards.
+
 ## 0.1.0
 
 First release: one portable program for the whole suite.
