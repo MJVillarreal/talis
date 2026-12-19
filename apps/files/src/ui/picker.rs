@@ -137,7 +137,7 @@ impl Explorer {
                     .justify_center()
                     .size(px(24.0))
                     .rounded_full()
-                    .map(|d| if own { d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)) } else { d.bg(rgb(p.surface)).text_color(rgb(p.text)).hover(|s| s.bg(rgb(p.hover))) })
+                    .map(|d| if own { d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)) } else { d.bg(glass(p.surface)).text_color(rgb(p.text)).hover(|s| s.bg(rgb(p.hover))) })
                     .child(lucide(Lucide::Pipette, 13.0)),
             )
             .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
@@ -210,7 +210,7 @@ impl Explorer {
             .items_center()
             .gap(px(8.0))
             .child(div().flex_none().size(px(30.0)).rounded(px(theme::round(8.0))).bg(rgb(p.accent)))
-            .child(div().flex_1().h(px(30.0)).flex().items_center().rounded(px(theme::round(8.0))).bg(rgb(p.field)).child(Input::new(&hex).appearance(false)));
+            .child(div().flex_1().h(px(30.0)).flex().items_center().rounded(px(theme::round(8.0))).bg(glass(p.field)).child(Input::new(&hex).appearance(false)));
         let panel = div()
             .id("color-panel")
             .occlude()

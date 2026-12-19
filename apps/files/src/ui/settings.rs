@@ -5,8 +5,8 @@ use crate::i18n::{tr, trf};
 use std::collections::HashMap;
 
 use super::*;
+use talis_shared::controls;
 use crate::config::{self, Config};
-use gpui_component::{button::{Button, ButtonVariants as _}, menu::DropdownMenu as _};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum List {
@@ -271,7 +271,7 @@ impl Explorer {
             .gap(px(12.0))
             .p(px(16.0))
             .rounded(px(theme::round(12.0)))
-            .bg(rgb(p.field))
+            .bg(glass(p.field))
             .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.0)).child(title.to_owned()))
             .when(!hint.is_empty(), |d| d.child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(hint.to_owned())))
     }
@@ -295,6 +295,7 @@ impl Explorer {
 
     pub(super) fn segmented(
         &self,
+        window: &mut Window,
         id: &'static str,
         labels: &[&'static str],
         active: usize,
@@ -302,12 +303,13 @@ impl Explorer {
         cx: &mut Context<Self>,
         on: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + Clone + 'static,
     ) -> Div {
-        self.segmented_on(id, labels, active, p.surface, p, cx, on)
+        self.segmented_on(window, id, labels, active, p.surface, p, cx, on)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn segmented_on(
         &self,
+        window: &mut Window,
         id: &'static str,
         labels: &[&'static str],
         active: usize,
@@ -316,10 +318,10 @@ impl Explorer {
         cx: &mut Context<Self>,
         on: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + Clone + 'static,
     ) -> Div {
-        let mut row = div().flex().flex_none().gap(px(2.0)).p(px(2.0)).rounded(px(theme::round(8.0))).bg(rgb(background));
+        let mut items = Vec::new();
         for (i, label) in labels.iter().enumerate() {
             let on = on.clone();
-            row = row.child(
+            items.push(
                 div()
                     .id((id, i))
                     .role(Role::Button)
@@ -332,7 +334,7 @@ impl Explorer {
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .map(|d| match i == active {
-                        true => d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)),
+                        true => d.text_color(rgb(p.on_accent)),
                         false => d.text_color(rgb(p.dim)).hover(|s| s.bg(rgb(p.hover))),
                     })
                     .child(*label)
@@ -340,26 +342,13 @@ impl Explorer {
                     .on_click(cx.listener(move |this, _, window, cx| on(this, i, window, cx))),
             );
         }
-        row
+        controls::segmented(id, items, active, p.accent, window, cx).rounded(px(theme::round(8.0))).bg(glass(background))
     }
 
-    pub(super) fn toggle(&self, id: impl Into<gpui::ElementId>, on: bool, name: &str, p: &Palette, cx: &mut Context<Self>, change: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(format!("{name}: {}", if on { tr("on", "sí") } else { tr("off", "no") }))
-            .flex()
-            .flex_none()
-            .items_center()
-            .w(px(40.0))
-            .h(px(22.0))
-            .p(px(2.0))
-            .rounded(px(theme::round(11.0)))
-            .bg(rgb(if on { p.accent } else { p.track }))
-            .when(on, |d| d.justify_end())
-            .child(div().size(px(18.0)).rounded(px(theme::round(9.0))).bg(rgb(p.on_accent)))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, window, cx| change(this, window, cx)))
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn toggle(&self, window: &mut Window, id: impl Into<gpui::ElementId>, on: bool, name: &str, p: &Palette, cx: &mut Context<Self>, change: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
+        let label = format!("{name}: {}", if on { tr("on", "sí") } else { tr("off", "no") });
+        controls::toggle(id, on, label, p, window, cx).on_click(cx.listener(move |this, _, window, cx| change(this, window, cx)))
     }
 
     fn stepper(
@@ -384,7 +373,7 @@ impl Explorer {
             .gap(px(4.0))
             .p(px(2.0))
             .rounded(px(theme::round(8.0)))
-            .bg(rgb(p.surface))
+            .bg(glass(p.surface))
             .child(step("-", Lucide::Minus, Box::new(less), cx))
             .child(div().min_w(px(64.0)).text_center().text_size(px(13.0)).child(text))
             .child(step("+", Lucide::Plus, Box::new(more), cx))
@@ -407,7 +396,7 @@ impl Explorer {
             .h(px(28.0))
             .px(px(10.0))
             .rounded(px(theme::round(8.0)))
-            .bg(rgb(p.surface))
+            .bg(glass(p.surface))
             .hover(|s| s.bg(rgb(p.hover)))
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
@@ -448,7 +437,7 @@ impl Explorer {
                 .px(px(10.0))
                 .rounded(px(theme::round(8.0)))
                 .map(|r| match section == shown {
-                    true => r.bg(rgb(p.selected)),
+                    true => r.bg(glass(p.selected)),
                     false => r.hover(|s| s.bg(rgb(p.hover))),
                 })
                 .child(lucide(icon, 16.0).text_color(rgb(p.accent_text)))
@@ -465,8 +454,8 @@ impl Explorer {
         let content = div().flex().flex_col().gap(px(14.0)).w_full().max_w(px(900.0)).pb(px(24.0));
         let content = match shown {
             Section::Appearance => content.child(self.appearance_section(&c, window, p, cx)),
-            Section::General => content.child(self.general_section(&c, p, cx)),
-            Section::Windows => content.children(self.windows_section(p, cx)),
+            Section::General => content.child(self.general_section(&c, window, p, cx)),
+            Section::Windows => content.children(self.windows_section(window, p, cx)),
             Section::Menu => content.child(self.menu_section(&c, window, p, cx)),
             Section::Layout => {
                 let layout = self.layout_section(&c, window, p, cx);
@@ -484,18 +473,18 @@ impl Explorer {
     }
 
     /// The same that is chosen when installing. Only on the installed copy.
-    fn windows_section(&mut self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+    fn windows_section(&mut self, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
         if !system::installed() {
             return None;
         }
         let now = *self.settings.windows.get_or_insert_with(system::options);
-        let default = self.toggle("default-explorer", now.default_explorer, tr("Default file explorer", "Explorador predeterminado"), p, cx, move |this, _, cx| {
+        let default = self.toggle(window, "default-explorer", now.default_explorer, tr("Default file explorer", "Explorador predeterminado"), p, cx, move |this, _, cx| {
             this.set_windows(cx, system::Options { default_explorer: !now.default_explorer, ..now }, move || system::set_default_explorer(!now.default_explorer));
         });
-        let background = self.toggle("background", now.background, tr("Keep running in the background", "Mantener en segundo plano"), p, cx, move |this, _, cx| {
+        let background = self.toggle(window, "background", now.background, tr("Keep running in the background", "Mantener en segundo plano"), p, cx, move |this, _, cx| {
             this.set_windows(cx, system::Options { background: !now.background, ..now }, move || system::set_background(!now.background));
         });
-        let launcher = self.toggle("launcher", now.launcher, system::LAUNCHER_NAME, p, cx, move |this, _, cx| {
+        let launcher = self.toggle(window, "launcher", now.launcher, system::LAUNCHER_NAME, p, cx, move |this, _, cx| {
             this.set_windows(cx, system::Options { launcher: !now.launcher, ..now }, move || system::set_launcher(!now.launcher));
         });
         let (shortcut, tray_icon) = (self.app.config.launcher.shortcut, self.app.config.launcher.tray_icon);
@@ -517,30 +506,9 @@ impl Explorer {
             this.edit_config(window, cx, |c| (c.launcher.shortcut, c.launcher.windows_key) = (wanted, false));
         };
         let view = self.me.clone();
-        // The library only hangs menus from its own button: it is left bare and dressed like the rows of the
-        // menu editor.
-        let face = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.0))
-            .h(px(32.0))
-            .px(px(10.0))
-            .rounded(px(theme::round(8.0)))
-            .bg(rgb(p.surface))
-            .hover(|s| s.bg(rgb(p.hover)))
-            .text_size(px(13.0))
-            .text_color(rgb(p.text))
-            .child(lucide(Lucide::Keyboard, 15.0).text_color(rgb(p.accent_text)))
-            .child(labels[picked])
-            .child(lucide(Lucide::ChevronDown, 14.0).text_color(rgb(p.dim)));
-        let keys = Button::new("launcher-shortcut").text().child(face).cursor_pointer().dropdown_menu(move |menu, _, _| {
-            labels.iter().enumerate().fold(menu.min_w(px(190.0)), |menu, (i, label)| {
-                let view = view.clone();
-                menu.item(PopupMenuItem::new(*label).checked(i == picked).on_click(move |_, window, cx| {
-                    let _ = view.update(cx, |this, cx| choose(this, i, window, cx));
-                }))
-            })
+        let options = labels.iter().map(|label| SharedString::from(label.to_string())).collect();
+        let keys = controls::select("launcher-shortcut", options, picked, 190.0, p, window, cx, move |i, window, cx| {
+            let _ = view.update(cx, |this, cx| choose(this, i, window, cx));
         });
         let also = match takes {
             true => {
@@ -549,11 +517,11 @@ impl Explorer {
             }
             false => String::new(),
         };
-        let icon = self.toggle("launcher-tray", tray_icon, tr("Icon next to the clock", "Icono junto al reloj"), p, cx, move |this, window, cx| {
+        let icon = self.toggle(window, "launcher-tray", tray_icon, tr("Icon next to the clock", "Icono junto al reloj"), p, cx, move |this, window, cx| {
             this.edit_config(window, cx, |c| c.launcher.tray_icon = !tray_icon);
         });
         let offers = self.app.config.launcher.recent;
-        let recent = self.toggle("launcher-recent", offers, tr("Recent programs", "Programas recientes"), p, cx, move |this, window, cx| {
+        let recent = self.toggle(window, "launcher-recent", offers, tr("Recent programs", "Programas recientes"), p, cx, move |this, window, cx| {
             this.edit_config(window, cx, |c| c.launcher.recent = !offers);
         });
         Some(
@@ -586,15 +554,15 @@ impl Explorer {
         cx.notify();
     }
 
-    fn general_section(&mut self, c: &Config, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn general_section(&mut self, c: &Config, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
         let g = &c.general;
-        let animations = self.segmented("animations", &[tr("Automatic", "Automático"), tr("Yes", "Sí"), "No"], g.animations as usize, p, cx, |this, i, window, cx| {
+        let animations = self.segmented(window, "animations", &[tr("Automatic", "Automático"), tr("Yes", "Sí"), "No"], g.animations as usize, p, cx, |this, i, window, cx| {
             this.edit_config(window, cx, |c| c.general.animations = [config::Animations::Auto, config::Animations::On, config::Animations::Off][i]);
         });
-        let view = self.segmented("initial-view", &[tr("Details", "Detalles"), tr("Icons", "Iconos")], g.default_view as usize, p, cx, |this, i, window, cx| {
+        let view = self.segmented(window, "initial-view", &[tr("Details", "Detalles"), tr("Icons", "Iconos")], g.default_view as usize, p, cx, |this, i, window, cx| {
             this.edit_config(window, cx, |c| c.general.default_view = [config::View::List, config::View::Grid][i]);
         });
-        let hidden = self.toggle("initial-hidden", g.show_hidden, tr("Show hidden files", "Ver archivos ocultos"), p, cx, |this, window, cx| {
+        let hidden = self.toggle(window, "initial-hidden", g.show_hidden, tr("Show hidden files", "Ver archivos ocultos"), p, cx, |this, window, cx| {
             this.edit_config(window, cx, |c| c.general.show_hidden = !c.general.show_hidden);
         });
         let size = self.stepper(
@@ -613,7 +581,7 @@ impl Explorer {
             |this, window, cx| this.edit_config(window, cx, |c| c.general.double_click_ms = c.general.double_click_ms.saturating_sub(50).clamp(150, 2000)),
             |this, window, cx| this.edit_config(window, cx, |c| c.general.double_click_ms = (c.general.double_click_ms + 50).clamp(150, 2000)),
         );
-        let index = self.toggle("search-index", g.search_index, tr("Search index", "Índice de búsqueda"), p, cx, |this, window, cx| {
+        let index = self.toggle(window, "search-index", g.search_index, tr("Search index", "Índice de búsqueda"), p, cx, |this, window, cx| {
             this.edit_config(window, cx, |c| c.general.search_index = !c.general.search_index);
         });
         self.card(tr("General", "General"), tr("Changes apply at once. View, hidden files and icon size are only the starting point: afterwards the program remembers what you last used.", "Cambia al instante. La vista, los archivos ocultos y el tamaño de iconos valen como punto de partida: después el programa recuerda lo último que usaste."), p)
@@ -642,7 +610,7 @@ impl Explorer {
     /// The theme, as small drawings of the window, and the accent color, as dots.
     fn appearance_section(&mut self, c: &Config, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
         let accent = theme::palette(self.dark).accent;
-        let acrylic = self.toggle("acrylic", theme::acrylic(), tr("Acrylic bars", "Barras acrílicas"), p, cx, |this, window, cx| {
+        let acrylic = self.toggle(window, "acrylic", theme::acrylic(), tr("Acrylic bars", "Barras acrílicas"), p, cx, |this, window, cx| {
             let saved = theme::set_acrylic(!theme::acrylic());
             this.edit_theme(saved, window, cx);
         });
@@ -754,7 +722,7 @@ impl Explorer {
             .child(label(tr("Accent color", "Color de acento"), tr("Buttons, focus and icons, in the whole suite.", "Botones, foco e iconos, en toda la suite.")))
             .child(dots)
             .child(div().text_size(px(12.0)).text_color(rgb(p.dim)).child(color_name))
-            .child(self.setting_row(tr("Acrylic bars", "Barras acrílicas"), tr("The top and side bars let what is behind the window show through, blurred. On Windows 10, moving or resizing the window can feel slow.", "Las barras de arriba y del costado dejan ver, borroso, lo que hay detrás de la ventana. En Windows 10, mover o agrandar la ventana puede ir a tirones."), acrylic, p))
+            .child(self.setting_row(tr("Acrylic bars", "Barras acrílicas"), tr("The window lets what is behind it show through, blurred. On Windows 10, moving or resizing it can feel slow.", "La ventana deja ver, borroso, lo que hay detrás. En Windows 10, moverla o agrandarla puede ir a tirones."), acrylic, p))
     }
 
     fn menu_section(&mut self, c: &Config, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
@@ -840,7 +808,7 @@ impl Explorer {
                     .h(px(32.0))
                     .px(px(8.0))
                     .rounded(px(theme::round(8.0)))
-                    .bg(rgb(p.surface))
+                    .bg(glass(p.surface))
                     .hover(|s| s.bg(rgb(p.hover)))
                     .on_drag(new, move |_, at, _, cx| cx.new(|_| Ghost { what: ghost.clone(), at }))
                     // A click adds it too, without dragging.
@@ -903,7 +871,7 @@ impl Explorer {
             .p(px(12.0))
             .ml(px(26.0))
             .rounded(px(theme::round(8.0)))
-            .bg(rgb(p.surface))
+            .bg(glass(p.surface))
             .child(field_row(tr("Name", "Nombre"), name))
             .child(field_row(tr("Icon", "Icono"), icon))
             .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child(tr("Submenu entries", "Entradas del desplegable")))
@@ -924,7 +892,7 @@ impl Explorer {
     }
 
     fn layout_section(&mut self, c: &Config, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let status = self.toggle("ly-status", c.layout.status_bar, tr("Status bar", "Barra de estado"), p, cx, |this, window, cx| {
+        let status = self.toggle(window, "ly-status", c.layout.status_bar, tr("Status bar", "Barra de estado"), p, cx, |this, window, cx| {
             this.edit_config(window, cx, |c| c.layout.status_bar = !c.layout.status_bar);
         });
         let heading = |text: &'static str| div().pt(px(6.0)).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.dim)).child(text);
@@ -1011,7 +979,7 @@ impl Explorer {
                 .h(px(32.0))
                 .px(px(8.0))
                 .rounded(px(theme::round(8.0)))
-                .bg(rgb(p.surface))
+                .bg(glass(p.surface))
                 .on_drag(DragRow { list, from: i }, move |_, at, _, cx| cx.new(|_| Ghost { what: ghost.clone(), at }))
                 .drag_over::<DragRow>(move |s, _, _, _| s.border_t_2().border_color(rgb(accent)))
                 .on_drop(cx.listener(move |this, d: &DragRow, window, cx| {
@@ -1102,7 +1070,7 @@ impl Explorer {
             if matches!(list, List::Sidebar | List::Navigation) {
                 options = allowed(list).iter().filter(|b| !entries.iter().any(|e| e == *b)).map(|b| (*b).to_owned()).collect();
             }
-            let mut chips = div().flex().flex_wrap().gap(px(6.0)).p(px(8.0)).rounded(px(theme::round(8.0))).bg(rgb(p.surface));
+            let mut chips = div().flex().flex_wrap().gap(px(6.0)).p(px(8.0)).rounded(px(theme::round(8.0))).bg(glass(p.surface));
             for (n, id) in options.into_iter().enumerate() {
                 let (icon, label) = entry_info(c, &id);
                 let creates = id.starts_with("new:") || id.starts_with("preset:");
@@ -1230,7 +1198,7 @@ impl Explorer {
                 state
             }
         };
-        div().flex().flex_1().min_w_0().items_center().h(px(32.0)).px(px(8.0)).rounded(px(theme::round(8.0))).bg(rgb(p.field)).overflow_hidden().child(Input::new(&state).appearance(false))
+        div().flex().flex_1().min_w_0().items_center().h(px(32.0)).px(px(8.0)).rounded(px(theme::round(8.0))).bg(glass(p.field)).overflow_hidden().child(Input::new(&state).appearance(false))
     }
 
     /// Every drawing at hand, to choose with a click.
@@ -1241,7 +1209,7 @@ impl Explorer {
             let id = owner.to_owned();
             grid.child(
                 icon_button((SharedString::from(format!("icon-{owner}")), i), icon_by_name(name), name, true, p)
-                    .when(chosen, |b| b.bg(rgb(p.selected)))
+                    .when(chosen, |b| b.bg(glass(p.selected)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| this.apply_field(&id, Field::Icon, name.to_owned(), window, cx))),
             )
@@ -1320,7 +1288,7 @@ impl Explorer {
         let args = self.input_box(&id, Field::Args, config::join_args(&command.args), tr("Arguments, e.g. {paths}", "Argumentos, p. ej. {paths}"), window, cx, p);
         let extensions = self.input_box(&id, Field::Extensions, command.extensions.join(", "), tr("Only these extensions (empty: all), e.g. rs, toml", "Solo estas extensiones (vacío: todas), p. ej. rs, toml"), window, cx, p);
         let target_id = id.clone();
-        let applies = self.segmented_on("applies", &[tr("All", "Todo"), tr("Files", "Archivos"), tr("Folders", "Carpetas")], command.applies_to as usize, p.field, p, cx, move |this, i, window, cx| {
+        let applies = self.segmented_on(window, "applies", &[tr("All", "Todo"), tr("Files", "Archivos"), tr("Folders", "Carpetas")], command.applies_to as usize, p.field, p, cx, move |this, i, window, cx| {
             let id = target_id.clone();
             this.edit_config(window, cx, move |c| {
                 if let Some(command) = c.commands.iter_mut().find(|x| x.id == id) {
@@ -1329,7 +1297,7 @@ impl Explorer {
             });
         });
         let window_id = id.clone();
-        let show = self.toggle(("window", 0usize), command.show_window, tr("Show the program window", "Mostrar la ventana del programa"), p, cx, move |this, window, cx| {
+        let show = self.toggle(window, ("window", 0usize), command.show_window, tr("Show the program window", "Mostrar la ventana del programa"), p, cx, move |this, window, cx| {
             let id = window_id.clone();
             this.edit_config(window, cx, move |c| {
                 if let Some(command) = c.commands.iter_mut().find(|x| x.id == id) {
@@ -1347,7 +1315,7 @@ impl Explorer {
             .p(px(12.0))
             .ml(px(26.0))
             .rounded(px(theme::round(8.0)))
-            .bg(rgb(p.surface))
+            .bg(glass(p.surface))
             .child(field_row(tr("Name", "Nombre"), name))
             .child(field_row(tr("Icon", "Icono"), icon))
             .child(field_row(tr("Program", "Programa"), run))
@@ -1361,7 +1329,7 @@ impl Explorer {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(self.shortcut_button(("shortcut-cmd", 0usize), target, shortcut.clone(), p, cx).bg(rgb(p.field)))
+                    .child(self.shortcut_button(("shortcut-cmd", 0usize), target, shortcut.clone(), p, cx).bg(glass(p.field)))
                     .child(icon_button(("shortcut-cmd-x", 0usize), Lucide::X, tr("Remove the shortcut", "Quitar el atajo"), !shortcut.is_empty(), p).size(px(26.0)).cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.set_shortcut(window, cx, &clear, None)))),
             ))
             .child(

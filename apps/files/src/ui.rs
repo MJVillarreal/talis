@@ -13,7 +13,7 @@ use gpui::{
     UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowControlArea, WindowOptions,
     canvas, div, img, point, prelude::*, px, rgb, size, uniform_list,
 };
-use gpui_component::{Theme, 
+use gpui_component::{Theme, button::{Button, ButtonVariants as _}, menu::DropdownMenu as _, Sizable as _, 
     Root,
     input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp, SelectAll},
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
@@ -337,6 +337,8 @@ struct Explorer {
     editing_layout: bool,
     /// Collapsing the sidebar, showing the preview panel and the tray: each one glides.
     sidebar_glide: Glide,
+    /// How open each sidebar section is, by `SIDEBAR_SECTIONS`.
+    section_glides: [Glide; 3],
     preview_glide: Glide,
     tray_glide: Glide,
     scroll: UniformListScrollHandle,
@@ -598,6 +600,7 @@ fn animation_for(config: &config::Config) -> f32 {
         config::Animations::Off => false,
         config::Animations::Auto => theme::animations_enabled(),
     };
+    talis_shared::controls::set_animated(on);
     if on { 0.18 } else { 0.0 }
 }
 
@@ -630,7 +633,19 @@ fn icon_by_name(name: &str) -> Lucide {
 
 /// The color of a bar: with the acrylic look, what is behind the window shows through it.
 fn bar_color(color: u32) -> gpui::Rgba {
-    gpui::rgba(color << 8 | if theme::acrylic() { 0xa6 } else { 0xff })
+    gpui::rgba(color << 8 | if theme::acrylic() { 0xbf } else { 0xff })
+}
+
+/// The color of what is written on: fields, tabs, cards and what is selected. It lets only a little light
+/// through, so that it reads the same.
+fn glass(color: u32) -> gpui::Rgba {
+    gpui::rgba(color << 8 | if theme::acrylic() { 0x99 } else { 0xff })
+}
+
+/// The color of what holds the files. It lies over the window's own color, so little of it is enough to read on
+/// and what is behind still shows.
+fn content_color(color: u32) -> gpui::Rgba {
+    gpui::rgba(color << 8 | if theme::acrylic() { 0x59 } else { 0xff })
 }
 
 /// Icon and text of a built-in action, for the menu and the toolbar.
@@ -1047,6 +1062,7 @@ impl Explorer {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let config_now = app.config.clone();
+        let folded = app.folded;
         let mut this = Self {
             app,
             focus,
@@ -1064,6 +1080,7 @@ impl Explorer {
             net_pass,
             editing_layout: false,
             sidebar_glide: Glide::new(config_now.layout.collapsed),
+            section_glides: folded.map(|folded| Glide::new(!folded)),
             preview_glide: Glide::new(false),
             tray_glide: Glide::new(false),
             scroll: UniformListScrollHandle::new(),
@@ -1791,9 +1808,9 @@ impl Explorer {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(if active { p.text } else { p.dim }))
                 .map(|t| match active {
-                    true => t.bg(rgb(p.selected)),
+                    true => t.bg(glass(p.selected)),
                     // The others have a background too: without it you cannot see where each one ends.
-                    false => t.bg(rgb(p.field)).hover(|s| s.bg(rgb(p.hover))),
+                    false => t.bg(glass(p.field)).hover(|s| s.bg(rgb(p.hover))),
                 })
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 // The × only shows on the current tab or under the pointer.
@@ -1835,7 +1852,7 @@ impl Explorer {
         let wash = theme::drop_wash(p);
         let tray_button = icon_button("tray", Lucide::Inbox, if open { tr("Hide the tray", "Ocultar la bandeja") } else { tr("Tray", "Bandeja") }, true, p)
             .relative()
-            .when(open, |b| b.bg(rgb(p.selected)))
+            .when(open, |b| b.bg(glass(p.selected)))
             .when(held > 0, |b| b.child(div().absolute().top(px(1.0)).right(px(1.0)).flex().items_center().justify_center().h(px(14.0)).min_w(px(14.0)).px(px(3.0)).rounded_full().bg(rgb(p.accent)).text_color(rgb(p.on_accent)).text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD).child(held.to_string())))
             // Dropping files on the button sets them aside.
             .drag_over::<DragFiles>(move |s, _, _, _| s.bg(wash))
@@ -1861,11 +1878,11 @@ impl Explorer {
             .child(plus.ml(px(6.0)))
             .child(div().flex_1().h_full().min_w(px(40.0)).window_control_area(WindowControlArea::Drag))
             .child(tray_button)
-            .child(workspaces)
+            .child(workspaces.ml(px(4.0)))
     }
 
     /// Collapse, search in the middle and the window buttons; the rest drags the window.
-    fn title_bar(&mut self, width: f32, window: &Window, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn title_bar(&mut self, width: f32, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
         let search_width = (width * 0.4).clamp(200.0, 520.0);
         // What is left of the search before it: the margin and the collapse button.
         let lead = ((width - search_width) / 2.0 - 82.0).max(8.0);
@@ -1913,7 +1930,7 @@ impl Explorer {
             // The free gaps drag the window and, on double click, maximize it.
             .child(
                 icon_button("edit-layout", Lucide::PencilRuler, if self.editing_layout { tr("Finish customizing", "Terminar de personalizar") } else { tr("Customize the layout", "Personalizar el diseño") }, true, p)
-                    .when(self.editing_layout, |b| b.bg(rgb(p.selected)))
+                    .when(self.editing_layout, |b| b.bg(glass(p.selected)))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.editing_layout = !this.editing_layout;
@@ -1947,7 +1964,7 @@ impl Explorer {
             .h(px(32.0))
             .px(px(10.0))
             .rounded(px(theme::round(8.0)))
-            .bg(rgb(p.field))
+            .bg(glass(p.field))
             .overflow_hidden();
         if self.app.editing_address {
             return field.child(Input::new(&self.address).appearance(false));
@@ -1982,7 +1999,7 @@ impl Explorer {
                 .max_w(px(220.0))
                 // Only the current folder shrinks (with an ellipsis) if not even it fits.
                 .map(|c| if i + 1 == parts.len() { c.min_w_0() } else { c.flex_none() })
-                .hover(|s| s.bg(rgb(p.selected)))
+                .hover(|s| s.bg(glass(p.selected)))
                 .child(div().truncate().child(label))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Go(target.clone()), cx)));
@@ -2039,7 +2056,7 @@ impl Explorer {
             .font_weight(FontWeight::MEDIUM)
             .map(|d| match everywhere {
                 true => d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)),
-                false => d.bg(rgb(p.surface)).text_color(rgb(p.dim)).hover(|s| s.bg(rgb(p.hover))),
+                false => d.bg(glass(p.surface)).text_color(rgb(p.dim)).hover(|s| s.bg(rgb(p.hover))),
             })
             .child(lucide(if everywhere { Lucide::HardDrive } else { Lucide::Folder }, 12.0))
             .child(if everywhere { tr("PC", "Equipo") } else { tr("Here", "Aquí") })
@@ -2075,7 +2092,7 @@ impl Explorer {
             .h(px(32.0))
             .pl(px(10.0))
             .rounded(px(theme::round(8.0)))
-            .bg(rgb(p.field))
+            .bg(glass(p.field))
             .child(search_icon)
             .child(div().flex_1().min_w_0().child(Input::new(&self.search).appearance(false)))
             .child(contents)
@@ -2083,7 +2100,7 @@ impl Explorer {
     }
 
     /// The thin row on top of the content: navigate, path and view.
-    fn toolbar(&mut self, width: f32, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn toolbar(&mut self, width: f32, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
         if self.editing_layout {
             return self.toolbar_editor(p, cx);
         }
@@ -2091,7 +2108,7 @@ impl Explorer {
         let (left, right) = (&config.layout.navigation, &config.layout.bar_right);
         // What the address bar has left once the buttons take theirs.
         let room = (width - 60.0 - 38.0 * (left.len() + right.len()) as f32).max(120.0);
-        let (left, right) = (self.tool_row(left, false, p, cx), self.tool_row(right, false, p, cx));
+        let (left, right) = (self.tool_row(window, left, false, p, cx), self.tool_row(window, right, false, p, cx));
         div().flex().flex_none().items_center().gap(px(4.0)).px(px(8.0)).py(px(8.0)).child(left).child(div().w(px(4.0))).child(self.address_bar(room, p, cx)).child(div().w(px(4.0))).child(right)
     }
 
@@ -2127,7 +2144,7 @@ impl Explorer {
                     .pl(px(8.0))
                     .pr(px(4.0))
                     .rounded(px(theme::round(8.0)))
-                    .bg(rgb(p.field))
+                    .bg(glass(p.field))
                     .hover(|s| s.bg(rgb(p.hover)))
                     .child(div().flex().flex_none().items_center().justify_center().size(px(28.0)).child(picture))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).child(name))
@@ -2187,7 +2204,7 @@ impl Explorer {
         let (picture, name, kind): (AnyElement, String, String);
         let mut facts: Vec<(&'static str, String)> = Vec::new();
         let mut actions = false;
-        let holder = |inner: AnyElement| div().flex().flex_none().items_center().justify_center().w_full().h(px(180.0)).rounded(px(theme::round(12.0))).bg(rgb(p.field)).overflow_hidden().child(inner);
+        let holder = |inner: AnyElement| div().flex().flex_none().items_center().justify_center().w_full().h(px(180.0)).rounded(px(theme::round(12.0))).bg(glass(p.field)).overflow_hidden().child(inner);
         match &targets[..] {
             [one] => {
                 let entry = self.app.entries.iter().find(|e| e.path == *one);
@@ -2260,7 +2277,7 @@ impl Explorer {
 
     /// Action buttons: only those usable now show (with a selection, or "Paste" if there is
     /// something on the clipboard). Which ones and in what order comes from the settings.
-    fn actions(&mut self, selected: usize, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn actions(&mut self, selected: usize, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
         let mut row = div().flex().items_center().gap(px(2.0));
         if is_trash(&self.app.dir()) {
             let button = |id: &'static str, label: &'static str, color: u32, action: Action, cx: &mut Context<Self>| {
@@ -2283,7 +2300,7 @@ impl Explorer {
         }
         let _ = selected;
         let ids = self.app.config.toolbar.buttons.clone();
-        row = row.child(self.tool_row(&ids, true, p, cx));
+        row = row.child(self.tool_row(window, &ids, true, p, cx));
         row
     }
 
@@ -2305,7 +2322,7 @@ impl Explorer {
             .px(px(7.5))
             .rounded(px(theme::round(8.0)))
             .map(|r| match (current, menu_open) {
-                (true, _) => r.bg(rgb(p.selected)),
+                (true, _) => r.bg(glass(p.selected)),
                 (false, true) => r.bg(rgb(p.hover)),
                 (false, false) => r.hover(|s| s.bg(rgb(p.hover))),
             })
@@ -2330,23 +2347,88 @@ impl Explorer {
             .into_any_element()
     }
 
-    /// Right click on "Favorites": show again the default ones that were removed.
-    fn favorites_header(&self, header: Div, cx: &mut Context<Self>) -> AnyElement {
+    /// The title of a sidebar section: a click folds it. The favorites one also has the menu of what is in it.
+    fn section_header(&self, at: usize, title: &'static str, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        // Collapsed, a line stands for the title.
+        if self.rail() {
+            return div().flex_none().mx(px(6.0)).my(px(6.0)).h(px(1.0)).bg(rgb(p.line)).into_any_element();
+        }
+        let folded = self.app.folded[at];
+        let group = SharedString::from(config::SIDEBAR_SECTIONS[at]);
+        let arrow = lucide(if folded { Lucide::ChevronRight } else { Lucide::ChevronDown }, 13.0);
+        let header = div()
+            .id(("section", at))
+            .group(group.clone())
+            .role(Role::Button)
+            .aria_label(title)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(28.0))
+            .pt(px(4.0))
+            .pl(px(10.0))
+            .pr(px(2.0))
+            .rounded(px(theme::round(8.0)))
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(p.dim))
+            .child(title)
+            // Folded, the arrow stays in sight: it says there is more.
+            .child(div().when(!folded, |d| d.opacity(0.0).group_hover(group.clone(), |s| s.opacity(1.0))).child(arrow))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.act(Action::ToggleSection(at), cx)));
+        if at != 0 {
+            return header.into_any_element();
+        }
+        let wash = theme::drop_wash(p);
+        let more = Button::new("favorites-more").ghost().xsmall().cursor_pointer().child(lucide(Lucide::Ellipsis, 15.0));
+        let menu = self.favorites_menu(cx);
+        let same = menu.clone();
+        header
+            // A folder dropped here gets pinned (the list takes the drop).
+            .drag_over::<DragFiles>(move |s, _, _, _| s.bg(wash))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("favorites-more-area")
+                    .opacity(0.0)
+                    .group_hover(group, |s| s.opacity(1.0))
+                    // Opening the menu does not fold the section.
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(more.dropdown_menu(move |m, _, _| menu(m))),
+            )
+            .context_menu(move |m, _, _| same(m))
+            .into_any_element()
+    }
+
+    /// What can be in favorites, ticked if it is.
+    fn favorites_menu(&self, cx: &mut Context<Self>) -> Rc<dyn Fn(PopupMenu) -> PopupMenu> {
         let view = cx.entity().downgrade();
-        let missing: Vec<PathBuf> = default_favorites().into_iter().filter(|d| !self.app.favorites.contains(d)).collect();
-        let hidden_recent = self.app.hide_recent;
-        header.id("favorites").context_menu(move |menu, _, _| {
-            let mut menu = menu.min_w(px(230.0));
-            if hidden_recent {
-                menu = menu.item(menu_item(&view, Lucide::Eye, tr("Show Recent", "Mostrar Recientes"), "", Action::PinRecent(true)));
+        let pinned = self.app.favorites.clone();
+        let mut known = default_favorites();
+        for path in pinned.iter().chain(&self.app.removed) {
+            if !known.contains(path) {
+                known.push(path.clone());
             }
-            for path in &missing {
-                let (_, name) = favorite(path);
-                menu = menu.item(menu_item(&view, Lucide::Eye, trf!("Show {name}", "Mostrar {name}"), "", Action::Pin(path.clone())));
+        }
+        let recent = !self.app.hide_recent;
+        let dir = self.app.dir();
+        let here = (dir.is_dir() && !known.contains(&dir)).then_some(dir);
+        let mark = |on: bool| if on { Lucide::SquareCheck } else { Lucide::Square };
+        Rc::new(move |menu: PopupMenu| {
+            let mut menu = menu.min_w(px(230.0)).item(menu_item(&view, mark(recent), tr("Recent", "Recientes"), "", Action::PinRecent(!recent)));
+            for path in &known {
+                let on = pinned.contains(path);
+                let action = if on { Action::Unpin(path.clone()) } else { Action::Pin(path.clone()) };
+                menu = menu.item(menu_item(&view, mark(on), favorite(path).1, "", action));
+            }
+            menu = menu.separator();
+            if let Some(here) = &here {
+                menu = menu.item(menu_item(&view, Lucide::Plus, tr("Add this folder", "Agregar esta carpeta"), "", Action::Pin(here.clone())));
             }
             menu.item(menu_item(&view, Lucide::RotateCcw, tr("Restore defaults", "Restaurar predeterminados"), "", Action::ResetFavorites))
         })
-        .into_any_element()
     }
 
     /// Drawn as the strip of icons: from halfway through the collapse.
@@ -2362,20 +2444,6 @@ impl Explorer {
     fn sidebar(&mut self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let dir = self.app.dir();
         let (collapsed, width) = (self.rail(), self.sidebar_width());
-        let section = |text: &'static str| {
-            // Collapsed, a line stands for the title.
-            if collapsed {
-                return div().flex_none().mx(px(6.0)).my(px(6.0)).h(px(1.0)).bg(rgb(p.line));
-            }
-            div()
-                .px(px(10.0))
-                .pt(px(8.0))
-                .pb(px(2.0))
-                .text_size(px(11.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p.dim))
-                .child(text)
-        };
         let mut list = div()
             .id("places")
             .flex()
@@ -2396,11 +2464,14 @@ impl Explorer {
                 }
             }));
         // Each section is built on its own and they are put in the order chosen.
-        let mut favorite_rows = vec![self.favorites_header(section(tr("Favorites", "Favoritos")), cx), self.home_row(p, cx)];
+        let row_height = if collapsed { 32.0 } else { 30.0 };
+        let mut favorite_rows = vec![self.home_row(p, cx)];
         if !self.app.hide_recent {
-            favorite_rows.push(self.recent_row(p, cx).into_any_element());
+            favorite_rows.push(self.recent_row(p, cx));
         }
-        let mut drive_rows = vec![section(tr("Drives", "Unidades")).into_any_element()];
+        // The height of each section whole, to fold it smoothly: its rows and the gaps between them.
+        let mut tall = [favorite_rows.len() as f32 * (row_height + 1.0), 0.0, 0.0];
+        let mut drive_rows = Vec::new();
         let volumes = self.app.volumes.lock().map(|v| v.clone()).unwrap_or_default();
         let favorites = self.app.favorites.len();
         let accent = p.accent_text;
@@ -2449,7 +2520,7 @@ impl Explorer {
                 .px(px(7.5))
                 .rounded(px(theme::round(8.0)))
                 .map(|r| match (current, menu_open) {
-                    (true, _) => r.bg(rgb(p.selected)),
+                    (true, _) => r.bg(glass(p.selected)),
                     // With its context menu open, the row stays highlighted even if the mouse is on the menu.
                     (false, true) => r.bg(rgb(p.hover)),
                     (false, false) => r.hover(|s| s.bg(rgb(p.hover))),
@@ -2501,6 +2572,7 @@ impl Explorer {
             };
             let drive = !is_virtual(&open_path) && open_path.parent().is_none();
             let rows = if pinned { &mut favorite_rows } else { &mut drive_rows };
+            tall[usize::from(!pinned)] += if used.is_some() && !collapsed { 40.0 } else { row_height } + 1.0;
             rows.push(match drive || pinned {
                 // Noted before the library opens the menu (its handler goes after this one).
                 true => div()
@@ -2525,6 +2597,7 @@ impl Explorer {
                 false => row.into_any_element(),
             });
         }
+        tall[1] += row_height + 1.0;
         drive_rows.push(
             div()
                 .id("add-network")
@@ -2554,9 +2627,7 @@ impl Explorer {
         // The tags in use, at the end.
         let used = self.app.tags.used();
         let mut tag_rows = Vec::new();
-        if !used.is_empty() {
-            tag_rows.push(section(tr("Tags", "Etiquetas")).into_any_element());
-        }
+        tall[2] = used.len() as f32 * (row_height + 1.0);
         let shown = self.app.shown();
         for tag in used {
             tag_rows.push(
@@ -2572,7 +2643,7 @@ impl Explorer {
                     .px(px(7.5))
                     .rounded(px(theme::round(8.0)))
                     .map(|r| match shown == Some(extras::Shown::Tag(tag)) {
-                        true => r.bg(rgb(p.selected)),
+                        true => r.bg(glass(p.selected)),
                         false => r.hover(|s| s.bg(rgb(p.hover))),
                     })
                     .child(div().flex().flex_none().justify_center().w(px(17.0)).child(tag_dot(tag)))
@@ -2586,11 +2657,21 @@ impl Explorer {
             );
         }
         for id in &self.app.config.layout.sidebar {
-            list = list.children(std::mem::take(match id.as_str() {
-                "favorites" => &mut favorite_rows,
-                "drives" => &mut drive_rows,
-                _ => &mut tag_rows,
-            }));
+            let (at, title, rows) = match id.as_str() {
+                "favorites" => (0, tr("Favorites", "Favoritos"), std::mem::take(&mut favorite_rows)),
+                "drives" => (1, tr("Drives", "Unidades"), std::mem::take(&mut drive_rows)),
+                _ => (2, tr("Tags", "Etiquetas"), std::mem::take(&mut tag_rows)),
+            };
+            if rows.is_empty() {
+                continue;
+            }
+            list = list.child(self.section_header(at, title, p, cx));
+            // As a strip of icons there are no titles to open them with: everything shows.
+            let open = if collapsed { 1.0 } else { self.section_glides[at].eased() };
+            if open > 0.0 {
+                let body = div().flex().flex_col().flex_none().gap(px(1.0)).children(rows);
+                list = list.child(body.when(open < 1.0, |d| d.overflow_hidden().h(px((tall[at] - 1.0) * open))));
+            }
         }
         div().flex().flex_col().flex_none().w(px(width)).h_full().overflow_hidden().child(list).children(self.update_button(p, cx)).child(self.settings_row(p, cx))
     }
@@ -2612,7 +2693,7 @@ impl Explorer {
             .px(px(7.5))
             .rounded(px(theme::round(8.0)))
             .map(|r| match current {
-                true => r.bg(rgb(p.selected)),
+                true => r.bg(glass(p.selected)),
                 false => r.hover(|s| s.bg(rgb(p.hover))),
             })
             .child(theme::icon(Icon::Symbol(Lucide::House), 17.0, p.accent_text))
@@ -2640,7 +2721,7 @@ impl Explorer {
             .mx(px(10.0)).mb(px(2.0)).px(px(7.5))
             .rounded(px(theme::round(8.0)))
             .map(|r| match current {
-                true => r.bg(rgb(p.selected)),
+                true => r.bg(glass(p.selected)),
                 false => r.hover(|s| s.bg(rgb(p.hover))),
             })
             .child(lucide(Lucide::Settings, 17.0).text_color(rgb(p.accent_text)))
@@ -2692,8 +2773,11 @@ impl Explorer {
                 .text_color(rgb(p.on_accent))
                 .font_weight(FontWeight::MEDIUM)
                 .relative()
-                .overflow_hidden()
-                .when_some(filled, |d, part| d.child(div().absolute().top_0().left_0().bottom_0().w(gpui::relative(part)).bg(paint)))
+                // Clips are square here: the paint is as big and as round as the button, and what cuts it is the part done.
+                .when_some(filled.filter(|part| *part > 0.0), |d, part| {
+                    let whole = div().h_full().w(gpui::relative(1.0 / part)).rounded(px(theme::round(8.0))).bg(paint);
+                    d.child(div().absolute().top_0().left_0().bottom_0().w(gpui::relative(part)).overflow_hidden().child(whole))
+                })
                 .child(lucide(Lucide::CircleArrowDown, 17.0))
                 .when(!self.rail(), |d| d.child(div().min_w_0().truncate().child(label.clone())))
                 .when_some(why.or_else(|| self.rail().then(|| label.clone())), |d, why| d.tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)))
@@ -2969,7 +3053,7 @@ impl Explorer {
                     .h(px(icon + 54.0))
                     .rounded(px(theme::round(8.0)))
                     .map(|c| match selected {
-                        true => c.bg(rgb(p.selected)),
+                        true => c.bg(glass(p.selected)),
                         false => c.hover(|s| s.bg(rgb(p.hover))),
                     })
                     .when(leaving.contains(&row), |c| c.left(px(dx)))
@@ -3066,7 +3150,7 @@ impl Explorer {
                     .p(px(14.0))
                     .rounded(px(theme::round(10.0)))
                     .bg(rgb(if menu_open { p.selected } else { p.field }))
-                    .hover(|s| s.bg(rgb(p.selected)))
+                    .hover(|s| s.bg(glass(p.selected)))
                     .child(
                         div()
                             .flex()
@@ -3124,8 +3208,8 @@ impl Explorer {
                 .h(px(48.0))
                 .px(px(12.0))
                 .rounded(px(theme::round(10.0)))
-                .bg(rgb(p.field))
-                .hover(|s| s.bg(rgb(p.selected)))
+                .bg(glass(p.field))
+                .hover(|s| s.bg(glass(p.selected)))
                 .child(theme::icon(icon, 24.0, p.accent_text))
                 .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name))
                 .cursor_pointer()
@@ -3380,7 +3464,7 @@ impl Explorer {
             .child(area)
     }
 
-    fn status_bar(&mut self, selected: usize, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn status_bar(&mut self, selected: usize, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
         let total = self.rows.len();
         let text = if self.app.loading.is_some() && total == 0 {
             tr("Loading…", "Cargando…").to_owned()
@@ -3440,7 +3524,7 @@ impl Explorer {
             .child(text)
             .children(self.stop_scan_button(p, cx))
             .child(div().flex_1())
-            .child(self.actions(selected, p, cx).text_color(rgb(p.text)));
+            .child(self.actions(selected, window, p, cx).text_color(rgb(p.text)));
         bar
     }
 
@@ -3583,7 +3667,7 @@ impl Explorer {
                 .h(px(34.0))
                 .px(px(4.0))
                 .rounded(px(theme::round(8.0)))
-                .bg(rgb(p.field))
+                .bg(glass(p.field))
                 .child(Input::new(&self.name).appearance(false))
         };
         let mut body = div().flex().flex_col().gap(px(8.0)).pt(px(8.0));
@@ -3665,12 +3749,12 @@ impl Explorer {
                 }
             }
             Dialog::Properties(path, progress, name, marks) => {
-                body = body.child(self.properties(path, progress, name, *marks, p, cx));
+                body = body.child(self.properties(window, path, progress, name, *marks, p, cx));
             }
             Dialog::Report(text) => {
                 body = body
                     .child(small(tr("This is everything that will be sent. It holds no file or folder names, and nothing leaves your computer until you send the form on GitHub.", "Esto es todo lo que se enviará. No tiene nombres de archivos ni carpetas, y nada sale de tu equipo hasta que envíes el formulario en GitHub.").into()))
-                    .child(div().id("report-text").max_h(px(260.0)).overflow_y_scroll().p(px(10.0)).rounded(px(theme::round(8.0))).bg(rgb(p.field)).text_size(px(11.5)).font_family("Consolas").child(text.clone()))
+                    .child(div().id("report-text").max_h(px(260.0)).overflow_y_scroll().p(px(10.0)).rounded(px(theme::round(8.0))).bg(glass(p.field)).text_size(px(11.5)).font_family("Consolas").child(text.clone()))
                     .child(small(tr("The whole text is copied to the clipboard: paste it in the form if it is cut.", "Todo el texto se copia al portapapeles: pegalo en el formulario si queda cortado.").into()));
             }
         }
@@ -3713,7 +3797,7 @@ impl Explorer {
 
     /// Big icon and editable name, what can be done with it, its data and its attributes.
     #[allow(clippy::too_many_arguments)]
-    fn properties(&mut self, path: &Path, progress: &ops::Progress, name: &str, marks: u32, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn properties(&mut self, window: &mut Window, path: &Path, progress: &ops::Progress, name: &str, marks: u32, p: &Palette, cx: &mut Context<Self>) -> Div {
         let meta = fs::metadata(path).ok();
         let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
         let renamable = meta.is_some() && path.file_name().is_some();
@@ -3793,7 +3877,7 @@ impl Explorer {
             if meta.is_none() || (is_dir && bit == 1) {
                 continue;
             }
-            let toggle = self.toggle(id, marks & bit != 0, label, p, cx, move |this, _, cx| {
+            let toggle = self.toggle(window, id, marks & bit != 0, label, p, cx, move |this, _, cx| {
                 if let Some(Dialog::Properties(_, _, _, marks)) = &mut this.app.dialog {
                     *marks ^= bit;
                 }
@@ -3948,7 +4032,7 @@ impl Explorer {
                             .h(px(h))
                             .mb(px(GAP))
                             .rounded(px(theme::round(4.0)))
-                            .bg(rgb(p.field))
+                            .bg(glass(p.field))
                             .text_color(rgb(p.dim))
                             .child(trf!("Page {}", "Página {}", i + 1))
                             .into_any_element(),
@@ -3982,7 +4066,7 @@ impl Explorer {
                                 .rounded(px(theme::round(6.0)))
                                 .text_size(px(12.5))
                                 .cursor_pointer()
-                                .when(on, |d| d.bg(rgb(p.selected)))
+                                .when(on, |d| d.bg(glass(p.selected)))
                                 .when(!on, |d| d.text_color(rgb(p.dim)).hover(|s| s.bg(rgb(p.hover))))
                                 .child(name.clone())
                                 .cursor_pointer()
@@ -4451,6 +4535,11 @@ impl Render for Explorer {
         if moving.contains(&true) {
             window.request_animation_frame();
         }
+        for (glide, folded) in self.section_glides.iter_mut().zip(self.app.folded) {
+            if glide.step(!folded, seconds) {
+                window.request_animation_frame();
+            }
+        }
         let title_bar = self.title_bar(width, window, &p, cx);
         let sidebar = if self.editing_layout { self.sidebar_editor(&p, cx) } else { self.sidebar(&p, cx) };
         // Dragging its edge changes the width; the edge is the side that faces the files.
@@ -4491,7 +4580,7 @@ impl Render for Explorer {
         // The panel leaves a margin on the right and has its own border.
         let avail = width - self.sidebar_width() - MARGIN - 2.0;
         let tab_row = self.tab_row(avail, &p, cx);
-        let toolbar = self.toolbar(avail, &p, cx);
+        let toolbar = self.toolbar(avail, window, &p, cx);
         let filters = if self.editing_layout { None } else { self.filter_bar(&p, cx) };
         let mine = self.app.active;
         let mine_left = (mine == 0) != self.flipped;
@@ -4575,7 +4664,7 @@ impl Render for Explorer {
         };
         // Editing, the middle is the editor and the bottom row is always there to be edited.
         let (content, tray, status) = if self.editing_layout {
-            (self.layout_stage(&p, cx).into_any_element(), None, Some(self.bottom_editor(&p, cx)))
+            (self.layout_stage(window, &p, cx).into_any_element(), None, Some(self.bottom_editor(&p, cx)))
         } else {
             (
                 content,
@@ -4598,7 +4687,7 @@ impl Render for Explorer {
                         .child(strip)
                         .child(edge)
                 }),
-                self.app.config.layout.status_bar.then(|| self.status_bar(selected, &p, cx)),
+                self.app.config.layout.status_bar.then(|| self.status_bar(selected, window, &p, cx)),
             )
         };
         let card = self.job_card(&p, cx);
@@ -4667,7 +4756,7 @@ impl Render for Explorer {
                     .rounded(px(theme::round(12.0)))
                     .border_1()
                     .border_color(rgb(p.line))
-                    .bg(rgb(p.surface))
+                    .bg(content_color(p.surface))
                     .child(toolbar)
                     .children(filters)
                     .child(content)

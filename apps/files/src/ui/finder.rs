@@ -188,7 +188,7 @@ impl Explorer {
             .h(px(36.0))
             .px(px(10.0))
             .rounded(px(theme::round(8.0)))
-            .bg(rgb(p.field))
+            .bg(glass(p.field))
             .when(!workspaces, |d| d.child(lucide(Lucide::Search, 15.0).text_color(rgb(p.dim))))
             .child(div().flex_1().min_w_0().child(Input::new(&self.find).appearance(false)));
         let row = |id: (&'static str, usize), label: String| {
@@ -206,7 +206,7 @@ impl Explorer {
         };
         let mut list = div().flex().flex_col().gap(px(2.0));
         // Drawn like keys: a thicker edge below.
-        let key = || div().flex().items_center().justify_center().h(px(20.0)).min_w(px(20.0)).px(px(5.0)).rounded(px(theme::round(5.0))).bg(rgb(p.field)).border_1().border_b_2().border_color(rgb(p.line)).text_size(px(11.0)).font_weight(FontWeight::MEDIUM);
+        let key = || div().flex().items_center().justify_center().h(px(20.0)).min_w(px(20.0)).px(px(5.0)).rounded(px(theme::round(5.0))).bg(glass(p.field)).border_1().border_b_2().border_color(rgb(p.line)).text_size(px(11.0)).font_weight(FontWeight::MEDIUM);
         let hint = |keys: Vec<Div>, what: &'static str| div().flex().items_center().gap(px(4.0)).children(keys).child(dim(what.to_owned()).pl(px(3.0)));
         let panel = if workspaces {
             for (i, workspace) in finder.saved.iter().enumerate() {
@@ -262,7 +262,7 @@ impl Explorer {
                 let parent = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
                 list = list.child(
                     row(("found", i), name.clone())
-                        .map(|r| if i == picked { r.bg(rgb(p.selected)) } else { r.hover(|s| s.bg(rgb(p.hover))) })
+                        .map(|r| if i == picked { r.bg(glass(p.selected)) } else { r.hover(|s| s.bg(rgb(p.hover))) })
                         .child(theme::icon(icon, 16.0, p.accent_text))
                         .child(div().flex_none().max_w(px(220.0)).truncate().child(name))
                         .child(dim(parent).flex_1().min_w_0().truncate())

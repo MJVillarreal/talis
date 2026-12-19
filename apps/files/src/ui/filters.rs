@@ -27,8 +27,8 @@ impl Explorer {
                 .text_size(px(12.5))
                 .map(|d| match (on, open == Some(slot)) {
                     (true, _) => d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)),
-                    (false, true) => d.bg(rgb(p.selected)),
-                    _ => d.bg(rgb(p.field)).hover(|s| s.bg(rgb(p.hover))),
+                    (false, true) => d.bg(glass(p.selected)),
+                    _ => d.bg(glass(p.field)).hover(|s| s.bg(rgb(p.hover))),
                 })
                 .child(div().when(!on, |d| d.text_color(rgb(p.dim))).child(if on { value } else { label }))
                 .child(lucide(if open == Some(slot) { Lucide::ChevronUp } else { Lucide::ChevronDown }, 13.0))

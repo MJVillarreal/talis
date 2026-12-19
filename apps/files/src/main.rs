@@ -526,6 +526,7 @@ enum Action {
     /// Moves the first to the position of the second.
     MoveFavorite(PathBuf, PathBuf),
     ResetFavorites,
+    ToggleSection(usize),
     /// Opens or closes the split view (two panes, each with its folder, selection and tabs).
     ToggleSplit,
     /// Shows or hides the panel with the preview of the selection.
@@ -667,6 +668,10 @@ struct App {
     update: Arc<Mutex<update::State>>,
     group: Group,
     hide_recent: bool,
+    /// Sidebar sections shown as just their title, as indexes of `SIDEBAR_SECTIONS`.
+    folded: [bool; 3],
+    /// Folders of the user's own taken out of favorites, newest last: the menu of the section offers them again.
+    removed: Vec<PathBuf>,
     /// Window with a single tab pulled out of another: it does not save its state.
     solo: bool,
     /// Git status of each open folder (filled by other threads).
@@ -953,6 +958,8 @@ impl App {
             update: Arc::default(),
             group: Group::None,
             hide_recent: false,
+            folded: [false; 3],
+            removed: Vec::new(),
             solo: false,
             git: Arc::default(),
             index_pending: false,
@@ -1191,6 +1198,18 @@ impl App {
         }
     }
 
+    /// The default folders are always offered: only the user's own have to be remembered.
+    fn remember_removed(&mut self, path: &Path) {
+        if default_favorites().iter().any(|f| f == path) {
+            return;
+        }
+        self.removed.retain(|f| f != path);
+        self.removed.push(path.to_path_buf());
+        if self.removed.len() > 8 {
+            self.removed.remove(0);
+        }
+    }
+
     fn state(&self) -> String {
         let sort = match self.sort.0 {
             Sort::Name => 0,
@@ -1212,6 +1231,14 @@ impl App {
         }
         if self.hide_recent {
             text += "recent=0\n";
+        }
+        for (name, folded) in config::SIDEBAR_SECTIONS.iter().zip(self.folded) {
+            if folded {
+                text += &format!("folded={name}\n");
+            }
+        }
+        for path in &self.removed {
+            text += &format!("removed={}\n", path.display());
         }
         for path in &self.tray {
             text += &format!("tray={}\n", path.display());
@@ -1237,6 +1264,12 @@ impl App {
                 }
                 "grid" => self.grid = value == "1",
                 "recent" => self.hide_recent = value == "0",
+                "folded" => {
+                    if let Some(i) = config::SIDEBAR_SECTIONS.iter().position(|s| *s == value) {
+                        self.folded[i] = true;
+                    }
+                }
+                "removed" if Path::new(value).is_dir() => self.removed.push(value.into()),
                 "group" => self.group = value.parse().ok().and_then(|i: usize| Group::ALL.get(i)).map_or(Group::None, |g| g.0),
                 "icon_size" => self.icon_size = value.parse().unwrap_or(64.0f32).clamp(48.0, 192.0),
                 "hidden" => self.show_hidden = value == "1",
@@ -2092,12 +2125,15 @@ impl App {
                 });
             }
             Action::Pin(path) => {
+                self.removed.retain(|f| f != &path);
                 if !self.favorites.contains(&path) {
                     self.favorites.push(path);
                 }
                 self.places = places(&self.favorites);
             }
+            Action::ToggleSection(i) => self.folded[i] = !self.folded[i],
             Action::Unpin(path) => {
+                self.remember_removed(&path);
                 self.favorites.retain(|f| f != &path);
                 self.places = places(&self.favorites);
             }
@@ -2112,7 +2148,11 @@ impl App {
             }
             Action::ResetFavorites => {
                 self.hide_recent = false;
+                for path in self.favorites.clone() {
+                    self.remember_removed(&path);
+                }
                 self.favorites = default_favorites();
+                self.removed.retain(|f| !self.favorites.contains(f));
                 self.places = places(&self.favorites);
             }
             Action::NewTab => {
@@ -2844,14 +2884,33 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_favorite_of_ones_own_is_remembered() {
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let mut app = App::new(Wake(tx));
+        app.removed.clear();
+        for i in 0..10 {
+            app.remember_removed(Path::new(&format!("mine{i}")));
+        }
+        app.remember_removed(Path::new("mine5"));
+        assert_eq!((app.removed.len(), app.removed.last().unwrap().as_path()), (8, Path::new("mine5")));
+        // The default ones are always in the menu: they take no room here.
+        for path in default_favorites() {
+            app.remember_removed(&path);
+        }
+        assert_eq!(app.removed.len(), 8);
+    }
+
+    #[test]
     fn what_is_saved_is_read_back() {
         let (tx, _rx) = futures::channel::mpsc::unbounded();
         let mut app = App::new(Wake(tx));
         app.index = None;
         app.favorites = vec![std::env::temp_dir()];
         (app.grid, app.show_hidden, app.hide_recent, app.icon_size) = (true, true, true, 96.0);
+        (app.folded, app.removed) = ([true, false, true], vec![std::env::temp_dir()]);
         let saved = app.state();
         app.favorites.clear();
+        (app.folded, app.removed) = ([false; 3], Vec::new());
         (app.grid, app.show_hidden, app.hide_recent, app.icon_size) = (false, false, false, 64.0);
         app.restore(&saved);
         assert_eq!(app.state(), saved);

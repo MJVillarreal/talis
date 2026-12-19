@@ -9,6 +9,7 @@ use crate::i18n::tr;
 
 use super::settings::{List, entry_info, list_key, list_mut, list_ref};
 use super::*;
+use talis_shared::controls;
 
 /// The four places where pieces can be put.
 const ZONES: [List; 4] = [List::Sidebar, List::Navigation, List::BarRight, List::Toolbar];
@@ -78,7 +79,7 @@ impl Explorer {
 
     /// The button for `id`, or nothing if it cannot be shown. Rows at the top show what cannot be used now as
     /// dimmed (so nothing moves); the bottom one (`compact`) leaves it out.
-    pub(super) fn tool_item(&self, id: &str, compact: bool, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn tool_item(&self, window: &mut Window, id: &str, compact: bool, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         const SPIN: f32 = 0.6;
         let config = &self.app.config;
         let any = !self.targets.is_empty();
@@ -108,16 +109,16 @@ impl Explorer {
         }
         if id == "toggle_view" {
             // The two views as one segmented control, like on iOS.
-            let mut views = div().flex().gap(px(2.0));
+            // As big as the other buttons: the row's own padding, under the highlight, takes no room.
+            let mut views = Vec::new();
             for (key, grid, icon, tip) in [("icons", true, Lucide::LayoutGrid, tr("Icons", "Iconos")), ("details", false, Lucide::List, tr("Details", "Detalles"))] {
-                let on = self.app.grid == grid;
-                let segment = icon_button(key, icon, tip, true, p).w(px(34.0)).h(px(26.0)).rounded(px(theme::round(6.0))).when(on, |s| s.bg(rgb(p.selected))).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                views.push(icon_button(key, icon, tip, true, p).h(px(height)).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     if this.app.grid != grid {
                         this.act(Action::ToggleGrid, cx);
                     }
-                }));
-                views = views.child(segment);
+                })));
             }
+            let views = controls::segmented("view-switch", views, usize::from(!self.app.grid), p.selected, window, cx).m(px(-2.0)).gap(px(4.0));
             return Some(views.into_any_element());
         }
         let (mut icon, label) = builtin_meta(id)?;
@@ -150,7 +151,7 @@ impl Explorer {
             "preview_panel" => tip = if on { tr("Hide the preview panel", "Ocultar el panel de vista previa").to_owned() } else { label.to_owned() },
             _ => {}
         }
-        let mut button = icon_button(format!("tb-{id}"), icon, hint(&tip, id), enabled, p).h(px(height)).when(on, |b| b.bg(rgb(p.selected))).when(config.is_destructive(id), |b| b.text_color(rgb(p.danger)));
+        let mut button = icon_button(format!("tb-{id}"), icon, hint(&tip, id), enabled, p).h(px(height)).when(on, |b| b.bg(glass(p.selected))).when(config.is_destructive(id), |b| b.text_color(rgb(p.danger)));
         if id == "reload" {
             // The font glyph cannot be rotated: it is hidden and the Lucide SVG is always used
             // (also at rest, so the drawing does not change when the spin ends).
@@ -170,10 +171,10 @@ impl Explorer {
     }
 
     /// The pieces of a row, in order.
-    pub(super) fn tool_row(&self, ids: &[String], compact: bool, p: &Palette, cx: &mut Context<Self>) -> Div {
+    pub(super) fn tool_row(&self, window: &mut Window, ids: &[String], compact: bool, p: &Palette, cx: &mut Context<Self>) -> Div {
         let mut row = div().flex().items_center().gap(px(if compact { 2.0 } else { 4.0 }));
         for id in ids {
-            row = row.children(self.tool_item(id, compact, p, cx));
+            row = row.children(self.tool_item(window, id, compact, p, cx));
         }
         row
     }
@@ -215,7 +216,7 @@ impl Explorer {
             .flex()
             .items_center()
             .rounded(px(theme::round(8.0)))
-            .bg(rgb(p.field))
+            .bg(glass(p.field))
             .border_1()
             .border_color(rgb(p.line))
             .hover(|s| s.border_color(rgb(accent)))
@@ -325,7 +326,7 @@ impl Explorer {
                     .justify_center()
                     .h(px(34.0))
                     .rounded(px(theme::round(8.0)))
-                    .bg(rgb(p.field))
+                    .bg(glass(p.field))
                     .text_size(px(12.0))
                     .text_color(rgb(p.dim))
                     .child(tr("Address bar", "Barra de direcciones")),
@@ -363,7 +364,7 @@ impl Explorer {
             .h(px(32.0))
             .px(px(10.0))
             .rounded(px(theme::round(8.0)))
-            .bg(rgb(p.surface))
+            .bg(glass(p.surface))
             .border_1()
             .border_color(rgb(p.line))
             .hover(|s| s.bg(rgb(p.hover)))
@@ -378,7 +379,7 @@ impl Explorer {
     }
 
     /// The middle of the window while editing: what is left out, the switches and the buttons to finish.
-    pub(super) fn layout_stage(&mut self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn layout_stage(&mut self, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let left = left_out(&self.app.config);
         let heading = |text: &'static str| div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.0)).child(text);
         let dim = |text: &'static str| div().text_size(px(12.0)).text_color(rgb(p.dim)).child(text);
@@ -390,18 +391,18 @@ impl Explorer {
             shelf = shelf.child(dim(tr("Everything is in use.", "Todo está en uso.")));
         }
         let c = self.app.config.clone();
-        let switch = |this: &Self, id: &'static str, name: &'static str, on: bool, change: fn(&mut Config), cx: &mut Context<Self>| {
-            let toggle = this.toggle(id, on, name, p, cx, move |this, window, cx| this.edit_config(window, cx, change));
+        let switch = |this: &Self, window: &mut Window, id: &'static str, name: &'static str, on: bool, change: fn(&mut Config), cx: &mut Context<Self>| {
+            let toggle = this.toggle(window, id, on, name, p, cx, move |this, window, cx| this.edit_config(window, cx, change));
             div().flex().items_center().justify_between().gap(px(12.0)).child(name).child(toggle)
         };
         let switches = div()
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(switch(self, "ed-status", tr("Status bar", "Barra de estado"), c.layout.status_bar, |c| c.layout.status_bar = !c.layout.status_bar, cx))
-            .child(switch(self, "ed-preview", tr("Preview panel", "Panel de vista previa"), c.layout.preview, |c| c.layout.preview = !c.layout.preview, cx))
-            .child(switch(self, "ed-compact", tr("Compact sidebar (icons only)", "Barra lateral compacta (solo íconos)"), c.layout.collapsed, |c| c.layout.collapsed = !c.layout.collapsed, cx));
-        let side = self.segmented("ed-side", &[tr("Left", "Izquierda"), tr("Right", "Derecha")], c.layout.sidebar_right as usize, p, cx, |this, i, window, cx| {
+            .child(switch(self, window, "ed-status", tr("Status bar", "Barra de estado"), c.layout.status_bar, |c| c.layout.status_bar = !c.layout.status_bar, cx))
+            .child(switch(self, window, "ed-preview", tr("Preview panel", "Panel de vista previa"), c.layout.preview, |c| c.layout.preview = !c.layout.preview, cx))
+            .child(switch(self, window, "ed-compact", tr("Compact sidebar (icons only)", "Barra lateral compacta (solo íconos)"), c.layout.collapsed, |c| c.layout.collapsed = !c.layout.collapsed, cx));
+        let side = self.segmented(window, "ed-side", &[tr("Left", "Izquierda"), tr("Right", "Derecha")], c.layout.sidebar_right as usize, p, cx, |this, i, window, cx| {
             this.edit_config(window, cx, move |c| c.layout.sidebar_right = i == 1);
         });
         let reset = self
@@ -441,7 +442,7 @@ impl Explorer {
             .max_w(px(640.0))
             .p(px(18.0))
             .rounded(px(theme::round(14.0)))
-            .bg(rgb(p.field))
+            .bg(glass(p.field))
             .child(
                 div()
                     .flex()

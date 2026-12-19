@@ -101,7 +101,7 @@ impl Explorer {
             window.request_animation_frame();
         }
         let dim = |text: &str| div().text_size(px(12.0)).text_color(rgb(p.dim)).child(text.to_owned());
-        let boxed = |input: &Entity<InputState>| div().flex().items_center().h(px(36.0)).px(px(6.0)).rounded(px(theme::round(8.0))).bg(rgb(p.field)).child(Input::new(input).appearance(false));
+        let boxed = |input: &Entity<InputState>| div().flex().items_center().h(px(36.0)).px(px(6.0)).rounded(px(theme::round(8.0))).bg(glass(p.field)).child(Input::new(input).appearance(false));
         // What it was taken for, next to the field, so a mistake shows before connecting.
         let (badge_icon, badge) = match kind {
             Some(network::Kind::Share) => (Lucide::FolderSymlink, tr("Shared folder", "Carpeta compartida")),
@@ -116,7 +116,7 @@ impl Explorer {
             .h(px(40.0))
             .px(px(12.0))
             .rounded(px(theme::round(10.0)))
-            .bg(rgb(p.field))
+            .bg(glass(p.field))
             .child(lucide(badge_icon, 16.0).text_color(rgb(if kind.is_some() { p.accent_text } else { p.dim })))
             .child(div().flex_1().min_w_0().child(Input::new(&self.net_server).appearance(false)))
             .child(div().flex_none().text_size(px(11.5)).text_color(rgb(p.dim)).child(badge));

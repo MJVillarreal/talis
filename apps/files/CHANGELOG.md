@@ -1,5 +1,14 @@
 # Talis Files
 
+## 0.3.3
+
+- A click on the title of Favorites, Drives or Tags folds that section.
+- The three dots next to Favorites add and remove what is in it, your own folders included.
+- Switches, tabs and the launcher shortcut list are animated, like in Talis Replay.
+- With acrylic on, the whole window is translucent, not only its bars, and a little less see-through.
+- Icons sit in the middle of their buttons, and the two view buttons are as big as the rest.
+- The fill of the Update button keeps inside its rounded corners.
+
 ## 0.3.2
 
 ### Changes
