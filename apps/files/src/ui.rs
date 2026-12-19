@@ -663,7 +663,7 @@ fn builtin_meta(id: &str) -> Option<(Lucide, &'static str)> {
         "compress" => (L::Archive, tr("Compress to ZIP", "Comprimir en ZIP")),
         "extract" => (L::PackageOpen, tr("Extract here", "Extraer aquí")),
         "copy_path" => (L::Link, tr("Copy path", "Copiar ruta")),
-        "rename" => (L::PenLine, tr("Rename", "Cambiar nombre")),
+        "rename" => (L::PenLine, tr("Rename", "Renombrar")),
         "delete" => (L::Trash2, tr("Delete", "Eliminar")),
         "properties" | "folder_properties" => (L::Info, tr("Properties", "Propiedades")),
         "send_qr" => (L::QrCode, tr("Transfer by QR", "Transferir por QR")),
@@ -3647,7 +3647,7 @@ impl Explorer {
         }
 
         let heading = match &dialog {
-            Dialog::Rename(..) => tr("Rename", "Cambiar nombre"),
+            Dialog::Rename(..) => tr("Rename", "Renombrar"),
             Dialog::NewFolder(_) => tr("New folder", "Nueva carpeta"),
             Dialog::BulkRename(..) => tr("Rename several", "Cambiar varios nombres"),
             Dialog::Delete(_) => tr("Delete", "Eliminar"),

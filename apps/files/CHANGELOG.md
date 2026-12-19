@@ -8,6 +8,7 @@
 - With acrylic on, the whole window is translucent, not only its bars, and a little less see-through.
 - Icons sit in the middle of their buttons, and the two view buttons are as big as the rest.
 - The fill of the Update button keeps inside its rounded corners.
+- In Spanish, the rename action is now "Renombrar", as in Talis Replay.
 
 ## 0.3.2
 
