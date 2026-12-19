@@ -135,7 +135,7 @@ pub fn product() -> setup::Product {
     setup::Product {
         name: APP,
         version: env!("CARGO_PKG_VERSION"),
-        icon: Lucide::Film,
+        icon: Lucide::Rewind,
         installed: installed(),
         choices: vec![setup::Choice { icon: Lucide::Power, title: tr("Start with Windows", "Arrancar con Windows").into(), detail: tr("So it is always ready to save.", "Para que siempre esté listo para guardar.").into(), on: proposed() }],
         install: |on| install(on[0]),
