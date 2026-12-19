@@ -1,5 +1,6 @@
 //! What every program of the Talis suite uses.
 
+pub mod controls;
 pub mod i18n;
 pub mod install;
 pub mod log;
