@@ -1,5 +1,9 @@
 # Talis
 
+## 0.2.1
+
+- A minimized window gives back the memory it is not using.
+
 ## 0.2.0
 
 - Talis Replay joins the suite: save what just happened on screen, and take a sound out afterwards.

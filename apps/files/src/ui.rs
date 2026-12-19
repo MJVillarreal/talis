@@ -447,6 +447,7 @@ pub fn run(background: bool) {
     gpui_platform::application().with_assets(gpui_kit_assets::Assets).with_quit_mode(gpui::QuitMode::Explicit).run(move |cx: &mut Gpui| {
         gpui_component::init(cx);
         theme::load_fonts(cx);
+        talis_shared::memory::give_back_when_minimized();
         if !background {
             open_explorer(cx);
         }

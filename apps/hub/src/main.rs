@@ -476,6 +476,7 @@ fn main() {
     }
     gpui_platform::application().with_assets(gpui_kit_assets::Assets).run(|cx: &mut App| {
         theme::load_fonts(cx);
+        talis_shared::memory::give_back_when_minimized();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(520.0), px(500.0)), cx))),
             titlebar: Some(TitlebarOptions { title: Some("Talis".into()), appears_transparent: true, ..Default::default() }),

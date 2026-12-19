@@ -4,6 +4,7 @@
 
 ### Changes
 
+- A minimized window gives back the memory it is not using.
 - Updates are signed: the program only installs a download whose minisign signature is valid, besides its SHA-256.
 - If an update fails or the new version closes at once, the previous version comes back by itself and
   `setup-failed.log` says why. If even that fails, Windows opens folders again.

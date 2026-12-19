@@ -1,5 +1,9 @@
 # Talis Replay
 
+## 0.1.2
+
+- A minimized window gives back the memory it is not using.
+
 ## 0.1.1
 
 - With a newer version out, the window shows a button to update, also while the program has been open for days.

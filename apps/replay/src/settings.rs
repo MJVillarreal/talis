@@ -607,6 +607,7 @@ pub fn run(settings: bool) {
     gpui_platform::application().with_assets(gpui_kit_assets::Assets).run(move |cx: &mut App| {
         gpui_component::init(cx);
         theme::load_fonts(cx);
+        talis_shared::memory::give_back_when_minimized();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(890.0), px(800.0)), cx))),
             window_min_size: Some(size(px(600.0), px(480.0))),
