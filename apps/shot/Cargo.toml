@@ -8,6 +8,16 @@ license = "MIT"
 image = { version = "0.25", default-features = false, features = ["png"] }
 lucide-icons.workspace = true
 talis-shared = { path = "../../shared" }
+unicode-segmentation = "1"
+# Text is laid out and drawn with DirectWrite, which shows emoji in color.
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+] }
+windows-numerics = "0.3"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -19,6 +29,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

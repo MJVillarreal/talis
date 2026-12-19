@@ -9,7 +9,7 @@ use talis_shared::{
     theme::Lucide,
 };
 
-use crate::tray;
+use crate::{shortcut, tray};
 
 const APP: &str = "Talis Shot";
 const EXE: &str = "talis-shot.exe";
@@ -115,8 +115,8 @@ pub fn product() -> setup::Product {
         },
         tip: Some(setup::Tip {
             choice: 0,
-            keys: vec![tr("Print Screen", "ImprPant").into()],
-            text: tr("captures from anywhere. Close other capture programs that use it", "captura desde cualquier lado. Cierra otros programas de captura que la usen").into(),
+            keys: vec![shortcut::label(&shortcut::current()).into()],
+            text: tr("captures from anywhere. Close other capture programs that use it", "captura desde cualquier lado. No tiene que haber otro programa de captura usándola").into(),
             button: tr("Try it now", "Probarlo ahora").into(),
             run: || {
                 tray::ask_capture();

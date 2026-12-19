@@ -14,7 +14,7 @@ run it and choose whether it starts with Windows, so the shortcut always works.
 
 ## Using it
 
-Press **Print Screen** and the desktop freezes. Drag to choose an area (a single click takes the whole monitor), draw
+Press **Print Screen** (or the shortcut you choose with **Change shortcut…** in the menu of the icon next to the clock) and the desktop freezes. Drag to choose an area (a single click takes the whole monitor), draw
 on it and press `Ctrl+C`. A click on the icon next to the clock also captures.
 
 If another program holds Print Screen (Lightshot, OneDrive...), close it or turn that shortcut off in it: Talis Shot
@@ -33,6 +33,7 @@ takes the key within a few seconds.
 - Fonts that come with every Windows: Segoe UI, Arial, Times New Roman, Consolas, Comic Sans MS and Impact.
 - Edited like anywhere else: select with the mouse, `Shift` + arrows or `Ctrl+A`; `Shift+Enter` starts a new line.
 - Click a text already written to edit it. Color, font and size apply to the whole text.
+- Emoji, in color: type them with the Windows panel (`Win` + `.`). Flags show as two letters, as everywhere in Windows.
 
 ### Changing what you placed
 - Click an element to select it (with no tool chosen, you can drag it at once).
@@ -63,7 +64,7 @@ Rest the mouse on a button and it tells you its name and shortcut.
 | Undo, redo | `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z` |
 | Remove what is selected | `Delete` |
 | Select the whole monitor | `Ctrl+A` |
-| Leave | `Esc` or right click |
+| Leave (asks first if something is drawn) | `Esc` or right click |
 
 ## Good to know
 
@@ -71,7 +72,6 @@ Rest the mouse on a button and it tells you its name and shortcut.
 - It speaks English, or Spanish when Windows is in Spanish.
 - It updates itself: on starting it installs the newest version, and **Update** in its menu next to the clock does it at any moment. It is removed from *Installed apps* in Windows.
 - The screen is frozen as it is when the shortcut is pressed; the mouse pointer is not included.
-- Emoji cannot be typed yet.
 
 ## Building
 

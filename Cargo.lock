@@ -6701,11 +6701,14 @@ dependencies = [
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",
+ "image",
  "lucide-icons",
  "minisign-verify",
  "serde_json",
  "sha2",
  "toml 0.8.23",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-sys 0.61.2",
 ]
 
@@ -6717,6 +6720,9 @@ dependencies = [
  "image",
  "lucide-icons",
  "talis-shared",
+ "unicode-segmentation",
+ "windows 0.62.2",
+ "windows-numerics 0.3.1",
  "windows-sys 0.61.2",
 ]
 

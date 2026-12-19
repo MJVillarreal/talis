@@ -5,6 +5,7 @@ mod draw;
 mod install;
 mod model;
 mod overlay;
+mod shortcut;
 mod tray;
 
 use talis_shared::setup;

@@ -7,7 +7,7 @@ use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     System::{DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*, SystemInformation::GetLocalTime},
-    UI::{Controls::Dialogs::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    UI::{Controls::Dialogs::*, HiDpi::*, Input::Ime::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 use crate::{
@@ -73,6 +73,12 @@ struct Overlay {
     hovered_font: Option<usize>,
     mouse: Point,
     sharing: Option<Sharing>,
+    /// Asking whether to throw the drawings away.
+    confirm: bool,
+    /// The first half of a character that arrives in two, as emoji do.
+    half: Option<u16>,
+    /// How many characters before the cursor are still being composed.
+    composing: usize,
     /// Quit the process when closed (one-shot captures).
     quits: bool,
 }
@@ -126,7 +132,10 @@ pub fn open() -> bool {
 
 /// Freezes the desktop and shows it. The caller runs the message loop.
 pub fn capture(quits: bool) {
-    if open() {
+    let up = unsafe { FindWindowW(wide(CLASS).as_ptr(), std::ptr::null()) };
+    if !up.is_null() {
+        // It may have been left behind another window: asking again brings it back.
+        unsafe { SetForegroundWindow(up) };
         return;
     }
     draw::start();
@@ -140,7 +149,7 @@ pub fn capture(quits: bool) {
         ReleaseDC(null_mut(), screen);
         let (Some(dim), Some(back), Some(base)) = (draw::dimmed(&shot), Dib::new(width, height), Dib::new(width, height)) else { return };
         base.copy(point(0, 0), &shot, Rect::sized(0, 0, width, height));
-        let state = Overlay { shot, dim, back, base, baked: 0, caret: true, brush: None, origin: point(x, y), selection: None, shapes: Vec::new(), history: Vec::new(), future: Vec::new(), saved: Vec::new(), picked: None, original: None, tool: None, color: COLORS[0], custom: saved_color(), picking: None, width: 4, drag: None, typing: None, hovered: None, tip: false, font: 0, hovered_font: None, mouse: point(0, 0), sharing: None, quits };
+        let state = Overlay { shot, dim, back, base, baked: 0, caret: true, brush: None, origin: point(x, y), selection: None, shapes: Vec::new(), history: Vec::new(), future: Vec::new(), saved: Vec::new(), picked: None, original: None, tool: None, color: COLORS[0], custom: saved_color(), picking: None, width: 4, drag: None, typing: None, hovered: None, tip: false, font: 0, hovered_font: None, mouse: point(0, 0), sharing: None, confirm: false, half: None, composing: 0, quits };
         let instance = GetModuleHandleW(std::ptr::null());
         let class = wide(CLASS);
         let definition = WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
@@ -366,7 +375,7 @@ impl Overlay {
             let (width, height, _) = share_menu(scale);
             all = all.union(Rect::sized(at.x, at.y, width, height).inflate(2));
         }
-        if self.qr_at().is_some() {
+        if self.qr_at().is_some() || self.confirm {
             all = all.union(self.screen());
         }
         all
@@ -413,6 +422,33 @@ impl Overlay {
         Some((point((screen.left + screen.right - card.width) / 2, (screen.top + screen.bottom - card.height) / 2), scale))
     }
 
+    /// Where the question about discarding goes: in the middle of the selection's monitor.
+    fn confirm_at(&self) -> Option<(Point, f32)> {
+        if !self.confirm {
+            return None;
+        }
+        let selection = self.selection?;
+        let (screen, scale) = monitor(point(selection.right - 1, selection.bottom - 1), self.origin);
+        let (width, height, _) = dialog_places(scale, false);
+        Some((point((screen.left + screen.right - width) / 2, (screen.top + screen.bottom - height) / 2), scale))
+    }
+
+    fn confirm_button(&self, p: Point) -> Option<usize> {
+        let (at, scale) = self.confirm_at()?;
+        dialog_places(scale, false).2.iter().position(|r| r.contains(point(p.x - at.x, p.y - at.y)))
+    }
+
+    /// Closes, asking first if something drawn would be lost.
+    fn leave(&mut self) -> After {
+        self.commit();
+        if self.shapes.is_empty() || self.selection.is_none() {
+            return After::Close;
+        }
+        self.picking = None;
+        self.confirm = true;
+        After::Nothing
+    }
+
     fn on_share_row(&self, p: Point) -> bool {
         self.share_menu_at().is_some_and(|(at, scale)| share_menu(scale).2.contains(point(p.x - at.x, p.y - at.y)))
     }
@@ -444,6 +480,14 @@ impl Overlay {
     }
 
     fn press(&mut self, p: Point, window: HWND) -> After {
+        if self.confirm {
+            match self.confirm_button(p) {
+                Some(1) => return After::Close,
+                Some(_) => self.confirm = false,
+                None => {}
+            }
+            return After::Nothing;
+        }
         match self.sharing {
             // "OK" or a click outside closes it.
             Some(Sharing::Qr(..)) => {
@@ -640,7 +684,7 @@ impl Overlay {
                 self.picking = None;
                 self.sharing = Some(Sharing::Menu);
             }
-            Button::Close => return After::Close,
+            Button::Close => return self.leave(),
         }
         After::Nothing
     }
@@ -662,6 +706,14 @@ impl Overlay {
     fn key(&mut self, key: u16, window: HWND) -> After {
         let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
         let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+        if self.confirm {
+            match key {
+                VK_ESCAPE => self.confirm = false,
+                VK_RETURN => return After::Close,
+                _ => {}
+            }
+            return After::Nothing;
+        }
         // While sharing only Esc does something: what was shared does not change under the QR.
         if self.sharing.is_some() {
             if key == VK_ESCAPE || key == VK_RETURN {
@@ -725,7 +777,7 @@ impl Overlay {
             VK_ESCAPE if self.picked.is_some() => self.deselect(),
             // Pressing or letting go of Shift straightens at once, without moving the mouse.
             VK_SHIFT if matches!(self.drag, Some(Drag::Draw | Drag::Change(..))) => self.moved(self.mouse),
-            VK_ESCAPE => return After::Close,
+            VK_ESCAPE => return self.leave(),
             0x43 if ctrl => return self.copy(window), // C
             // Ctrl+Shift+S shares.
             0x53 if ctrl && shift => {
@@ -755,7 +807,23 @@ impl Overlay {
         After::Nothing
     }
 
+    fn compose(&mut self, with: &str, done: bool) {
+        let before = self.composing;
+        let Some((shape, edit)) = self.written() else { return };
+        let length = edit.compose(&mut shape.text, before, with);
+        self.composing = if done { 0 } else { length };
+        self.caret = true;
+    }
+
     fn typed(&mut self, unit: u16) {
+        if self.confirm {
+            return;
+        }
+        if (0xd800..0xdc00).contains(&unit) {
+            self.half = Some(unit);
+            return;
+        }
+        let half = self.half.take();
         self.caret = true;
         let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
         let Some((shape, edit)) = self.written() else { return };
@@ -764,7 +832,12 @@ impl Overlay {
             // Enter ends the text; with Shift it starts a new line.
             13 if shift => edit.replace(&mut shape.text, "\n"),
             13 => self.commit(),
-            // shortcut: characters outside the basic plane (emoji) are skipped; pair the surrogates if needed.
+            // Emoji arrive in two halves.
+            0xdc00..0xe000 => {
+                if let Some(Ok(c)) = half.and_then(|first| char::decode_utf16([first, unit]).next()) {
+                    edit.replace(&mut shape.text, c.encode_utf8(&mut [0; 4]));
+                }
+            }
             // 127 is what Ctrl+Backspace sends.
             unit if unit >= 32 && unit != 127 => {
                 if let Some(c) = char::from_u32(u32::from(unit)) {
@@ -789,7 +862,7 @@ impl Overlay {
         }
         let damage = damage.within(self.screen());
         let picking = self.picker_at().zip(self.picking).map(|((at, scale), hsv)| (at, scale, hsv));
-        let scene = Scene { selection: self.selection, active: active.and_then(|i| self.shapes.get(i)), edit: self.typing.map(|t| (t.1, self.caret)), picked: self.picked.map(|_| monitor(self.mouse, self.origin).1), tool: self.tool, color: self.color, custom: self.custom, picker: picking, hovered: self.hovered, history: (!self.history.is_empty() || self.shapes != self.saved, !self.future.is_empty()), fonts: self.fonts_at().map(|(at, scale)| (at, scale, self.font, self.hovered_font)), tip: self.tip_at().filter(|_| self.sharing.is_none()), bar: self.bar(), share_menu: self.share_menu_at().map(|(at, scale)| (at, scale, self.on_share_row(self.mouse))), qr: self.qr_at().and_then(|(at, scale)| match &self.sharing {
+        let scene = Scene { selection: self.selection, active: active.and_then(|i| self.shapes.get(i)), edit: self.typing.map(|t| (t.1, self.caret)), picked: self.picked.map(|_| monitor(self.mouse, self.origin).1), tool: self.tool, color: self.color, custom: self.custom, picker: picking, hovered: self.hovered, history: (!self.history.is_empty() || self.shapes != self.saved, !self.future.is_empty()), fonts: self.fonts_at().map(|(at, scale)| (at, scale, self.font, self.hovered_font)), tip: self.tip_at().filter(|_| self.sharing.is_none()), bar: self.bar(), share_menu: self.share_menu_at().map(|(at, scale)| (at, scale, self.on_share_row(self.mouse))), confirm: self.confirm_at().map(|(at, scale)| (at, scale, self.confirm_button(self.mouse))), qr: self.qr_at().and_then(|(at, scale)| match &self.sharing {
             Some(Sharing::Qr(server, _)) => Some((at, scale, server.code, server.url.as_str())),
             _ => None,
         }) };
@@ -804,8 +877,35 @@ impl Overlay {
             let (width, height, ..) = picker(scale);
             Rect::sized(at.x, at.y, width, height).contains(p)
         });
-        if self.sharing.is_some() || over_picker || self.button_at(p).is_some() || self.font_under(p).is_some() {
-            return system(IDC_ARROW);
+        // A hand over everything that can be pressed, the arrow over the rest of what floats.
+        let pressed = |on: bool| system(if on { IDC_HAND } else { IDC_ARROW });
+        if self.confirm {
+            return pressed(self.confirm_button(p).is_some());
+        }
+        if let Some((at, scale)) = self.qr_at() {
+            return pressed(draw::qr_card(scale).ok.contains(point(p.x - at.x, p.y - at.y)));
+        }
+        if over_picker {
+            let on = self.picker_at().is_some_and(|(at, scale)| {
+                let (.., field, strip) = picker(scale);
+                let inside = point(p.x - at.x, p.y - at.y);
+                field.contains(inside) || strip.inflate((4.0 * scale) as i32).contains(inside)
+            });
+            return pressed(on);
+        }
+        if let Some(button) = self.button_at(p) {
+            let off = match button {
+                Some(Button::Undo) => self.history.is_empty() && self.shapes == self.saved,
+                Some(Button::Redo) => self.future.is_empty(),
+                _ => false,
+            };
+            return pressed(button.is_some() && !off);
+        }
+        if let Some(font) = self.font_under(p) {
+            return pressed(font.is_some());
+        }
+        if self.sharing.is_some() {
+            return pressed(self.on_share_row(p));
         }
         let reach = (6.0 * monitor(p, self.origin).1) as i32;
         let grip = self.selection.and_then(|s| grip_at(s, p, reach));
@@ -966,12 +1066,25 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             return 0;
         }
         let state = &*state;
+        match message {
+            // What is being composed is drawn in the text itself, not in Windows' own box in a corner.
+            WM_IME_SETCONTEXT => return DefWindowProcW(window, message, wparam, lparam & !(ISC_SHOWUICOMPOSITIONWINDOW as isize)),
+            WM_IME_STARTCOMPOSITION => return 0,
+            // A click ends it first, so it stays where it was being written.
+            WM_LBUTTONDOWN | WM_RBUTTONUP => {
+                let context = ImmGetContext(window);
+                ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
+                ImmReleaseContext(window, context);
+            }
+            _ => {}
+        }
         let at = || point(i32::from(lparam as u16 as i16), i32::from((lparam >> 16) as u16 as i16));
         // Messages that arrive while the state is in use (from a call made here) take the default.
         let Ok(mut overlay) = state.try_borrow_mut() else { return DefWindowProcW(window, message, wparam, lparam) };
         // What was on screen before this message, to repaint it too.
         let before = if message == WM_PAINT { Rect::default() } else { overlay.damage() };
         let hovered = overlay.hovered;
+        let showed_qr = matches!(overlay.sharing, Some(Sharing::Qr(..)));
         let after = match message {
             WM_PAINT => {
                 let mut paint: PAINTSTRUCT = std::mem::zeroed();
@@ -1003,7 +1116,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             }
             // The right button backs out, like Esc.
             WM_RBUTTONUP => overlay.key(VK_ESCAPE, window),
-            WM_MOUSEWHEEL => {
+            WM_MOUSEWHEEL if !overlay.confirm => {
                 let step = if ((wparam >> 16) as u16 as i16) > 0 { 1 } else { -1 };
                 overlay.width = (overlay.width + step).clamp(2, 16);
                 let width = overlay.width;
@@ -1014,6 +1127,23 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             }
             WM_KEYDOWN => overlay.key(wparam as u16, window),
             WM_KEYUP if wparam as u16 == VK_SHIFT => overlay.key(VK_SHIFT, window),
+            WM_IME_COMPOSITION => {
+                let context = ImmGetContext(window);
+                let read = |what| {
+                    let bytes = ImmGetCompositionStringW(context, what, null_mut(), 0).max(0);
+                    let mut units = vec![0u16; bytes as usize / 2];
+                    ImmGetCompositionStringW(context, what, units.as_mut_ptr().cast(), bytes as u32);
+                    String::from_utf16_lossy(&units)
+                };
+                if lparam as u32 & GCS_RESULTSTR != 0 {
+                    overlay.compose(&read(GCS_RESULTSTR), true);
+                }
+                if lparam as u32 & GCS_COMPSTR != 0 || lparam == 0 {
+                    overlay.compose(&read(GCS_COMPSTR), false);
+                }
+                ImmReleaseContext(window, context);
+                After::Nothing
+            }
             WM_CHAR => {
                 overlay.typed(wparam as u16);
                 After::Nothing
@@ -1039,6 +1169,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             };
         }
         overlay.settle();
+        let back_on_top = showed_qr && overlay.sharing.is_none();
         let now = overlay.damage();
         // With the mouse held Windows does not ask for the cursor: it is set here.
         let cursor = overlay.cursor();
@@ -1048,6 +1179,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             _ => before.union(now),
         };
         drop(overlay);
+        if back_on_top {
+            SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        }
         if message != WM_TIMER {
             SetCursor(cursor);
         }

@@ -1,5 +1,7 @@
 //! The selection, what is drawn over it and where the toolbar goes. No Windows here.
 
+use unicode_segmentation::UnicodeSegmentation as _;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Point {
     pub x: i32,
@@ -396,6 +398,17 @@ pub enum Move {
     End,
 }
 
+/// Where the cursor can stop, in characters: between what reads as one letter (an emoji can be several).
+fn stops(text: &str) -> Vec<usize> {
+    let mut at = 0;
+    let mut stops = vec![0];
+    stops.extend(text.graphemes(true).map(|g| {
+        at += g.chars().count();
+        at
+    }));
+    stops
+}
+
 /// The text cursor and the other end of what is selected, counted in characters.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Edit {
@@ -429,10 +442,23 @@ impl Edit {
         self.go(range.start + with.chars().count(), false);
     }
 
+    /// Writes what is still being composed (the emoji panel, accents of other languages) over the `before`
+    /// characters composed until now, and says how many it takes.
+    pub fn compose(&mut self, text: &mut String, before: usize, with: &str) -> usize {
+        if before > 0 {
+            self.anchor = self.at.saturating_sub(before);
+        }
+        if before > 0 || !with.is_empty() {
+            self.replace(text, with);
+        }
+        with.chars().count()
+    }
+
     /// Backspace (`back`) or Delete: what is selected, or the character on that side.
     pub fn erase(&mut self, text: &mut String, back: bool) {
         if self.selected().is_empty() {
-            let to = if back { self.at.saturating_sub(1) } else { (self.at + 1).min(text.chars().count()) };
+            let stops = stops(text);
+            let to = if back { stops.iter().rev().find(|&&s| s < self.at) } else { stops.iter().find(|&&s| s > self.at) }.copied().unwrap_or(self.at);
             self.go(to, true);
         }
         self.replace(text, "");
@@ -448,8 +474,8 @@ impl Edit {
             // Without Shift, the arrows first drop the selection on their side.
             Move::Left if !select && !range.is_empty() => range.start,
             Move::Right if !select && !range.is_empty() => range.end,
-            Move::Left => at.saturating_sub(1),
-            Move::Right => (at + 1).min(chars.len()),
+            Move::Left => stops(text).into_iter().rev().find(|&s| s < at).unwrap_or(0),
+            Move::Right => stops(text).into_iter().find(|&s| s > at).unwrap_or(at),
             Move::Home => start(at),
             Move::End => end(at),
             Move::Up if start(at) == 0 => 0,
@@ -457,8 +483,19 @@ impl Edit {
             Move::Down if end(at) == chars.len() => chars.len(),
             Move::Down => (end(at) + 1 + column).min(end(end(at) + 1)),
         };
+        // Up and down count characters: never into the middle of an emoji.
+        let to = stops(text).into_iter().rev().find(|&s| s <= to).unwrap_or(0);
         self.go(to, select);
     }
+}
+
+/// A card that asks something: its size and its two buttons, at the bottom right. `big` leaves room for a large line.
+pub fn dialog_places(scale: f32, big: bool) -> (i32, i32, [Rect; 2]) {
+    let px = |v: f32| (v * scale).round() as i32;
+    let (width, height) = (px(380.0), px(if big { 188.0 } else { 148.0 }));
+    let button = |right: i32| Rect::sized(right - px(132.0), height - px(48.0), px(132.0), px(30.0));
+    let last = button(width - px(18.0));
+    (width, height, [button(last.left - px(8.0)), last])
 }
 
 /// The fonts for typed text: all come with Windows.
@@ -641,6 +678,34 @@ mod tests {
         let square = Shape { tool: Tool::Box, points: vec![point(10, 10), point(30, 30)], ..line };
         assert!(square.hits(point(10, 20)) && !square.hits(point(20, 20)));
         assert_eq!(square.pulled(Grab::Corner(2), point(30, 30), point(50, 70), false).points, [point(10, 10), point(50, 70)]);
+    }
+
+    #[test]
+    fn what_is_composed_is_written_over_until_it_is_done() {
+        let mut text = String::from("ab");
+        let mut edit = Edit { at: 1, anchor: 1 };
+        let one = edit.compose(&mut text, 0, "x");
+        assert_eq!((text.as_str(), one), ("axb", 1));
+        let two = edit.compose(&mut text, one, "xy");
+        assert_eq!((text.as_str(), two, edit.at), ("axyb", 2, 3));
+        // Given up: nothing of it stays.
+        edit.compose(&mut text, two, "");
+        assert_eq!((text.as_str(), edit.at), ("ab", 1));
+    }
+
+    #[test]
+    fn an_emoji_is_one_letter() {
+        // A family is five characters and a flag two.
+        let mut text = String::from("a👨\u{200d}👩\u{200d}👧b🇦🇷");
+        let mut edit = Edit::default();
+        edit.step(&text, Move::Right, false);
+        edit.step(&text, Move::Right, false);
+        assert_eq!(edit.at, 6);
+        edit.erase(&mut text, true);
+        assert_eq!(text, "ab🇦🇷");
+        edit.step(&text, Move::End, false);
+        edit.erase(&mut text, true);
+        assert_eq!(text, "ab");
     }
 
     #[test]

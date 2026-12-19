@@ -18,22 +18,24 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 
-use crate::{draw::wide, install, overlay};
+use crate::{draw::wide, install, overlay, shortcut};
 
 /// Name of the hidden window, so other processes can find the running one.
 const CLASS: &str = "TalisShotWindow";
 const WM_CAPTURE: u32 = WM_APP + 1;
 const WM_TRAY: u32 = WM_APP + 2;
 const WM_LEAVE: u32 = WM_APP + 3;
+/// Take the shortcut (1) or let go of it (0).
+const WM_HOLD: u32 = WM_APP + 4;
 const HOTKEY: i32 = 1;
-/// Retries Print Screen while another program holds it.
+/// Retries the shortcut while another program holds it.
 const RETRY: usize = 1;
 
 pub const RELEASES: update::Source = update::Source { app: "shot", asset: "TalisShot-Setup.exe", version: env!("CARGO_PKG_VERSION") };
 
 /// The message Windows sends when the taskbar is created again.
 static TASKBAR: AtomicU32 = AtomicU32::new(0);
-/// Holds Print Screen.
+/// Holds the shortcut.
 static OURS: AtomicBool = AtomicBool::new(false);
 static NEWER: Mutex<Option<update::Release>> = Mutex::new(None);
 static STARTED: OnceLock<()> = OnceLock::new();
@@ -56,6 +58,14 @@ pub fn ask_capture() -> bool {
         // Without this the capture screen would not get the keyboard.
         AllowSetForegroundWindow(process);
         PostMessageW(window, WM_CAPTURE, 0, 0) != 0
+    }
+}
+
+/// Takes the shortcut again, or lets go of it while a new one is being chosen.
+pub fn hold(on: bool) {
+    let window = running();
+    if !window.is_null() {
+        unsafe { PostMessageW(window, WM_HOLD, usize::from(on), 0) };
     }
 }
 
@@ -87,8 +97,8 @@ fn icon_data(window: HWND) -> NOTIFYICONDATAW {
     data
 }
 
-fn shortcut() -> &'static str {
-    tr("Print Screen", "ImprPant")
+fn keys() -> String {
+    shortcut::label(&shortcut::current())
 }
 
 /// Puts or refreshes the icon next to the clock.
@@ -99,8 +109,8 @@ fn show_icon(window: HWND) {
     // Resource 1 of the .exe (see build.rs), at the small icon size.
     data.hIcon = unsafe { LoadImageW(GetModuleHandleW(std::ptr::null()), 1 as *const u16, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0) };
     let tip = match OURS.load(Relaxed) {
-        true => trf!("Talis Shot: {} to capture", "Talis Shot: {} para capturar", shortcut()),
-        false => trf!("Talis Shot: another program is using {}", "Talis Shot: otro programa usa {}", shortcut()),
+        true => trf!("Talis Shot: {} to capture", "Talis Shot: {} para capturar", keys()),
+        false => trf!("Talis Shot: another program is using {}", "Talis Shot: otro programa usa {}", keys()),
     };
     for (to, from) in data.szTip.iter_mut().zip(tip.encode_utf16().take(127)) {
         *to = from;
@@ -112,11 +122,11 @@ fn show_icon(window: HWND) {
     }
 }
 
-/// Takes Print Screen; while another program has it, tries again later.
+/// Takes the shortcut; while another program has it, tries again later.
 fn register(window: HWND) {
     unsafe {
         UnregisterHotKey(window, HOTKEY);
-        let ours = RegisterHotKey(window, HOTKEY, MOD_NOREPEAT, u32::from(VK_SNAPSHOT)) != 0;
+        let ours = talis_shared::shortcut::keys(&shortcut::current()).is_some_and(|(modifiers, key)| RegisterHotKey(window, HOTKEY, modifiers | MOD_NOREPEAT, key) != 0);
         OURS.store(ours, Relaxed);
         if ours {
             KillTimer(window, RETRY);
@@ -144,6 +154,15 @@ fn message(text: &str, icon: u32) {
     unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide("Talis Shot").as_ptr(), icon | MB_SETFOREGROUND) };
 }
 
+/// Installing closes this process: it waits while a capture is up, so nothing drawn is lost.
+fn after_captures(stage: update::Stage) {
+    if stage == update::Stage::Installing {
+        while overlay::open() {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+}
+
 /// Looks for a newer version and, if there is one, downloads and installs it.
 fn update_now(window: HWND) {
     if UPDATING.swap(true, Relaxed) {
@@ -155,11 +174,11 @@ fn update_now(window: HWND) {
             Ok(Some(release)) => {
                 notify(window as HWND, &trf!("Downloading {}. It restarts by itself.", "Descargando {}. Se reinicia solo.", release.version));
                 // The installer it downloads closes this process.
-                if let Err(e) = update::apply(&release, |_| {}) {
+                if let Err(e) = update::apply(&release, after_captures) {
                     message(&e.to_string(), MB_ICONERROR);
                 }
             }
-            Ok(None) => message(&trf!("You have the latest version ({}).", "Ya tenés la última versión ({}).", RELEASES.version), MB_ICONINFORMATION),
+            Ok(None) => message(&trf!("You have the latest version ({}).", "Ya está instalada la última versión ({}).", RELEASES.version), MB_ICONINFORMATION),
             Err(e) => message(&e.to_string(), MB_ICONERROR),
         }
         UPDATING.store(false, Relaxed);
@@ -190,16 +209,12 @@ fn update_on_start(window: usize) {
     if std::fs::read_to_string(&tried).is_ok_and(|version| version == release.version) {
         return;
     }
-    // Not in the middle of a capture: the installer closes this process.
-    while overlay::open() {
-        std::thread::sleep(Duration::from_secs(2));
-    }
     if UPDATING.swap(true, Relaxed) {
         return;
     }
     if std::fs::write(&tried, &release.version).is_ok() {
         notify(window as HWND, &trf!("Updating to {}. It restarts by itself.", "Actualizando a {}. Se reinicia solo.", release.version));
-        if update::apply(&release, |_| {}).is_err() {
+        if update::apply(&release, after_captures).is_err() {
             // The next start tries again.
             let _ = std::fs::remove_file(&tried);
         }
@@ -211,16 +226,18 @@ fn menu(window: HWND) {
     const CAPTURE: usize = 1;
     const UPDATE: usize = 2;
     const EXIT: usize = 3;
+    const SHORTCUT: usize = 4;
     let newer = NEWER.lock().ok().and_then(|n| n.clone());
     let chosen = unsafe {
         let menu = CreatePopupMenu();
-        let capture = format!("{}\t{}", tr("Capture", "Capturar"), shortcut());
+        let capture = format!("{}\t{}", tr("Capture", "Capturar"), keys());
         AppendMenuW(menu, MF_STRING, CAPTURE, wide(&capture).as_ptr());
         // Always there: the check made on starting may be days old.
         let label = match &newer {
             Some(release) => trf!("Update to {}", "Actualizar a {}", release.version),
             None => tr("Update", "Actualizar").to_owned(),
         };
+        AppendMenuW(menu, MF_STRING, SHORTCUT, wide(tr("Change shortcut…", "Cambiar atajo…")).as_ptr());
         AppendMenuW(menu, MF_STRING, UPDATE, wide(&label).as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(menu, MF_STRING, EXIT, wide(tr("Exit", "Salir")).as_ptr());
@@ -238,6 +255,7 @@ fn menu(window: HWND) {
             std::thread::sleep(Duration::from_millis(200));
             overlay::capture(false);
         }
+        SHORTCUT => shortcut::choose(),
         UPDATE => update_now(window),
         EXIT => unsafe {
             DestroyWindow(window);
@@ -252,6 +270,11 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
         WM_TRAY if lparam as u32 == WM_LBUTTONUP => overlay::capture(false),
         WM_TRAY if lparam as u32 == WM_RBUTTONUP => menu(window),
         WM_TIMER if wparam == RETRY => register(window),
+        WM_HOLD if wparam == 1 => register(window),
+        WM_HOLD => unsafe {
+            KillTimer(window, RETRY);
+            UnregisterHotKey(window, HOTKEY);
+        },
         WM_LEAVE => unsafe {
             DestroyWindow(window);
         },
