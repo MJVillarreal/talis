@@ -14,20 +14,18 @@ use crate::audio::{self, Chunk, RATE, SECOND};
 use crate::engine::video_type;
 use crate::save;
 
-/// A copy of `clip` whose sound is only the sources in `keep` (one flag for each of [`save::sources`]).
-/// The picture is copied as it is.
-pub fn remix(clip: &Path, keep: &[bool], name: &str) -> Result<PathBuf> {
-    let folder = clip.parent().ok_or(E_FAIL)?;
-    let to = save::free_name(folder, name);
+/// Writes to `to` a copy of `clip` whose sound is only the sources in `keep` (one flag for each of
+/// [`save::sources`]). The picture is copied as it is.
+pub fn remix(clip: &Path, keep: &[bool], to: &Path) -> Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
-        if let Err(e) = copy_with(clip, &to, keep) {
-            let _ = std::fs::remove_file(&to);
+        if let Err(e) = copy_with(clip, to, keep) {
+            let _ = std::fs::remove_file(to);
             return Err(e);
         }
     }
-    Ok(to)
+    Ok(())
 }
 
 unsafe fn copy_with(from: &Path, to: &Path, keep: &[bool]) -> Result<()> {
@@ -189,27 +187,25 @@ pub fn frame(clip: &Path, at: f64) -> Option<(u32, u32, Vec<u8>)> {
     }
 }
 
-/// A copy of the part between `from` and `to` seconds, nothing compressed again: it starts at the whole
+/// Writes to `out` the part between `from` and `to` seconds, nothing compressed again: it starts at the whole
 /// picture at or before `from`.
-pub fn trim(clip: &Path, from: f64, to: f64, name: &str) -> Result<PathBuf> {
-    let folder = clip.parent().ok_or(E_FAIL)?;
-    let out = save::free_name(folder, name);
+pub fn trim(clip: &Path, from: f64, to: f64, out: &Path) -> Result<()> {
     let done = unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
-        cut(clip, &out, (from * SECOND as f64) as i64, (to * SECOND as f64) as i64)
+        cut(clip, out, (from * SECOND as f64) as i64, (to * SECOND as f64) as i64)
     };
     if let Err(e) = done {
-        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(out);
         return Err(e);
     }
     // The sources stay apart in the copy too.
     let apart = save::sources(clip);
     if !apart.is_empty() {
         let names: Vec<&str> = apart.iter().map(String::as_str).collect();
-        let _ = save::mark(&out, &names);
+        let _ = save::mark(out, &names);
     }
-    Ok(out)
+    Ok(())
 }
 
 unsafe fn cut(from: &Path, to: &Path, start: i64, end: i64) -> Result<()> {
@@ -413,7 +409,8 @@ mod tests {
         assert!(names.len() > 1, "{names:?}");
         let mut keep = vec![true; names.len()];
         *keep.last_mut().unwrap() = false;
-        let out = remix(&clip, &keep, "remixed").unwrap();
+        let out = std::env::temp_dir().join("talis-remixed.mp4");
+        remix(&clip, &keep, &out).unwrap();
         println!("{names:?} -> {}", out.display());
         assert!(save::sources(&out).is_empty());
     }
@@ -432,7 +429,8 @@ mod tests {
     #[ignore = "needs a clip"]
     fn a_part_can_be_cut_out() {
         let clip = PathBuf::from(std::env::var_os("TALIS_CLIP").expect("TALIS_CLIP"));
-        let out = trim(&clip, 5.0, 12.0, "cut").unwrap();
+        let out = std::env::temp_dir().join("talis-cut.mp4");
+        trim(&clip, 5.0, 12.0, &out).unwrap();
         assert_eq!(save::sources(&out), save::sources(&clip));
         let (width, height, pixels) = frame(&out, 2.0).expect("a picture");
         assert_eq!(pixels.len(), (width * height * 4) as usize);

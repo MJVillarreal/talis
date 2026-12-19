@@ -10,6 +10,7 @@ mod export;
 mod game;
 mod install;
 mod library;
+mod player;
 mod pointer;
 mod save;
 mod select;

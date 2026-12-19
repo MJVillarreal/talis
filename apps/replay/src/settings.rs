@@ -113,7 +113,7 @@ pub struct Settings {
     pub search: Entity<InputState>,
     pub dark: bool,
     /// The settings are showing, not the clips.
-    settings: bool,
+    pub(crate) settings: bool,
     autostart: bool,
     /// Which shortcut is waiting for its new keys.
     capturing: Option<Shortcut>,
@@ -219,6 +219,8 @@ impl Settings {
                 } else {
                     window.remove_window();
                 }
+            } else if key == "space" {
+                self.play_trim(cx);
             } else if key == "left" || key == "right" {
                 self.nudge_trim(if key == "left" { -1.0 } else { 1.0 }, cx);
             }
@@ -587,6 +589,7 @@ impl Render for Settings {
             )))
             .when(memory > installed_mb() * 0.1, |d| d.child(div().text_size(px(12.0)).text_color(rgb(p.danger)).child(tr("That is more than a tenth of this PC's memory.", "Es más de la décima parte de la memoria de esta PC."))));
 
+        self.watch_trim(window, cx);
         let question = self.question(window, &p, cx);
         // Side by side with the cost under the second column; or one after the other, with the cost always in view.
         let (first, second_column, pinned) = match wide {
@@ -614,7 +617,7 @@ impl Render for Settings {
             .map(|d| match self.settings {
                 true => d.child(body).children(pinned),
                 false => match &self.library.trim {
-                    Some(trim) => d.child(self.trim_page(trim, &p, cx)),
+                    Some(trim) => d.child(self.trim_page(trim, &p, window, cx)),
                     None => d.child(self.clips_page(window, &p, cx)),
                 },
             })

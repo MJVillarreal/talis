@@ -8,7 +8,7 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-use gpui::{AppContext as _, ClickEvent, Context, Div, Empty, Entity, MouseDownEvent, MouseUpEvent, Subscription, FontWeight, MouseButton, ObjectFit, RenderImage, Role, Stateful, StyledImage as _, PathBuilder, Window, canvas, div, img, point, prelude::*, px, rgb, uniform_list};
+use gpui::{Anchor, AppContext as _, Deferred, Pixels, Point, anchored, deferred, ClickEvent, Context, Div, Empty, Entity, MouseDownEvent, MouseUpEvent, Subscription, FontWeight, MouseButton, ObjectFit, RenderImage, Role, Stateful, StyledImage as _, PathBuilder, Window, canvas, div, img, point, prelude::*, px, rgb, uniform_list};
 use gpui_component::{
     Sizable as _,
     input::{Input, InputEvent, InputState},
@@ -103,6 +103,22 @@ impl Shown {
     }
 }
 
+/// The menu of a clip.
+pub struct Menu {
+    clip: PathBuf,
+    /// Where in the window it was asked for, and the corner of it that goes there.
+    at: Point<Pixels>,
+    corner: Anchor,
+    since: Instant,
+    closing: bool,
+}
+
+impl Menu {
+    fn progress(&self) -> f32 {
+        if animated() { (self.since.elapsed().as_secs_f32() / MENU).min(1.0) } else { 1.0 }
+    }
+}
+
 #[derive(Default)]
 pub struct Library {
     pub clips: Vec<Clip>,
@@ -111,16 +127,15 @@ pub struct Library {
     /// The clip whose delete button was pressed once.
     /// The clip whose removal is being confirmed.
     pub asking: Option<Shown>,
-    /// The clip whose menu is open.
-    pub menu: Option<Shown>,
+    pub menu: Option<Menu>,
     /// The clip being cut.
     pub trim: Option<Trim>,
+    /// How loud the editor plays, once chosen.
+    pub volume: Option<f32>,
     /// The clip whose name is being typed.
     pub renaming: Option<(PathBuf, Entity<InputState>, Subscription)>,
     /// A clip that could not take the name typed.
     not_renamed: Option<PathBuf>,
-    /// The clip whose sources are being chosen, and which stay.
-    pub mixing: Option<(PathBuf, Vec<bool>)>,
     /// The clip being made small for Discord.
     exporting: Option<PathBuf>,
     /// How the last export went: the clip, and whether its copy is on the clipboard.
@@ -460,14 +475,9 @@ impl Settings {
         }
     }
 
-    /// Opens the menu of a clip, or closes it if it is the one open.
-    fn toggle_menu(&mut self, clip: PathBuf, cx: &mut Context<Self>) {
-        if self.library.menu.as_ref().is_some_and(|m| m.clip == clip && !m.closing) {
-            self.close_menu(cx);
-        } else {
-            self.library.menu = Some(Shown { clip, since: Instant::now(), closing: false });
-            cx.notify();
-        }
+    fn open_menu(&mut self, clip: PathBuf, at: Point<Pixels>, corner: Anchor, cx: &mut Context<Self>) {
+        self.library.menu = Some(Menu { clip, at, corner, since: Instant::now(), closing: false });
+        cx.notify();
     }
 
     /// Starts the menu on its way out; false if none was open.
@@ -478,60 +488,16 @@ impl Settings {
         true
     }
 
-    /// The rest of what can be done with a clip. It comes up from the three dots, over the card.
-    fn menu(&self, index: usize, menu: &Shown, seconds: u64, sources: usize, p: &Palette, cx: &mut Context<Self>) -> Div {
-        type Choose = fn(&mut Settings, PathBuf, u64, usize, &mut Context<Settings>);
+    /// Over everything, at the point it was asked for. A press anywhere else only closes it.
+    fn menu(&self, index: usize, menu: &Menu, info: &Info, p: &Palette, window: &Window, cx: &mut Context<Self>) -> [Deferred; 2] {
         const RISE: f32 = 10.0;
-        let t = menu.progress(MENU);
+        let t = menu.progress();
         // It slows down as it arrives and speeds up as it leaves.
         let away = if menu.closing { t * t } else { (1.0 - t).powi(3) };
-        let mut choices: Vec<(Lucide, &'static str, bool, Choose)> = Vec::new();
-        if seconds > 0 {
-            choices.push((Lucide::Scissors, tr("Cut", "Recortar"), false, |this, clip, seconds, _, cx| this.start_trim(clip, seconds, cx)));
-        }
-        choices.push((Lucide::Send, tr("Copy for Discord", "Copiar para Discord"), false, |this, clip, _, _, cx| this.export(clip, cx)));
-        if sources > 1 {
-            choices.push((Lucide::SlidersVertical, tr("Edit audio", "Editar audio"), false, |this, clip, _, sources, cx| {
-                this.library.mixing = match this.library.mixing.take() {
-                    Some((of, _)) if of == clip => None,
-                    _ => Some((clip, vec![true; sources])),
-                };
-                cx.notify();
-            }));
-        }
-        choices.push((Lucide::Trash2, tr("Delete", "Eliminar"), true, |this, clip, _, _, cx| {
-            this.library.doomed = vec![clip.clone()];
-            this.library.asking = Some(Shown { clip, since: Instant::now(), closing: false });
-            cx.notify();
-        }));
-        let rows = choices.into_iter().enumerate().map(|(i, (icon, label, destructive, run))| {
-            let (over, ink) = if destructive { (p.danger_fill, p.on_accent) } else { (p.hover, p.text) };
-            let clip = menu.clip.clone();
-            div()
-                .id(("choice", index * 8 + i))
-                .role(Role::Button)
-                .aria_label(label)
-                .flex()
-                .items_center()
-                .gap(px(12.0))
-                .h(px(30.0))
-                .px(px(10.0))
-                .rounded(px(theme::round(7.0)))
-                .when(destructive, |d| d.text_color(rgb(p.danger)))
-                .hover(move |s| s.bg(rgb(over)).text_color(rgb(ink)))
-                .cursor_pointer()
-                // The icon takes the color of the row.
-                .child(lucide(icon, 15.0))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.close_menu(cx);
-                    run(this, clip.clone(), seconds, sources, cx);
-                }))
-        });
-        div()
-            .absolute()
-            .right_0()
-            .bottom(px(32.0 - RISE * away))
+        let rows = self.choices(index, menu, info, p, cx);
+        let panel = div()
+            .relative()
+            .top(px(RISE * away))
             .opacity(1.0 - away)
             .w(px(230.0))
             .flex()
@@ -543,7 +509,77 @@ impl Settings {
             .border_color(rgb(p.line))
             .shadow_lg()
             .occlude()
-            .children(rows)
+            .children(rows);
+        let away_from_it = cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            this.close_menu(cx);
+        });
+        let size = window.viewport_size();
+        let behind = div()
+            .id("behind-menu")
+            .w(size.width)
+            .h(size.height)
+            // One on its way out no longer takes the presses.
+            .when(!menu.closing, |d| d.occlude().on_any_mouse_down(away_from_it));
+        [
+            deferred(anchored().position(Point::default()).child(behind)).with_priority(1),
+            deferred(anchored().position(menu.at).anchor(menu.corner).snap_to_window_with_margin(px(8.0)).child(panel)).with_priority(2),
+        ]
+    }
+
+    fn row(&self, id: (&'static str, usize), icon: Lucide, label: &'static str, destructive: bool, p: &Palette) -> Stateful<Div> {
+        let (over, ink) = if destructive { (p.danger_fill, p.on_accent) } else { (p.hover, p.text) };
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(12.0))
+            .h(px(30.0))
+            .px(px(10.0))
+            .rounded(px(theme::round(7.0)))
+            .text_size(px(13.5))
+            .when(destructive, |d| d.text_color(rgb(p.danger)))
+            .hover(move |s| s.bg(rgb(over)).text_color(rgb(ink)))
+            .cursor_pointer()
+            // The icon takes the color of the row.
+            .child(lucide(icon, 15.0))
+            .child(div().flex_1().child(label))
+    }
+
+    fn choices(&self, index: usize, menu: &Menu, info: &Info, p: &Palette, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        type Choose = fn(&mut Settings, PathBuf, &Info, &mut Window, &mut Context<Settings>);
+        let mut choices: Vec<(Lucide, &'static str, bool, Choose)> = Vec::new();
+        if info.seconds > 0 {
+            choices.push((Lucide::Scissors, tr("Edit", "Editar"), false, |this, clip, info, _, cx| {
+                this.close_menu(cx);
+                this.start_trim(clip, info.seconds, info.sources.clone(), cx);
+            }));
+        }
+        choices.push((Lucide::Send, tr("Copy for Discord", "Copiar para Discord"), false, |this, clip, _, _, cx| {
+            this.close_menu(cx);
+            this.export(clip, cx);
+        }));
+        choices.push((Lucide::Pencil, tr("Rename", "Renombrar"), false, |this, clip, _, window, cx| {
+            this.close_menu(cx);
+            this.start_rename(clip, window, cx);
+        }));
+        choices.push((Lucide::Trash2, tr("Delete", "Eliminar"), true, |this, clip, _, _, cx| {
+            this.close_menu(cx);
+            this.library.doomed = vec![clip.clone()];
+            this.library.asking = Some(Shown { clip, since: Instant::now(), closing: false });
+            cx.notify();
+        }));
+        choices
+            .into_iter()
+            .enumerate()
+            .map(|(i, (icon, label, destructive, run))| {
+                let (clip, info) = (menu.clip.clone(), info.clone());
+                self.row(("choice", index * 8 + i), icon, label, destructive, p)
+                    .on_click(cx.listener(move |this, _, window, cx| run(this, clip.clone(), &info, window, cx)))
+            })
+            .collect()
     }
 
     /// Answers the question; `yes` removes the clip.
@@ -637,102 +673,11 @@ impl Settings {
         cx.notify();
     }
 
-    /// Saves a copy with only the chosen sources; it shows up on the list on its own.
-    fn remix(&mut self, cx: &mut Context<Self>) {
-        let Some((clip, keep)) = self.library.mixing.take() else { return };
-        if self.library.exporting.is_some() {
-            return;
-        }
-        self.library.exporting = Some(clip.clone());
-        self.library.exported = None;
-        let name = format!("{} ({})", clip.file_stem().unwrap_or_default().to_string_lossy(), tr("edited", "editado"));
-        cx.spawn(async move |this, cx| {
-            let from = clip.clone();
-            let made = cx.background_executor().spawn(async move { export::remix(&from, &keep, &name) }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.library.exporting = None;
-                this.refresh(cx);
-                if let Err(e) = made {
-                    log::note("ERROR", &format!("changing the sound failed: {:#010x}", e.code().0));
-                    this.library.exported = Some((clip, false));
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// The choice of sources, over the picture.
-    fn mixer(&self, index: usize, sources: &[String], keep: &[bool], p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let rows = sources.iter().zip(keep).enumerate().map(|(i, (name, &on))| {
-            let (icon, label) = match name.as_str() {
-                "voice" => (Lucide::Headphones, "Discord"),
-                "mic" => (Lucide::Mic, tr("Microphone", "Micrófono")),
-                _ => (Lucide::Volume2, tr("PC sound", "Sonido de la PC")),
-            };
-            div()
-                .id(("source", index * 8 + i))
-                .role(Role::Button)
-                .aria_label(label)
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .h(px(28.0))
-                .px(px(8.0))
-                .rounded(px(theme::round(8.0)))
-                .hover({
-                    let hover = p.hover;
-                    move |s| s.bg(rgb(hover))
-                })
-                .when(!on, |d| d.text_color(rgb(p.dim)))
-                .child(lucide(icon, 14.0))
-                .child(div().flex_1().child(label))
-                .when(on, |d| d.child(lucide(Lucide::Check, 14.0).text_color(rgb(p.accent_text))))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    if let Some((_, keep)) = &mut this.library.mixing {
-                        keep[i] = !keep[i];
-                    }
-                    cx.notify();
-                }))
-        });
-        div()
-            .id(("mixer", index))
-            // Clicks on it are not clicks on the picture under it.
-            .occlude()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .flex()
-            .flex_col()
-            .justify_center()
-            .px(px(16.0))
-            .rounded(px(theme::round(10.0)))
-            .bg(rgb(p.chrome))
-            .text_size(px(13.0))
-            .children(rows)
-            .child(
-                self.button(("remix", index), tr("Save a copy like this", "Guardar una copia así").into(), p)
-                    .mt(px(6.0))
-                    .flex()
-                    .justify_center()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.remix(cx);
-                    })),
-            )
-    }
-
-    fn card(&self, index: usize, clip: &Clip, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn card(&self, index: usize, clip: &Clip, p: &Palette, window: &Window, cx: &mut Context<Self>) -> Div {
         let info = self.library.info.get(&clip.path).cloned().unwrap_or_default();
         let (path, folder) = (clip.path.clone(), clip.path.parent().map(Path::to_path_buf));
         let size = clip.bytes as f64 / 1e6;
         let exporting = self.library.exporting.as_ref() == Some(&clip.path);
-        let mixing = self.library.mixing.as_ref().filter(|(of, _)| *of == clip.path).map(|(_, keep)| keep.clone());
-        let sources = info.sources.clone();
         // Under the name: the game and the size, or what happened with the copy for Discord.
         let (note, color) = match &self.library.exported {
             _ if self.library.not_renamed.as_ref() == Some(&clip.path) => (tr("That name cannot be used", "Ese nombre no se puede usar").to_owned(), p.danger),
@@ -757,7 +702,7 @@ impl Settings {
             .overflow_hidden()
             .rounded(px(theme::round(10.0)))
             .bg(rgb(p.track))
-            .map(|d| match info.picture {
+            .map(|d| match info.picture.clone() {
                 _ if writing => d.child(Spinner::new().with_size(px(28.0)).color(rgb(p.accent_text).into())),
                 Some(picture) => d.child(img(picture).size_full().object_fit(ObjectFit::Cover)),
                 None => d.child(lucide(Lucide::Film, 28.0).text_color(rgb(p.dim))),
@@ -771,10 +716,8 @@ impl Settings {
                 d.child(div().absolute().inset_0().rounded(px(theme::round(10.0))).border_2().border_color(rgb(p.accent)).bg(wash))
                     .child(div().absolute().left(px(8.0)).top(px(8.0)).flex().items_center().justify_center().size(px(20.0)).rounded(px(10.0)).bg(rgb(p.accent)).child(lucide(Lucide::Check, 13.0).relative().left(px(0.5)).top(px(1.0)).text_color(rgb(p.on_accent))))
             })
-            .when_some(mixing.clone(), |d, keep| d.child(self.mixer(index, &sources, &keep, p, cx)))
-            .when(playable, |d| d.hover(|s| s.opacity(0.85)).cursor_pointer().on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                // With the menu open, the first press only closes it.
-                if !this.close_menu(cx) && !this.library.picked.choosing(event.modifiers()) {
+            .when(playable, |d| d.hover(|s| s.opacity(0.85)).cursor_pointer().on_click(cx.listener(move |this, event: &ClickEvent, _, _| {
+                if !this.library.picked.choosing(event.modifiers()) {
                     open(&path);
                 }
             })));
@@ -782,19 +725,17 @@ impl Settings {
         let renaming = self.library.renaming.as_ref().filter(|(of, ..)| *of == clip.path).map(|(_, input, _)| input.clone());
         let named = clip.path.clone();
         // A click on the name changes it.
+        // The same box for the name and for typing it, so that the text does not move; the field draws it a
+        // pixel higher, hence its offset.
+        let line = || div().flex_1().min_w_0().h(px(22.0)).px(px(4.0)).mx(px(-4.0)).rounded(px(5.0)).font_weight(FontWeight::MEDIUM);
         let name = match renaming {
-            Some(input) => div().h(px(22.0)).flex().items_center().rounded(px(5.0)).bg(rgb(p.field)).child(Input::new(&input).appearance(false).small().text_size(px(13.5))),
-            None => div().h(px(22.0)).flex().items_center().child(
-                div()
+            Some(input) => line().flex().items_center().bg(rgb(p.field)).child(Input::new(&input).appearance(false).small().h(px(22.0)).px(px(0.0)).relative().top(px(1.0)).text_size(px(13.5))).into_any_element(),
+            None => line()
+                    .line_height(px(22.0))
                     .id(("name", index))
                     .role(Role::Button)
-                    .aria_label(tr("Rename", "Cambiar el nombre"))
-                    .max_w_full()
+                    .aria_label(tr("Rename", "Renombrar"))
                     .truncate()
-                    .px(px(4.0))
-                    .mx(px(-4.0))
-                    .rounded(px(5.0))
-                    .font_weight(FontWeight::MEDIUM)
                     .child(title.clone())
                     .when(!writing, |d| {
                         let hover = p.hover;
@@ -803,8 +744,8 @@ impl Settings {
                                 this.start_rename(named.clone(), window, cx);
                             }
                         }))
-                    }),
-            ),
+                    })
+                    .into_any_element(),
         };
         let buttons = div()
             .flex()
@@ -817,10 +758,14 @@ impl Settings {
             }))
             .child({
                 let clip = clip.path.clone();
-                let open = self.library.menu.as_ref().is_some_and(|m| m.clip == clip && !m.closing);
+                let open = self.library.menu.as_ref().is_some_and(|m| m.clip == clip);
                 self.action(("more", index), Lucide::Ellipsis, tr("More", "Más"), false, p)
                     .when(open, |d| d.bg(rgb(p.field)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_menu(clip.clone(), cx)))
+                    // Upwards and to the left of the three dots.
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        let at = event.position() + point(px(14.0), px(-18.0));
+                        this.open_menu(clip.clone(), at, Anchor::BottomRight, cx);
+                    }))
             });
         let (note, color) = match self.recording {
             // The one being recorded is not being saved yet.
@@ -830,7 +775,7 @@ impl Settings {
             _ => (note, color),
         };
         // The name has the whole width; under it, what it weighs and what can be done with it.
-        let details = div().h(px(DETAILS)).flex().flex_col().child(name).child(
+        let details = div().h(px(DETAILS)).flex().flex_col().child(div().h(px(22.0)).flex().child(name)).child(
             div()
                 .flex()
                 .items_center()
@@ -840,6 +785,7 @@ impl Settings {
                 .when(!writing, |d| d.child(buttons)),
         );
         let menu = self.library.menu.as_ref().filter(|m| m.clip == clip.path && !writing);
+        let asked = clip.path.clone();
         div()
             .relative()
             .flex()
@@ -847,14 +793,16 @@ impl Settings {
             .flex_none()
             .gap(px(6.0))
             .w(px(self.library.picked.card))
-            .child(thumbnail)
-            .child(details)
-            .when_some(menu, |d, menu| {
-                // A press anywhere outside this card closes it.
-                d.child(self.menu(index, menu, info.seconds, info.sources.len(), p, cx)).on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.close_menu(cx);
+            .when(!writing, |d| {
+                d.on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    // It is about this clip, not about the ones chosen.
+                    this.library.picked.clear();
+                    this.open_menu(asked.clone(), event.position, Anchor::TopLeft, cx);
                 }))
             })
+            .child(thumbnail)
+            .child(details)
+            .when_some(menu, |d, menu| d.children(self.menu(index, menu, &info, p, window, cx)))
     }
 
     pub fn clips_page(&mut self, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
@@ -866,10 +814,10 @@ impl Settings {
         if self.library.arriving.as_ref().is_some_and(|(_, at)| since(at) >= SLIDE + COLLAPSE || !animated()) {
             self.library.arriving = None;
         }
-        if self.library.menu.as_ref().is_some_and(|m| m.closing && m.progress(MENU) >= 1.0) {
+        if self.library.menu.as_ref().is_some_and(|m| m.closing && m.progress() >= 1.0) {
             self.library.menu = None;
         }
-        let menu_moving = self.library.menu.as_ref().is_some_and(|m| m.progress(MENU) < 1.0 || m.closing);
+        let menu_moving = self.library.menu.as_ref().is_some_and(|m| m.progress() < 1.0 || m.closing);
         if self.library.leaving.is_some() || self.library.arriving.is_some() || menu_moving {
             window.request_animation_frame();
         }
@@ -942,14 +890,14 @@ impl Settings {
         // Only the rows in sight are built.
         let rows = shown.len().div_ceil(columns);
         let entity = cx.entity();
-        let list = uniform_list("clips", rows, move |range, _, cx| {
+        let list = uniform_list("clips", rows, move |range, window, cx| {
             entity.update(cx, |this, cx| {
                 let p = theme::palette(this.dark);
                 range
                     .map(|row| {
                         let cards: Vec<Div> = shown.iter().enumerate().skip(row * columns).take(columns).map(|(i, clip)| {
                             let (x, y, opacity) = motion.of(i, columns);
-                            this.card(i, clip, &p, cx).relative().left(px(x)).top(px(y)).opacity(opacity)
+                            this.card(i, clip, &p, window, cx).relative().left(px(x)).top(px(y)).opacity(opacity)
                         }).collect();
                         div().flex().gap(px(GAP)).px(px(SIDE)).pb(px(GAP)).children(cards)
                     })
@@ -982,8 +930,8 @@ impl Settings {
                 .on_drag(Sweeping, move |_, _, window, cx| {
                     let ctrl = window.modifiers().control;
                     let _ = sweeper.update(cx, |this, cx| {
-                        // Dragging inside a name or over the sources is theirs.
-                        if this.library.renaming.is_none() && this.library.mixing.is_none() {
+                        // Dragging inside a name is its own.
+                        if this.library.renaming.is_none() {
                             this.library.picked.begin(ctrl);
                             cx.notify();
                         }
