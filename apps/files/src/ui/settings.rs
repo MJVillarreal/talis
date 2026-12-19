@@ -1,6 +1,7 @@
 //! The Settings screen: edits `config.toml` without touching the file. Each change is saved and
 //! applied at once.
 
+use std::time::Instant;
 use crate::i18n::{tr, trf};
 use std::collections::HashMap;
 
@@ -105,6 +106,8 @@ enum Section {
 pub(super) struct State {
     /// The section shown.
     section: Section,
+    /// When it was chosen.
+    turned: Option<Instant>,
     /// List being added to (the open "Add" panel).
     adding: Option<List>,
     /// Shortcut being recorded: the next key sets it.
@@ -116,7 +119,7 @@ pub(super) struct State {
     subscriptions: Vec<Subscription>,
     confirm_reset: bool,
     /// The picker of an accent color of one's own.
-    pub(super) picker: Option<super::picker::Picker>,
+    pub(super) picker: Option<super::picker::Own>,
     /// What was read from the registry; queried when Settings opens.
     windows: Option<system::Options>,
 }
@@ -447,6 +450,7 @@ impl Explorer {
                     // What was half done in the section left behind is dropped.
                     let settings = &mut this.settings;
                     (settings.section, settings.recording, settings.adding, settings.confirm_reset) = (section, None, None, false);
+                    settings.turned = Some(Instant::now());
                     cx.notify();
                 }));
             list = list.child(row);
@@ -468,6 +472,10 @@ impl Explorer {
             }
         };
         // One scroll per section: each opens at its top.
+        let content = match self.settings.turned {
+            Some(since) => self.risen(since, content, window),
+            None => content,
+        };
         let scroll = div().id(("settings", shown as usize)).flex_1().min_w_0().h_full().overflow_y_scroll().child(content);
         div().flex().flex_1().min_h_0().px(px(12.0)).pt(px(8.0)).child(list).child(scroll)
     }
@@ -1198,7 +1206,7 @@ impl Explorer {
                 state
             }
         };
-        div().flex().flex_1().min_w_0().items_center().h(px(32.0)).px(px(8.0)).rounded(px(theme::round(8.0))).bg(glass(p.field)).overflow_hidden().child(Input::new(&state).appearance(false))
+        div().flex().flex_1().min_w_0().items_center().h(px(32.0)).px(px(8.0)).rounded(px(theme::round(8.0))).bg(glass(p.field)).overflow_hidden().child(talis_shared::controls::field(&state))
     }
 
     /// Every drawing at hand, to choose with a click.

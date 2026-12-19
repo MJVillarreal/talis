@@ -4,13 +4,25 @@ use super::*;
 use crate::filter::{self, Date, Kind, Size};
 
 impl Explorer {
-    pub(super) fn filter_bar(&mut self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn filter_bar(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let f = self.app.filter;
         if !(f.is_active() || !self.app.search.is_empty() || self.app.deep.is_some()) {
             self.filter_open = None;
             return None;
         }
         let open = self.filter_open;
+        // What is drawn: the open list, or the one just closed while it fades.
+        if let Some(slot) = open {
+            if !self.filter_shown.is_some_and(|(s, _, closing)| s == slot && !closing) {
+                self.filter_shown = Some((slot, Instant::now(), false));
+            }
+        } else if let Some((slot, _, false)) = self.filter_shown {
+            self.filter_shown = Some((slot, Instant::now(), true));
+        }
+        let listed = self.filter_shown.and_then(|(slot, since, closing)| {
+            let shown = talis_shared::menu::shown(since, closing, window);
+            (!closing || shown > 0.0).then_some((slot, shown))
+        });
         let chip = |slot: usize, label: &'static str, value: &'static str, on: bool, options: Vec<(&'static str, bool)>, cx: &mut Context<Self>| {
             let trigger = div()
                 .id(("filter", slot))
@@ -39,7 +51,7 @@ impl Explorer {
                     this.filter_open = if this.filter_open == Some(slot) || just_closed { None } else { Some(slot) };
                     cx.notify();
                 }));
-            let menu = (open == Some(slot)).then(|| {
+            let menu = listed.filter(|l| l.0 == slot).map(|(_, shown)| {
                 let mut list = div()
                     .id(("filter-menu", slot))
                     .occlude()
@@ -47,7 +59,9 @@ impl Explorer {
                     .flex_col()
                     .w(px(210.0))
                     .p(px(4.0))
-                    .mt(px(6.0))
+                    .relative()
+                    .mt(px(6.0 - 6.0 * (1.0 - shown)))
+                    .opacity(shown)
                     .rounded(px(theme::round(12.0)))
                     .bg(rgb(p.chrome))
                     .border_1()

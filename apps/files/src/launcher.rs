@@ -2,6 +2,7 @@
 //! bar to find programs and open them. The right arrow switches to searching files.
 
 use crate::i18n::{tr, trf};
+use talis_shared::menu;
 use std::{cell::RefCell, os::windows::process::CommandExt as _, path::{Path, PathBuf}, process::Command, rc::Rc, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 use futures::{StreamExt as _, channel::mpsc::unbounded};
@@ -382,7 +383,9 @@ struct Launcher {
     /// What the mouse wheel has moved and did not add up to a row yet.
     wheel: f32,
     /// The open menu of a program, where, and what closes it.
-    menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
+    menu: Option<menu::Menu>,
+    /// The one just closed, while it fades.
+    old_menu: Option<menu::Menu>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -427,7 +430,7 @@ impl Launcher {
             cx.intercept_keystrokes(move |event, window, cx| {
                 if matches!(event.keystroke.key.as_str(), "tab" | "escape") {
                     let _ = view.update(cx, |this, cx| {
-                        if this.menu.take().is_some() {
+                        if this.drop_menu() {
                             this.input.update(cx, |input, cx| input.focus(window, cx));
                             cx.stop_propagation();
                             cx.notify();
@@ -458,7 +461,7 @@ impl Launcher {
         }
         let now = Instant::now();
         let animation = if animate { 0.18 } else { 0.0 };
-        let mut launcher = Launcher { programs, thumbs, input, mode: Mode::Programs, switched: now - Duration::from_secs(1), files, search: None, wake, results: Vec::new(), selected: 0, dark, animation, opened: now, closing: None, grow: (0.0, now), query_waiting: false, listed: 0, none: false, first: 0, all: false, run: None, history: more::History::load(), recent: config.launcher.recent, wheel: 0.0, menu: None, _subscriptions: subscriptions };
+        let mut launcher = Launcher { programs, thumbs, input, mode: Mode::Programs, switched: now - Duration::from_secs(1), files, search: None, wake, results: Vec::new(), selected: 0, dark, animation, opened: now, closing: None, grow: (0.0, now), query_waiting: false, listed: 0, none: false, first: 0, all: false, run: None, history: more::History::load(), recent: config.launcher.recent, wheel: 0.0, menu: None, old_menu: None, _subscriptions: subscriptions };
         launcher.find(&typed);
         launcher
     }
@@ -729,6 +732,14 @@ impl Launcher {
         .detach();
     }
 
+    /// Closes the menu, which leaves fading. True if there was one.
+    fn drop_menu(&mut self) -> bool {
+        let Some(mut menu) = self.menu.take() else { return false };
+        menu.close();
+        self.old_menu = Some(menu);
+        true
+    }
+
     /// What the Start menu offers on a right click on a program.
     fn open_menu(&mut self, index: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(hit) = self.results.get(index).filter(|_| self.mode == Mode::Programs).cloned() else {
@@ -794,12 +805,12 @@ impl Launcher {
             })))
         });
         let closed = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
-            this.menu = None;
+            this.drop_menu();
             this.input.update(cx, |input, cx| input.focus(window, cx));
             cx.notify();
         });
         gpui::Focusable::focus_handle(&menu, cx).focus(window, cx);
-        self.menu = Some((menu, at, closed));
+        self.menu = Some(menu::Menu::new(menu, at, closed));
         cx.notify();
     }
 
@@ -1031,10 +1042,7 @@ impl Render for Launcher {
                 let scroll = cx.listener(|this, event: &ScrollEvent, _, cx| this.scroll(f32::from(event.delta.pixel_delta(px(ROW)).y), cx));
                 d.child(panel().h(px(height)).on_scroll(scroll).child(list))
             })
-            .children(self.menu.as_ref().map(|(menu, at, _)| {
-                let menu = div().occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(menu.clone());
-                gpui::deferred(gpui::anchored().position(*at).snap_to_window_with_margin(px(8.0)).child(menu)).with_priority(1)
-            }))
+            .children(self.menu.as_ref().or(self.old_menu.as_ref()).and_then(|menu| menu.element(window)))
     }
 }
 
@@ -1279,5 +1287,48 @@ mod tests {
         assert!(programs.len() > 5, "{}", programs.len());
         let with_icon = programs.iter().take(10).filter(|p| extras::shell_icon(&p.shell_path()).is_some()).count();
         assert!(with_icon >= 8, "{with_icon} of 10");
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use gpui::{Context, Modifiers, MouseButton, Render, Window, div, point, prelude::*, px};
+    use gpui_component::menu::PopupMenuItem;
+    use talis_shared::menu::AnimatedMenu as _;
+
+    #[derive(Default)]
+    struct Nested {
+        built: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
+    }
+
+    impl Render for Nested {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let entry = |built: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>, name: &'static str| {
+                move |menu: gpui_component::menu::PopupMenu, _: &mut Window, _: &mut Context<gpui_component::menu::PopupMenu>| {
+                    built.borrow_mut().push(name);
+                    menu.item(PopupMenuItem::new(name))
+                }
+            };
+            let inner = div().id("inner").size(px(100.0)).animated_menu("inner-menu", entry(self.built.clone(), "inner"));
+            div().id("outer").size(px(300.0)).child(inner).animated_menu("outer-menu", entry(self.built.clone(), "outer"))
+        }
+    }
+
+    /// In a window that is never shown: a right press opens one menu, the innermost.
+    #[gpui::test]
+    fn the_innermost_menu_wins(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        talis_shared::controls::set_animated(false);
+        let built = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = built.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Nested { built: seen });
+        cx.run_until_parked();
+        for (at, expected) in [(50.0, "inner"), (200.0, "outer")] {
+            cx.simulate_mouse_down(point(px(at), px(at)), MouseButton::Right, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(built.borrow_mut().drain(..).collect::<Vec<_>>(), [expected]);
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
     }
 }

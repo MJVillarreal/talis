@@ -2,6 +2,7 @@
 
 use crate::i18n::{tr, trf};
 use talis_shared::{
+    menu::AnimatedMenu as _,
     modal::{pill, popup},
     player::{self, Control},
 };
@@ -19,7 +20,7 @@ use gpui::{
 use gpui_component::{Theme, button::{Button, ButtonVariants as _}, menu::DropdownMenu as _, Sizable as _, 
     Root,
     input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp, SelectAll},
-    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+    menu::{PopupMenu, PopupMenuItem},
     scroll::Scrollbar,
     tooltip::Tooltip,
 };
@@ -353,6 +354,14 @@ struct Explorer {
     sidebar_menu: Option<PathBuf>,
     /// The same for the "This PC" cards (apart, so the sidebar is not highlighted too).
     card_menu: Option<PathBuf>,
+    /// The filter list drawn, since when and whether it is leaving.
+    filter_shown: Option<(usize, Instant, bool)>,
+    /// The tab just added, the one on its way out and the last move, to animate them.
+    tab_born: Option<(usize, Instant)>,
+    tab_leaving: Option<(usize, Instant)>,
+    /// The one above has not started to move yet.
+    tab_waiting: bool,
+    tab_moved: Option<(usize, usize, Instant)>,
     /// In the disk usage view, what is under the mouse, in the list or in the chart.
     usage_hover: Option<PathBuf>,
     usage_chart: Option<usage::Chart>,
@@ -1091,6 +1100,11 @@ impl Explorer {
             me: cx.weak_entity(),
             sidebar_menu: None,
             card_menu: None,
+            filter_shown: None,
+            tab_born: None,
+            tab_leaving: None,
+            tab_waiting: false,
+            tab_moved: None,
             usage_hover: None,
             usage_chart: None,
             split_ratio: 0.5,
@@ -1108,6 +1122,7 @@ impl Explorer {
             dragging: None, press: Point::default(), marquee: None,
             _subscriptions: subscriptions,
         };
+        cx.set_reduce_motion(this.animation == 0.0);
         this.follow_appearance(window, cx);
         this
     }
@@ -1115,6 +1130,7 @@ impl Explorer {
     /// Applies what of the settings is not read while painting: theme and animations.
     fn apply_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.animation = animation_for(&self.app.config);
+        cx.set_reduce_motion(self.animation == 0.0);
         self.follow_appearance(window, cx);
     }
 
@@ -1317,10 +1333,38 @@ impl Explorer {
     }
 
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
-        if matches!(action, Action::NewTab) {
-            self.open_finder(false);
-        } else {
-            self.app.apply(action);
+        // A tab still on its way out goes first, and the ones after it move one place.
+        let gone = self.tab_leaving.map(|(i, _)| i);
+        self.finish_tab();
+        let shift = |i: usize| if gone.is_some_and(|g| i > g) { i - 1 } else { i };
+        let action = match action {
+            Action::CloseTab(i) => Action::CloseTab(shift(i)),
+            Action::SwitchTab(i) => Action::SwitchTab(shift(i)),
+            Action::MoveTab(from, to) => Action::MoveTab(shift(from), shift(to)),
+            other => other,
+        };
+        let tabs = self.app.tabs.len();
+        match action {
+            Action::NewTab => self.open_finder(false),
+            Action::CloseTab(i) if self.animation > 0.0 && tabs > 1 && i < tabs => {
+                // The next one shows at once, while this one narrows.
+                if i == self.app.current {
+                    self.app.apply(Action::SwitchTab(if i + 1 < tabs { i + 1 } else { i - 1 }));
+                }
+                // Still until the next folder is on screen: drawing it would eat the movement.
+                self.tab_leaving = Some((i, Instant::now() + Duration::from_secs(1)));
+                self.tab_waiting = true;
+            }
+            Action::MoveTab(from, to) => {
+                self.app.apply(Action::MoveTab(from, to));
+                if from != to && from < tabs && to < tabs && self.app.tabs.len() == tabs {
+                    self.tab_moved = Some((from, to, Instant::now()));
+                }
+            }
+            action => self.app.apply(action),
+        }
+        if self.app.tabs.len() == tabs + 1 {
+            self.tab_born = Some((tabs, Instant::now()));
         }
         // Without split view there are no sides to swap (also if closed with the button or shortcut).
         if self.app.other.is_none() && (self.flipped || self.closing.is_some()) {
@@ -1329,6 +1373,13 @@ impl Explorer {
             self.scroll_other = UniformListScrollHandle::new();
         }
         cx.notify();
+    }
+
+    fn finish_tab(&mut self) {
+        if let Some((i, _)) = self.tab_leaving.take() {
+            self.app.apply(Action::CloseTab(i));
+            (self.tab_born, self.tab_moved) = (None, None);
+        }
     }
 
     /// How far a popup window animation is, from 0 to 1.
@@ -1364,18 +1415,18 @@ impl Explorer {
             }
             return;
         }
-        if self.net.is_some() {
+        if self.net.as_ref().is_some_and(|n| n.closing.is_none()) {
             match key {
-                "escape" => self.net = None,
+                "escape" => self.close_network(),
                 "enter" => self.connect_network(cx),
                 _ => {}
             }
             cx.notify();
             return;
         }
-        if self.finder.is_some() {
+        if self.finder.as_ref().is_some_and(|f| f.closing.is_none()) {
             if key == "escape" {
-                self.finder = None;
+                self.close_finder();
                 cx.notify();
             }
             return;
@@ -1754,7 +1805,8 @@ impl Explorer {
 
     /// The tabs, over the panel and with all its width; on the right, the workspaces.
     fn tab_row(&mut self, width: f32, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let count = self.app.tabs.len() as f32;
+        let going = self.tab_leaving.map_or(0.0, |(_, since)| 1.0 - (1.0 - self.progress(since)).powi(3));
+        let count = self.app.tabs.len() as f32 - going;
         // The rest is "+", the workspaces button and room to drag the window.
         let strip = (width - 38.0 - 34.0 - 40.0).max(100.0);
         let tab_width = (strip / count - 4.0).clamp(52.0, 210.0);
@@ -1800,10 +1852,36 @@ impl Explorer {
                 .flex_none()
                 .items_center()
                 .gap(px(4.0))
-                .w(px(if active { tab_width } else { other_width }))
+                .map(|t| {
+                    let width = if active { tab_width } else { other_width };
+                    let eased = |since| 1.0 - (1.0 - self.progress(since)).powi(3);
+                    // It widens as it comes and narrows as it goes.
+                    let there = match (self.tab_leaving, self.tab_born) {
+                        (Some((gone, since)), _) if gone == i => 1.0 - eased(since),
+                        (_, Some((born, since))) if born == i => eased(since),
+                        _ => 1.0,
+                    };
+                    // After a move, each one starts where it was and slides into place.
+                    let slide = self.tab_moved.map_or(0.0, |(from, to, since)| {
+                        let places = if i == to {
+                            from as f32 - to as f32
+                        } else if from < to && (from..to).contains(&i) {
+                            1.0
+                        } else if to < from && i > to && i <= from {
+                            -1.0
+                        } else {
+                            0.0
+                        };
+                        places * (width + 4.0) * (1.0 - eased(since))
+                    });
+                    // Its padding and the gap after it go too: nothing is left to jump when it is removed.
+                    t.w(px(width * there))
+                        .pl(px(if narrow && !active { 8.0 } else { 12.0 } * there))
+                        .pr(px(6.0 * there))
+                        .mr(px(-4.0 * (1.0 - there)))
+                        .opacity(there).overflow_hidden().relative().left(px(slide))
+                })
                 .h(px(30.0))
-                .pl(px(if narrow && !active { 8.0 } else { 12.0 }))
-                .pr(px(6.0))
                 .rounded(px(theme::round(8.0)))
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
@@ -1889,29 +1967,6 @@ impl Explorer {
         let lead = ((width - search_width) / 2.0 - 82.0).max(8.0);
         let search = self.search_box(search_width, p, cx);
 
-        let caption = |id: &'static str, icon: Div, name: &'static str, area: WindowControlArea| {
-            let close = area == WindowControlArea::Close;
-            let fill = rgb(if close { p.danger_fill } else { p.hover });
-            icon
-                .id(id)
-                .role(Role::Button)
-                .aria_label(name)
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(32.0))
-                .rounded(px(theme::round(8.0)))
-                .window_control_area(area)
-                .hover(move |s| match close {
-                    true => s.bg(fill).text_color(rgb(p.on_accent)),
-                    false => s.bg(fill),
-                })
-        };
-        // Lucide drawings do not fill their box equally (the X, only half): the size evens them out.
-        let maximize = match window.is_maximized() {
-            true => div().child(gpui::svg().data(theme::RESTORE).size(px(13.0)).text_color(rgb(p.text))),
-            false => lucide(Lucide::Square, 13.0),
-        };
         div()
             .flex()
             .items_center()
@@ -1941,17 +1996,7 @@ impl Explorer {
             .child(div().w(px(lead)).h_full().window_control_area(WindowControlArea::Drag))
             .child(search)
             .child(div().flex_1().h_full().min_w(px(40.0)).window_control_area(WindowControlArea::Drag))
-            .child(
-                // Away from the edges, like the rest of the frame.
-                div()
-                    .flex()
-                    .flex_none()
-                    .gap(px(4.0))
-                    .pr(px(MARGIN))
-                    .child(caption("minimize", lucide(Lucide::Minus, 16.0), tr("Minimize", "Minimizar"), WindowControlArea::Min))
-                    .child(caption("maximize", maximize, tr("Maximize or restore", "Maximizar o restaurar"), WindowControlArea::Max))
-                    .child(caption("close", lucide(Lucide::X, 17.5), tr("Close", "Cerrar"), WindowControlArea::Close)),
-            )
+            .child(talis_shared::window::buttons(window, p))
     }
 
     /// The path by segments; clicking on the gap (or Ctrl+L) lets you type.
@@ -1968,7 +2013,7 @@ impl Explorer {
             .bg(glass(p.field))
             .overflow_hidden();
         if self.app.editing_address {
-            return field.child(Input::new(&self.address).appearance(false));
+            return field.child(talis_shared::controls::field(&self.address));
         }
         let dir = self.app.dir();
         // The space view keeps the path: each segment is the view of that folder.
@@ -2095,7 +2140,7 @@ impl Explorer {
             .rounded(px(theme::round(8.0)))
             .bg(glass(p.field))
             .child(search_icon)
-            .child(div().flex_1().min_w_0().child(Input::new(&self.search).appearance(false)))
+            .child(div().flex_1().min_w_0().child(talis_shared::controls::field(&self.search)))
             .child(contents)
             .child(scope)
     }
@@ -2344,7 +2389,7 @@ impl Explorer {
                 }),
             )
             .child(row)
-            .context_menu(move |menu, _, _| menu.min_w(px(210.0)).item(menu_item(&view, Lucide::PinOff, tr("Remove from favorites", "Quitar de favoritos"), "", Action::PinRecent(false))))
+            .animated_menu("recent-context", move |menu, _, _| menu.min_w(px(210.0)).item(menu_item(&view, Lucide::PinOff, tr("Remove from favorites", "Quitar de favoritos"), "", Action::PinRecent(false))))
             .into_any_element()
     }
 
@@ -2399,7 +2444,7 @@ impl Explorer {
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(more.dropdown_menu(move |m, _, _| menu(m))),
             )
-            .context_menu(move |m, _, _| same(m))
+            .animated_menu(("section-context", at), move |m, _, _| same(m))
             .into_any_element()
     }
 
@@ -2494,6 +2539,7 @@ impl Explorer {
             });
             let view = cx.entity().downgrade();
             let menu_path = path.clone();
+            let menu_key = SharedString::from(format!("side-context {}", path.display()));
             let menu_open = self.sidebar_menu.as_ref() == Some(&path);
             let open_path = path.clone();
             let path_drag = path.clone();
@@ -2590,7 +2636,7 @@ impl Explorer {
                         }),
                     )
                     .child(row)
-                    .context_menu(move |menu, window, cx| match drive {
+                    .animated_menu(menu_key, move |menu, window, cx| match drive {
                         true => drive_menu(menu, &view, &menu_path, window, cx),
                         false => menu.min_w(px(210.0)).item(menu_item(&view, Lucide::PinOff, tr("Remove from favorites", "Quitar de favoritos"), "", Action::Unpin(menu_path.clone()))),
                     })
@@ -3179,7 +3225,7 @@ impl Explorer {
                         }),
                     )
                     .child(card)
-                    .context_menu(move |menu, window, cx| drive_menu(menu, &view, &menu_root, window, cx)),
+                    .animated_menu(("drive-context", i), move |menu, window, cx| drive_menu(menu, &view, &menu_root, window, cx)),
             );
         }
         cards
@@ -3275,7 +3321,6 @@ impl Explorer {
             .flex_col()
             .gap(px(12.0))
             .w_full()
-            .max_w(px(1100.0))
             .pb(px(24.0))
             .child(heading(tr("Favorites", "Favoritos")))
             .child(favorites)
@@ -3287,20 +3332,34 @@ impl Explorer {
         div().flex().flex_1().min_h_0().px(px(16.0)).pt(px(4.0)).child(div().id("home").size_full().overflow_y_scroll().child(page))
     }
 
+    /// `view` coming up and in since `since`.
+    fn risen<E: Styled>(&self, since: Instant, view: E, window: &mut Window) -> E {
+        let t = (since.elapsed().as_secs_f32() / (self.animation * 1.4).max(0.001)).min(1.0);
+        if t < 1.0 {
+            window.request_animation_frame();
+        }
+        let eased = 1.0 - (1.0 - t).powi(3);
+        view.relative().top(px(16.0 * (1.0 - eased))).opacity(eased)
+    }
+
     fn file_list(&mut self, width: f32, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
         // With a search running its results show, also from "This PC" or Settings.
         let searching_now = self.app.deep.is_some();
         if is_settings(&self.app.dir()) && !searching_now {
-            return self.settings_view(window, p, cx);
+            let view = self.settings_view(window, p, cx);
+            return self.risen(self.app.changed, view, window);
         }
         if is_this_pc(&self.app.dir()) && !searching_now {
-            return self.this_pc(p, cx);
+            let view = self.this_pc(p, cx);
+            return self.risen(self.app.changed, view, window);
         }
         if is_home(&self.app.dir()) && !searching_now {
-            return self.home_view(p, cx);
+            let view = self.home_view(p, cx);
+            return self.risen(self.app.changed, view, window);
         }
         if let Some(folder) = usage_of(&self.app.dir()).filter(|_| !searching_now) {
-            return self.usage_view(folder, window, p, cx);
+            let view = self.usage_view(folder, window, p, cx);
+            return self.risen(self.app.changed, view, window);
         }
         // The list rises on folder change. Without animations, t is 1 from the start.
         let t = (self.app.changed.elapsed().as_secs_f32() / (self.animation * 1.4).max(0.001)).min(1.0);
@@ -3433,14 +3492,14 @@ impl Explorer {
             }
         };
         let area = area
-            .context_menu(move |menu, window, cx| match view.upgrade() {
+            .animated_menu(("area-context", slot), move |menu, window, cx| match view.upgrade() {
                 Some(this) => {
                     let parts = this.read(cx).menu_parts();
                     assemble(menu.min_w(px(230.0)), parts, &view, window, cx)
                 }
                 None => menu,
             })
-            .occlude(true);
+            .occlude();
 
         div()
             .flex()
@@ -3669,7 +3728,7 @@ impl Explorer {
                 .px(px(4.0))
                 .rounded(px(theme::round(8.0)))
                 .bg(glass(p.field))
-                .child(Input::new(&self.name).appearance(false))
+                .child(talis_shared::controls::field(&self.name))
         };
         let mut body = div().flex().flex_col().gap(px(8.0)).pt(px(8.0));
         match &dialog {
@@ -3808,7 +3867,7 @@ impl Explorer {
             None => theme::icon(Entry::icon_of(path, is_dir), 52.0, p.accent_text).into_any_element(),
         };
         let naming = match renamable {
-            true => div().child(Input::new(&self.name)),
+            true => div().child(Input::new(&self.name).text_size(px(13.5))),
             false => div().font_weight(FontWeight::SEMIBOLD).child(name.to_owned()),
         };
         let head = div()
@@ -4325,6 +4384,21 @@ impl Render for Explorer {
                 }
             }
         }
+        if std::mem::take(&mut self.tab_waiting) {
+            cx.on_next_frame(window, |this, _, cx| {
+                if let Some((_, since)) = &mut this.tab_leaving {
+                    *since = Instant::now();
+                }
+                cx.notify();
+            });
+        }
+        if self.tab_leaving.is_some_and(|(_, since)| self.progress(since) >= 1.0) {
+            self.finish_tab();
+        }
+        let tabs_moving = [self.tab_leaving.map(|t| t.1), self.tab_born.map(|t| t.1), self.tab_moved.map(|t| t.2)];
+        if tabs_moving.into_iter().flatten().any(|since| self.progress(since) < 1.0) {
+            window.request_animation_frame();
+        }
         if let Some((_, since)) = &self.app.leaving {
             if self.animation == 0.0 || since.elapsed().as_secs_f32() >= SLIDE + COLLAPSE {
                 self.app.finish_delete();
@@ -4479,7 +4553,7 @@ impl Render for Explorer {
         let avail = width - self.sidebar_width() - MARGIN - 2.0;
         let tab_row = self.tab_row(avail, &p, cx);
         let toolbar = self.toolbar(avail, window, &p, cx);
-        let filters = if self.editing_layout { None } else { self.filter_bar(&p, cx) };
+        let filters = if self.editing_layout { None } else { self.filter_bar(&p, window, cx) };
         let mine = self.app.active;
         let mine_left = (mine == 0) != self.flipped;
         let shrink = self.closing.map_or(0.0, |t| {
@@ -4620,10 +4694,10 @@ impl Render for Explorer {
             .on_key_down(cx.listener(Self::key))
             // Escape in a text field.
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                if this.net.is_some() {
-                    this.net = None;
-                } else if this.finder.is_some() {
-                    this.finder = None;
+                if this.net.as_ref().is_some_and(|n| n.closing.is_none()) {
+                    this.close_network();
+                } else if this.finder.as_ref().is_some_and(|f| f.closing.is_none()) {
+                    this.close_finder();
                 } else if this.editing_layout {
                     this.editing_layout = false;
                 } else if this.app.dialog.is_some() {

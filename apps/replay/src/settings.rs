@@ -419,29 +419,6 @@ impl Render for Settings {
         // The margin goes around it: the highlight is placed from the edge of the row.
         let tabs = div().flex().pl(px(20.0)).child(controls::segmented("tabs", items, usize::from(self.settings), p.field, window, cx));
 
-        let maximize = match window.is_maximized() {
-            true => div().child(gpui::svg().data(theme::RESTORE).size(px(13.0)).text_color(rgb(p.text))),
-            false => lucide(Lucide::Square, 13.0),
-        };
-        // The window buttons of Talis Files: rounded squares away from the edge.
-        let caption = |id: &'static str, icon: Div, name: &'static str, area: WindowControlArea| {
-            let close = area == WindowControlArea::Close;
-            let fill = rgb(if close { p.danger_fill } else { p.hover });
-            icon.id(id)
-                .role(Role::Button)
-                .aria_label(name)
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(32.0))
-                .rounded(px(theme::round(8.0)))
-                .window_control_area(area)
-                .hover(move |s| match close {
-                    true => s.bg(fill).text_color(rgb(p.on_accent)),
-                    false => s.bg(fill),
-                })
-                .cursor_pointer()
-        };
         let top = div()
             .flex()
             .flex_none()
@@ -472,16 +449,7 @@ impl Render for Settings {
                         .on_click(cx.listener(|_, _, _, _| tell_recorder(crate::WM_UPDATE, 0))),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .gap(px(4.0))
-                    .pr(px(8.0))
-                    .child(caption("minimize", lucide(Lucide::Minus, 16.0), tr("Minimize", "Minimizar"), WindowControlArea::Min))
-                    .child(caption("maximize", maximize, tr("Maximize or restore", "Maximizar o restaurar"), WindowControlArea::Max))
-                    .child(caption("close", lucide(Lucide::X, 17.5), tr("Close", "Cerrar"), WindowControlArea::Close)),
-            );
+            .child(talis_shared::window::buttons(window, &p));
 
         let durations = config::DURATIONS.iter().map(|&s| (if s < 60 { format!("{s} s") } else { format!("{} min", s / 60) }.into(), s)).collect();
         let qualities = vec![(tr("Low", "Baja").into(), config::LOW), (tr("Medium", "Media").into(), config::MEDIUM), (tr("High", "Alta").into(), config::HIGH)];

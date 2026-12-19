@@ -11,14 +11,16 @@ use std::{
 use gpui::{Anchor, AppContext as _, Deferred, Pixels, Point, anchored, deferred, ClickEvent, Context, Div, Empty, Entity, MouseDownEvent, MouseUpEvent, Subscription, FontWeight, MouseButton, ObjectFit, RenderImage, Role, Stateful, StyledImage as _, PathBuilder, Window, canvas, div, img, point, prelude::*, px, rgb, uniform_list};
 use gpui_component::{
     Sizable as _,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
     spinner::Spinner,
 };
 use talis_shared::{
     controls::animated,
     i18n::{tr, trf},
     log,
-    modal::{pill, popup},
+    controls::icon_button,
+    modal::{pill, popup, question},
+    recycle::recycle,
     theme::{self, Lucide, Palette, lucide},
 };
 use windows::Win32::{
@@ -329,19 +331,6 @@ pub fn open(path: &Path) {
     unsafe { ShellExecuteW(None, PCWSTR::null(), &HSTRING::from(path), None, None, SW_SHOWNORMAL) };
 }
 
-/// To the Recycle Bin, never for good.
-pub fn recycle(path: &Path) -> bool {
-    // The list of files ends with two zeros.
-    let from: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain([0, 0]).collect();
-    let mut operation = SHFILEOPSTRUCTW {
-        wFunc: FO_DELETE,
-        pFrom: PCWSTR(from.as_ptr()),
-        fFlags: (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_WANTNUKEWARNING.0) as u16,
-        ..Default::default()
-    };
-    unsafe { SHFileOperationW(&mut operation) == 0 && !operation.fAnyOperationsAborted.as_bool() }
-}
-
 /// The drawings of the recording buttons, filled in: Lucide only has their outlines.
 fn filled(icon: Lucide, ink: u32) -> Div {
     let block = |width: f32, height: f32, round: f32| div().w(px(width)).h(px(height)).rounded(px(round)).bg(rgb(ink));
@@ -376,19 +365,7 @@ fn filled(icon: Lucide, ink: u32) -> Div {
 
 impl Settings {
     fn action(&self, id: (&'static str, usize), icon: Lucide, label: &'static str, destructive: bool, p: &Palette) -> Stateful<Div> {
-        let (over, ink) = if destructive { (p.danger_fill, p.on_accent) } else { (p.hover, p.text) };
-        lucide(icon, 15.0)
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label)
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(28.0))
-            .rounded(px(theme::round(8.0)))
-            .hover(move |s| s.bg(rgb(over)).text_color(rgb(ink)))
-            .cursor_pointer()
+        icon_button(id, icon, label, destructive, p)
     }
 
     /// Saving what just happened and recording, asked of the program that does both.
@@ -630,30 +607,14 @@ impl Settings {
             0 | 1 => trf!("Move \"{}\" to the recycle bin?", "¿Mover «{}» a la papelera?", name),
             count => trf!("Move {count} clips to the recycle bin?", "¿Mover {count} clips a la papelera?"),
         };
-        let panel = div()
-            .child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).child(tr("Delete", "Eliminar")))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .pt(px(8.0))
-                    .child(div().child(what))
-                    .child(div().text_size(px(11.5)).text_color(rgb(p.dim)).child(tr("On drives without a recycle bin (USB or network) it may be deleted permanently.", "En discos sin papelera (USB o red) puede borrarse para siempre."))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .pt(px(14.0))
-                    .child(pill("cancel-delete", tr("Cancel", "Cancelar"), p.field, p.text).cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                        this.answer(false, cx);
-                    })))
-                    .child(pill("accept-delete", tr("OK", "Aceptar"), p.accent, p.on_accent).cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                        this.answer(true, cx);
-                    }))),
-            );
+        let cancel = pill("cancel-delete", tr("Cancel", "Cancelar"), p.field, p.text).cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+            this.answer(false, cx);
+        }));
+        let accept = pill("accept-delete", tr("OK", "Aceptar"), p.accent, p.on_accent).cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+            this.answer(true, cx);
+        }));
+        let note = tr("On drives without a recycle bin (USB or network) it may be deleted permanently.", "En discos sin papelera (USB o red) puede borrarse para siempre.");
+        let panel = question(tr("Delete", "Eliminar"), what, note, cancel, accept, p);
         let (opening, closing) = if asking.closing { (1.0, Some(t)) } else { (t, None) };
         let (veil, panel) = popup("veil", 420.0, opening, closing, p, panel);
         Some(veil.on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
@@ -765,7 +726,7 @@ impl Settings {
         // pixel higher, hence its offset.
         let line = || div().flex_1().min_w_0().h(px(22.0)).px(px(6.0)).rounded(px(5.0)).font_weight(FontWeight::MEDIUM);
         let name = match renaming {
-            Some(input) => line().flex().items_center().bg(rgb(p.hover)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(Input::new(&input).appearance(false).small().h(px(22.0)).px(px(0.0)).relative().top(px(1.0)).text_size(px(13.5))).into_any_element(),
+            Some(input) => line().flex().items_center().bg(rgb(p.hover)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(talis_shared::controls::field(&input).small().h(px(22.0)).px(px(0.0)).relative().top(px(1.0)).text_size(px(13.5))).into_any_element(),
             None => line()
                     .line_height(px(22.0))
                     .id(("name", index))
@@ -924,7 +885,7 @@ impl Settings {
                     .rounded(px(theme::round(8.0)))
                     .bg(rgb(p.field))
                     .child(lucide(Lucide::Search, 15.0).text_color(rgb(p.dim)))
-                    .child(div().flex_1().child(Input::new(&self.search).appearance(false).text_size(px(13.5)))),
+                    .child(div().flex_1().child(talis_shared::controls::field(&self.search).text_size(px(13.5)))),
             )
             .child(self.action(("folder", 0), Lucide::FolderOpen, tr("Open clips folder", "Abrir carpeta de clips"), false, p).size(px(34.0)).bg(rgb(p.field)).on_click(|_, _, _| {
                 if let Ok(folder) = crate::clips_folder() {

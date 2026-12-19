@@ -20,6 +20,13 @@ A new program starts from [`shared/`](shared/src): see [Starting a program](#sta
 8. **Controls of a group have the same size,** the same gap (4) and their drawing centered both ways.
 9. **No middle dots** as separators, in the interface or in texts.
 10. **Light on the PC:** nothing is loaded before it is used, and a minimized window gives its memory back.
+11. **A view fills the window,** also maximized: no column of fixed width in the middle. What does not need the width
+    goes in more columns. Bars, search and content share their left and right edges. The groups of a toolbar do not
+    drift apart: past the width where they sit well, they stay together on the left.
+12. **A text field has the size of the text around it:** `controls::field`, not the library's field on its own.
+
+Rules 11 and 12 are checked by `views_fill_the_window_and_fields_share_their_text_size` (in `cargo test`). Look at
+every new view with a screenshot maximized as well as small.
 
 ## Words
 
@@ -30,7 +37,7 @@ Edit / Editar, Copy / Copiar, Rename / Renombrar, Delete / Eliminar, Save copy /
 ## Window
 
 Every window draws its own title bar, with its own minimize, maximize (or restore, `theme::RESTORE`) and close
-buttons; close turns `danger_fill` under the mouse. A program with more than one view puts its tabs on the left of
+buttons, the ones of `window::buttons` (rounded squares away from the edges); close turns `danger_fill` under the mouse. A program with more than one view puts its tabs on the left of
 that bar.
 
 ### Talis Files
@@ -134,9 +141,12 @@ Reuse before creating. In `shared/src/`, for any program:
 | Module | What it gives |
 |--------|---------------|
 | `theme` | `Palette`, depths and accents, `lucide` (icons, already centered), `round`, `font`, `load_look`, `load_fonts`, `apply`, the file and folder drawings |
-| `controls` | `toggle`, `segmented` (tabs and choices with a sliding highlight), `select` (dropdown), `animated` / `set_animated` |
+| `controls` | `toggle`, `segmented` (tabs and choices with a sliding highlight), `select` (dropdown), `icon_button`, `animated` / `set_animated` |
 | `player` | Video and sound with Windows' media engine (`Player`), and its bar (`bar`): play, time, position and volume |
-| `modal` | `popup` (dimmed background and a panel that rises in and drops out), `pill` (its buttons) |
+| `window` | `buttons`: minimize, maximize or restore and close |
+| `picker` | A color of one's own (`ColorPicker`, emits `Picked`) |
+| `modal` | `popup` (dimmed background and a panel that rises in and drops out), `question` (confirmation), `pill` (its buttons) |
+| `recycle` | Deleting to the Recycle Bin |
 | `i18n` | `tr`, `trf!`, `spanish` |
 | `setup` | The installer of the suite: `run` with a `Product`. 460 × 560; 84 badge, option rows with radius 12, 40 primary button |
 | `install` | Installing for the current user: folders, Start menu, "Installed apps", replacing the .exe and rolling back |
@@ -151,9 +161,9 @@ those already written twice are the first to move.
 | Pattern | Where it is |
 |---------|-------------|
 | Context menu of its own | Files (`ui.rs`), Replay (`library.rs`): twice |
-| Confirmation before deleting | Files (`ui.rs`), Replay (`question` in `library.rs`): twice |
-| Window buttons | Files, Replay, hub: each its own |
-| Icon button | Files (`icon_button`), Replay (`action`): twice |
+| Confirmation before deleting of Files | Its own; the rest use `modal::question` |
+| Window buttons of the hub | Its own, flush with the edge; the rest use `window::buttons` |
+| Icon button of Files | Its own; the rest use `controls::icon_button` |
 | Selection by dragging, Ctrl and Shift | Files, Replay (`select.rs`): twice |
 | Tooltip, tag dot, OneDrive mark, group title | Files |
 
@@ -185,6 +195,8 @@ The base is **180 ms**, with ease-out (`1 - (1-t)³`).
 | Reordering favorites | 200 ms |
 | Shared controls (switch, segmented, dropdown) | 160 ms |
 | Replay: menu of a clip / confirmation | 160 ms / 260 ms |
+| Right click menus (`talis_shared::menu`), filter lists, color panel | 160 ms |
+| Notes: tabs and rows that come or go / change of view | 200 ms / 250 ms |
 
 The list is not animated when the window opens. A message that does not change (e.g. "No results") is not
 animated again.

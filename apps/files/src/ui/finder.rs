@@ -14,6 +14,7 @@ pub(super) struct Finder {
     /// Workspaces instead of a new tab.
     pub(super) workspaces: bool,
     opened: Instant,
+    pub(super) closing: Option<Instant>,
     /// The row Enter opens.
     pub(super) picked: usize,
     /// Folders offered before typing, with where each comes from.
@@ -78,7 +79,7 @@ impl Explorer {
             known.extend(self.app.places.iter().filter(|(_, _, p)| !is_trash(p)).map(|(_, _, p)| (p.clone(), tr("Place", "Lugar"))));
         }
         let saved = if workspaces { workspaces::load() } else { Vec::new() };
-        self.finder = Some(Finder { workspaces, opened: Instant::now(), picked: 0, known, saved, ready: false });
+        self.finder = Some(Finder { workspaces, opened: Instant::now(), picked: 0, known, saved, ready: false, closing: None });
     }
 
     /// Fills and focuses the field on opening; gives the focus back on closing.
@@ -98,6 +99,8 @@ impl Explorer {
                 window.dispatch_action(Box::new(SelectAll), cx);
                 self.finder_focused = true;
             }
+            // On its way out it no longer takes the keys.
+            Some(finder) if finder.closing.is_some() && std::mem::take(&mut self.finder_focused) => window.focus(&self.focus, cx),
             None if std::mem::take(&mut self.finder_focused) => window.focus(&self.focus, cx),
             _ => {}
         }
@@ -121,7 +124,7 @@ impl Explorer {
 
     /// Enter: opens the picked folder, or saves the tabs under the typed name.
     pub(super) fn finder_accept(&mut self, cx: &mut Context<Self>) {
-        let Some(finder) = &self.finder else {
+        let Some(finder) = self.finder.as_ref().filter(|f| f.closing.is_none()) else {
             return;
         };
         if finder.workspaces {
@@ -139,7 +142,7 @@ impl Explorer {
             let found = self.found(cx);
             if let Some((path, _)) = found.get(picked.min(found.len().saturating_sub(1))) {
                 let path = path.clone();
-                self.finder = None;
+                self.close_finder();
                 self.act(Action::OpenInTab(path), cx);
             }
         }
@@ -161,7 +164,7 @@ impl Explorer {
     fn open_workspace(&mut self, workspace: &Workspace) {
         // Folders that no longer exist are skipped.
         let tabs: Vec<Tab> = workspace.tabs.iter().filter(|p| p.is_dir() || is_this_pc(p) || is_home(p)).map(|p| Tab { history: vec![p.clone()], pos: 0 }).collect();
-        self.finder = None;
+        self.close_finder();
         if tabs.is_empty() {
             self.app.dialog = Some(Dialog::Message(tr("None of its folders exists any more.", "Ya no existe ninguna de sus carpetas.").to_owned()));
             return;
@@ -171,11 +174,25 @@ impl Explorer {
         self.app.reset_view();
     }
 
+    /// Starts closing it. True if it was open.
+    pub(super) fn close_finder(&mut self) -> bool {
+        let open = self.finder.as_mut().filter(|f| f.closing.is_none());
+        let was = open.is_some();
+        if let Some(finder) = open {
+            finder.closing = Some(Instant::now());
+        }
+        was
+    }
+
     pub(super) fn finder_view(&mut self, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let found = self.found(cx);
+        if self.finder.as_ref()?.closing.is_some_and(|at| self.progress(at) >= 1.0) {
+            self.finder = None;
+        }
         let finder = self.finder.as_ref()?;
+        let closing = finder.closing.map(|at| self.progress(at));
         let (workspaces, picked, opening) = (finder.workspaces, finder.picked.min(found.len().saturating_sub(1)), self.progress(finder.opened));
-        if opening < 1.0 {
+        if opening < 1.0 || closing.is_some() {
             window.request_animation_frame();
         }
         let dim = |text: String| div().text_size(px(12.0)).text_color(rgb(p.dim)).child(text);
@@ -190,7 +207,7 @@ impl Explorer {
             .rounded(px(theme::round(8.0)))
             .bg(glass(p.field))
             .when(!workspaces, |d| d.child(lucide(Lucide::Search, 15.0).text_color(rgb(p.dim))))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.find).appearance(false)));
+            .child(div().flex_1().min_w_0().child(talis_shared::controls::field(&self.find)));
         let row = |id: (&'static str, usize), label: String| {
             div()
                 .id(id)
@@ -268,7 +285,9 @@ impl Explorer {
                         .child(dim(parent).flex_1().min_w_0().truncate())
                         .child(dim((*from).to_owned()).flex_none())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.finder = None;
+                            if !this.close_finder() {
+                                return;
+                            }
                             this.act(Action::OpenInTab(target.clone()), cx);
                         })),
                 );
@@ -295,12 +314,12 @@ impl Explorer {
         let panel = panel
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_pick(false, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_pick(true, cx)));
-        let (veil, panel) = popup("finder-veil", if workspaces { 460.0 } else { 600.0 }, opening, None, p, panel);
+        let (veil, panel) = popup("finder-veil", if workspaces { 460.0 } else { 600.0 }, opening, closing, p, panel);
         let veil = veil
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.finder = None;
+                    this.close_finder();
                     cx.notify();
                 }),
             )

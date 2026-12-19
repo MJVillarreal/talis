@@ -2170,11 +2170,15 @@ impl App {
                     self.quit = true;
                     return;
                 }
+                let shown = i == self.current;
                 self.tabs.remove(i);
                 if i < self.current || self.current == self.tabs.len() {
                     self.current -= 1;
                 }
-                self.reset_view();
+                // Closing another one leaves the view as it is.
+                if shown {
+                    self.reset_view();
+                }
             }
             // Already on that tab: the view and its animation do not restart.
             Action::SwitchTab(i) if i != self.current => {

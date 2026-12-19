@@ -300,7 +300,7 @@ impl Explorer {
                 }),
             )
             .child(row)
-            .context_menu(move |menu, _, _| {
+            .animated_menu(("usage-context", i), move |menu, _, _| {
                 let menu = menu.min_w(px(220.0)).item(menu_item(&view, Lucide::FolderOpen, tr("Show in folder", "Ver en su carpeta"), "", Action::Reveal(path.clone())));
                 match folder {
                     true => menu.item(menu_item(&view, Lucide::SquarePlus, tr("Open in new tab", "Abrir en pestaña nueva"), "", Action::OpenInTab(path.clone()))),

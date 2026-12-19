@@ -159,6 +159,8 @@ HEIC and AVIF are not supported.
 
 Ideas for later, in no particular order:
 
+- [ ] **Actions in the launcher:** a name and a list of steps (open a program, a folder, a file or a web page, run a
+  command) that all run in order with one `Enter`. Made in Settings, with no configuration file to write.
 - [ ] **SFTP** locations next to shared folders and WebDAV.
 - [ ] **Search filters typed in the box** (`kind:image`, `>100mb`) as well as clicked.
 - [ ] **Move the tray and the workspaces button** from the layout editor.

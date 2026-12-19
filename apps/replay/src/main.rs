@@ -132,7 +132,7 @@ fn keep_within_limit() {
     if limit > 0 {
         std::thread::spawn(move || {
             for clip in library::over_limit(&library::scan(&folder), limit) {
-                if !library::recycle(&clip) {
+                if !talis_shared::recycle::recycle(&clip) {
                     log::note("WARN", "a clip over the space limit could not be removed");
                 }
             }

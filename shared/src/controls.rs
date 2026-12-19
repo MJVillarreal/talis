@@ -9,9 +9,16 @@ use std::{
 use gpui::{
     App, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, Role, SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, rgb,
 };
+use gpui::Entity;
+use gpui_component::input::{Input, InputState};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
 
 use crate::theme::{self, Lucide, Palette, lucide};
+
+/// A text field inside a box of our own, with the size of the text around it: the library's is another one.
+pub fn field(state: &Entity<InputState>) -> Input {
+    Input::new(state).appearance(false).text_size(px(13.5))
+}
 
 /// Seconds a control takes to move.
 const TIME: f32 = 0.16;
@@ -97,6 +104,23 @@ pub fn toggle(id: impl Into<ElementId>, on: bool, label: impl Into<SharedString>
         .cursor_pointer()
 }
 
+/// A square with only a drawing, for what can be done to an item of a list.
+pub fn icon_button(id: impl Into<ElementId>, icon: Lucide, label: &'static str, destructive: bool, p: &Palette) -> Stateful<Div> {
+    let (over, ink) = if destructive { (p.danger_fill, p.on_accent) } else { (p.hover, p.text) };
+    theme::lucide(icon, 15.0)
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(28.0))
+        .rounded(px(theme::round(8.0)))
+        .hover(move |s| s.bg(rgb(over)).text_color(rgb(ink)))
+        .cursor_pointer()
+}
+
 /// A row of choices with a highlight that slides to the active one. `items` bring their own look and clicks,
 /// without a background: `fill` is it.
 pub fn segmented(id: &'static str, items: Vec<Stateful<Div>>, active: usize, fill: u32, window: &mut Window, cx: &mut App) -> Div {
@@ -157,6 +181,40 @@ pub fn select(
     cx: &mut App,
     pick: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> Div {
+    select_fonts(id, options, Vec::new(), picked, width, p, window, cx, pick)
+}
+
+/// `select` with each option written in the font of the same place in `fonts`.
+#[allow(clippy::too_many_arguments)]
+pub fn select_fonts(
+    id: &'static str,
+    options: Vec<SharedString>,
+    fonts: Vec<SharedString>,
+    picked: usize,
+    width: f32,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut App,
+    pick: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> Div {
+    let look = move |i: usize, label: Div, _: bool| label.when_some(fonts.get(i).cloned(), |d, f| d.font_family(f));
+    select_looks(id, options, look, picked, width, p, window, cx, pick)
+}
+
+/// `select` where `look` dresses each option as what it stands for. It gets the place of the option, what its name
+/// goes into, and whether that is in the open list (not on the closed control).
+#[allow(clippy::too_many_arguments)]
+pub fn select_looks(
+    id: &'static str,
+    options: Vec<SharedString>,
+    look: impl Fn(usize, Div, bool) -> Div + 'static,
+    picked: usize,
+    width: f32,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut App,
+    pick: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> Div {
     let state = window.use_keyed_state(ElementId::from(SharedString::from(format!("{id}-drop"))), cx, |_, cx| Drop {
         open: false,
         // Long ago: nothing is on its way out.
@@ -195,7 +253,7 @@ pub fn select(
         .hover(move |s| s.bg(rgb(hover)))
         .text_size(px(13.0))
         .text_color(rgb(p.text))
-        .child(div().min_w_0().truncate().child(label))
+        .child(look(picked, div().min_w_0().truncate(), false).child(label))
         .child(lucide(Lucide::ChevronDown, 14.0).text_color(rgb(p.dim)))
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, {
@@ -270,7 +328,7 @@ pub fn select(
                 .hover(move |s| s.bg(rgb(hover)))
                 .cursor_pointer()
                 .child(div().flex_none().w(px(14.0)).when(i == picked, |d| d.child(lucide(Lucide::Check, 14.0))))
-                .child(div().min_w_0().truncate().child(option))
+                .child(look(i, div().min_w_0().truncate(), true).child(option))
                 .on_click(move |_, window, cx| {
                     state.update(cx, |drop, cx| {
                         drop.set(false, i);

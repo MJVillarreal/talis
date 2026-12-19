@@ -22,6 +22,22 @@ pub fn pill(id: &'static str, label: &'static str, fill: u32, color: u32) -> Sta
         .child(label)
 }
 
+/// A question before doing something that removes: title, what it says and the two answers.
+pub fn question(title: &'static str, what: String, note: &'static str, cancel: Stateful<Div>, accept: Stateful<Div>, p: &Palette) -> Div {
+    div()
+        .child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .pt(px(8.0))
+                .child(div().child(what))
+                .child(div().text_size(px(11.5)).text_color(rgb(p.dim)).child(note)),
+        )
+        .child(div().flex().justify_end().gap(px(8.0)).pt(px(14.0)).child(cancel).child(accept))
+}
+
 /// Dimmed background and a panel that comes in rising and leaves going down.
 pub fn popup(id: &'static str, width: f32, opening: f32, closing: Option<f32>, p: &Palette, panel: Div) -> (Stateful<Div>, Div) {
     const DROP: f32 = 90.0;
