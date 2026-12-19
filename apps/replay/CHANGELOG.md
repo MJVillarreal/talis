@@ -5,6 +5,9 @@
 First version.
 
 - Keeps the last seconds of the screen in memory and saves them with Ctrl+Alt+S, encoded by the graphics card.
-- A second shortcut for another length, and start and stop recording.
+- A second shortcut for another length, and recordings that can be paused.
+- Any monitor, also a turned one or one on a graphics card that cannot encode.
+- A blinking red dot on the icon next to the clock while recording; a click on it stops.
 - PC sound, Discord and microphone, kept in separate tracks.
-- Library with search, rename, cut, copy for Discord and an optional space limit.
+- Library with search, rename, cut, copy for Discord, selection of several clips and an optional space limit.
+- Buttons to save the last seconds and to record.
