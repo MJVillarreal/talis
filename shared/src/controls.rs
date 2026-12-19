@@ -1,6 +1,10 @@
 //! Switches, segmented choices and dropdowns that move the same way in every program.
 
-use std::{rc::Rc, time::Instant};
+use std::{
+    rc::Rc,
+    sync::atomic::{AtomicU8, Ordering::Relaxed},
+    time::Instant,
+};
 
 use gpui::{
     App, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, Role, SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, rgb,
@@ -12,8 +16,20 @@ use crate::theme::{self, Lucide, Palette, lucide};
 /// Seconds a control takes to move.
 const TIME: f32 = 0.16;
 
-/// Off when Windows is set to show no animations.
+/// What the program's own setting says: 0 follows Windows, 1 never, 2 always.
+static ASKED: AtomicU8 = AtomicU8::new(0);
+
+/// For a program with its own animations setting.
+pub fn set_animated(on: bool) {
+    ASKED.store(if on { 2 } else { 1 }, Relaxed);
+}
+
+/// Off when Windows is set to show no animations, unless the program says otherwise.
 pub fn animated() -> bool {
+    let asked = ASKED.load(Relaxed);
+    if asked != 0 {
+        return asked == 2;
+    }
     let mut on = 1i32;
     unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
     on != 0
@@ -62,7 +78,8 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
 }
 
 /// An on and off switch; the caller says what a click does.
-pub fn toggle(id: &'static str, on: bool, label: impl Into<SharedString>, p: &Palette, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+pub fn toggle(id: impl Into<ElementId>, on: bool, label: impl Into<SharedString>, p: &Palette, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    let id = id.into();
     let t = follow(format!("{id}-knob"), if on { 1.0 } else { 0.0 }, window, cx);
     div()
         .id(id)

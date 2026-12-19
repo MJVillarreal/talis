@@ -505,7 +505,8 @@ pub fn lucide(icon: Lucide, size: f32) -> gpui::Div {
         .child(
             // The drawing goes from the baseline up and text is centered counting Inter's descenders:
             // without lowering it, it sits 0.136 times its size too high.
-            div().relative().top(px(size * 0.136)).child(
+            // The line is measured wider than the drawing, which left it off center: the box is the drawing's.
+            div().relative().top(px(size * 0.136)).w(px(size)).whitespace_nowrap().child(
             // The family change only applies to whole runs: the empty highlight splits the text.
             StyledText::new(text)
                 .with_highlights([(0..LEAD.len(), HighlightStyle::default())])
