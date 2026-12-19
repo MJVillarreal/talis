@@ -80,6 +80,7 @@ program that installs and updates any of the others. See [its README](apps/hub/R
 | **[Talis Shot](apps/shot/README.md)** | Screenshots you can draw on: arrows, boxes, text and covering what must not be seen. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.6/TalisShot-Setup.exe)** |
 | **[Talis Files](apps/files/README.md)** | A file explorer that replaces Windows Explorer, with tabs, previews, instant search and a launcher. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.3.4/TalisFiles-Setup.exe)** |
 | **[Talis Replay](apps/replay/README.md)** | Saves what just happened on screen. PC, Discord and microphone stay apart, so you can [take one out after saving](#talis-replay-fix-the-sound-after-the-clip). | Windows 10 (2004) and later, with a graphics card that encodes H.264 | **[Download](https://github.com/juanigarciadev/talis/releases/download/replay-v0.1.3/TalisReplay-Setup.exe)** |
+| **[Talis Notes](apps/notes/README.md)** | Notes in markdown or plain text, as ordinary files, with links between them. | Windows 10 and later | Not released yet |
 
 ## At a glance
 
@@ -171,6 +172,8 @@ Ideas for later, in no particular order. What belongs to one program is in its o
 <summary><b>The ideas</b></summary>
 
 
+- [ ] **A clipboard history:** text, pictures and files copied before, with search and pinned items, that never keeps
+  what a password manager marks as private.
 - [ ] **Linux and macOS.** Today the programs are Windows only. The interface already comes from
   [GPUI](https://crates.io/crates/gpui), which also runs on both, so the work is the code that talks to Windows.
   The first step, for the two programs, is the same: **put everything that touches the system behind one layer per

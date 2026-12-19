@@ -40,6 +40,7 @@ const CATALOG: &[Program] = &[
     Program { app: "files", name: "Talis Files", setup: "TalisFiles-Setup.exe", exe: "talis-files.exe", icon: Lucide::FolderOpen, about: ("File explorer with tabs, previews and a launcher", "Explorador con pestañas, vistas previas y launcher") },
     Program { app: "shot", name: "Talis Shot", setup: "TalisShot-Setup.exe", exe: "talis-shot.exe", icon: Lucide::Crop, about: ("Screenshots you can draw on", "Capturas de pantalla para dibujar encima") },
     Program { app: "replay", name: "Talis Replay", setup: "TalisReplay-Setup.exe", exe: "talis-replay.exe", icon: Lucide::Rewind, about: ("Saves what just happened on screen", "Guarda lo que acaba de pasar en la pantalla") },
+    Program { app: "notes", name: "Talis Notes", setup: "TalisNotes-Setup.exe", exe: "talis-notes.exe", icon: Lucide::NotebookPen, about: ("Notes in markdown and plain text", "Notas en markdown y texto plano") },
 ];
 
 const ME: Source = Source { app: "hub", asset: "Talis.exe", version: env!("CARGO_PKG_VERSION") };

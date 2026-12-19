@@ -50,6 +50,7 @@
 | **[Talis Shot](apps/shot/README.md)** | Capturas de pantalla sobre las que se puede dibujar: flechas, cajas, texto y tapar lo que no debe verse. | Windows 10 en adelante | **[Descargar](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.6/TalisShot-Setup.exe)** |
 | **[Talis Files](apps/files/README.md)** | Un explorador de archivos que reemplaza al de Windows, con pestañas, vistas previas, búsqueda instantánea y un lanzador. | Windows 10 en adelante | **[Descargar](https://github.com/juanigarciadev/talis/releases/download/files-v0.3.4/TalisFiles-Setup.exe)** |
 | **[Talis Replay](apps/replay/README.md)** | Guarda lo que acaba de pasar en la pantalla. La PC, Discord y el micrófono quedan separados, así que podés [sacar uno después de guardar](#talis-replay-arreglá-el-sonido-después-del-clip). | Windows 10 (2004) en adelante, con una placa de video que codifique H.264 | **[Descargar](https://github.com/juanigarciadev/talis/releases/download/replay-v0.1.3/TalisReplay-Setup.exe)** |
+| **[Talis Notes](apps/notes/README.md)** | Notas en markdown o texto plano, como archivos comunes, con enlaces entre ellas. | Windows 10 en adelante | Todavía sin publicar |
 
 ## De un vistazo
 
