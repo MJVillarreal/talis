@@ -26,12 +26,14 @@ use std::{
 };
 
 use talis_shared::{
+    controls,
     i18n::{tr, trf},
-    log, setup, update,
+    log, setup, theme, update,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 use windows::Win32::{
     Foundation::*,
+    Graphics::Gdi::*,
     System::{Com::CoTaskMemFree, Diagnostics::Debug::MessageBeep, LibraryLoader::GetModuleHandleW},
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
@@ -57,15 +59,26 @@ static SAVED: Mutex<Option<PathBuf>> = Mutex::new(None);
 static ENGINE: std::sync::OnceLock<mpsc::Sender<engine::Command>> = std::sync::OnceLock::new();
 /// A recording is running.
 static RECORDING: AtomicBool = AtomicBool::new(false);
+static PAUSED: AtomicBool = AtomicBool::new(false);
 /// A recording ended: wparam says nothing, the file is in `SAVED`.
 const WM_RECORDED: u32 = WM_APP + 5;
 /// Words from the updater to show on a card.
 const WM_NOTE: u32 = WM_APP + 6;
+/// Asked by the window: [`IDLE`], [`ROLLING`] or [`HELD`].
+pub const WM_STATE: u32 = WM_APP + 7;
+/// Holds the recording, or goes on with it.
+pub const WM_PAUSE: u32 = WM_APP + 8;
+pub const IDLE: isize = 0;
+pub const ROLLING: isize = 1;
+pub const HELD: isize = 2;
 const RELEASES: update::Source = update::Source { app: "replay", asset: "TalisReplay-Setup.exe", version: env!("CARGO_PKG_VERSION") };
 static NOTE: Mutex<String> = Mutex::new(String::new());
 static NEWER: Mutex<Option<update::Release>> = Mutex::new(None);
 /// An update is under way.
 static UPDATING: AtomicBool = AtomicBool::new(false);
+/// Makes the dot of the recording icon go on and off.
+const BLINK: usize = 2;
+static LIT: AtomicBool = AtomicBool::new(true);
 const HOTKEY2: i32 = 2;
 const HOTKEY_RECORD: i32 = 3;
 
@@ -169,6 +182,7 @@ fn record(window: HWND) {
     match new_file("Recording") {
         Ok(path) => {
             RECORDING.store(true, Relaxed);
+            PAUSED.store(false, Relaxed);
             let _ = engine.send(engine::Command::Record(path));
             let c = config::current();
             if c.card {
@@ -179,6 +193,11 @@ fn record(window: HWND) {
                 toast::note(tr("Recording", "Grabando"), &detail, None, c.corner);
             }
             toast::recording(true);
+            LIT.store(true, Relaxed);
+            // Steady when Windows is set to show no animations.
+            if controls::animated() {
+                unsafe { SetTimer(Some(window), BLINK, 600, None) };
+            }
             show_icon(window);
         }
         Err(e) => recorded(Err(e)),
@@ -208,7 +227,8 @@ fn show_icon(window: HWND) {
     data.uCallbackMessage = WM_TRAY;
     let c = config::current();
     let tip = match OURS.load(Relaxed) {
-        _ if RECORDING.load(Relaxed) => tr("Talis Replay: recording", "Talis Replay: grabando").to_owned(),
+        _ if PAUSED.load(Relaxed) => tr("Talis Replay: recording paused. Click to stop", "Talis Replay: grabación en pausa. Clic para frenar").to_owned(),
+        _ if RECORDING.load(Relaxed) => tr("Talis Replay: recording. Click to stop", "Talis Replay: grabando. Clic para frenar").to_owned(),
         true => trf!("Talis Replay: {} saves the last {} s", "Talis Replay: {} guarda los últimos {} s", c.shortcut, c.seconds),
         false => tr("Talis Replay: another program is using one of its shortcuts", "Talis Replay: otro programa usa uno de sus atajos").to_owned(),
     };
@@ -216,13 +236,75 @@ fn show_icon(window: HWND) {
     unsafe {
         // Resource 1 of the .exe (see build.rs), at the small icon size.
         let instance = GetModuleHandleW(None).unwrap_or_default();
-        if let Ok(icon) = LoadImageW(Some(instance.into()), PCWSTR(1 as *const u16), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR) {
+        let side = GetSystemMetrics(SM_CXSMICON);
+        let mut loaded = None;
+        if let Ok(icon) = LoadImageW(Some(instance.into()), PCWSTR(1 as *const u16), IMAGE_ICON, side, side, LR_DEFAULTCOLOR) {
             data.hIcon = HICON(icon.0);
+            loaded = Some(data.hIcon);
+        }
+        let dotted = if RECORDING.load(Relaxed) && LIT.load(Relaxed) { with_dot(data.hIcon, side) } else { None };
+        if let Some(dotted) = dotted {
+            data.hIcon = dotted;
         }
         if !Shell_NotifyIconW(NIM_MODIFY, &data).as_bool() {
             let _ = Shell_NotifyIconW(NIM_ADD, &data);
         }
+        // The tray keeps its own copy.
+        for icon in [loaded, dotted].into_iter().flatten() {
+            let _ = DestroyIcon(icon);
+        }
     }
+}
+
+/// The icon with a red dot at the bottom right: recording.
+unsafe fn with_dot(icon: HICON, side: i32) -> Option<HICON> {
+    unsafe {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: side, biHeight: -side, biPlanes: 1, biBitCount: 32, ..Default::default() },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let color = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        let dc = CreateCompatibleDC(None);
+        let before = SelectObject(dc, color.into());
+        let drawn = DrawIconEx(dc, 0, 0, icon, side, side, 0, None, DI_NORMAL);
+        let _ = GdiFlush();
+        let red = theme::palette(true).danger_fill;
+        let dot = side as f32 * 0.6;
+        for (i, pixel) in std::slice::from_raw_parts_mut(bits as *mut u32, (side * side) as usize).iter_mut().enumerate() {
+            let (x, y) = ((i as i32 % side) as f32 + 0.5, (i as i32 / side) as f32 + 0.5);
+            let at = side as f32 - dot;
+            let cover = toast::coverage(x - at, y - at, dot, dot, dot / 2.0);
+            // Over what is there, both with their alpha already applied.
+            let part = |shift: u32, over: u32| (((over >> shift) & 0xff) as f32 * cover + ((*pixel >> shift) & 0xff) as f32 * (1.0 - cover)) as u32;
+            let solid = red | 0xff00_0000;
+            *pixel = part(24, solid) << 24 | part(16, solid) << 16 | part(8, solid) << 8 | part(0, solid);
+        }
+        SelectObject(dc, before);
+        let _ = DeleteDC(dc);
+        let mask = CreateBitmap(side, side, 1, 1, None);
+        let made = CreateIconIndirect(&ICONINFO { fIcon: true.into(), hbmMask: mask, hbmColor: color, ..Default::default() });
+        let _ = DeleteObject(mask.into());
+        let _ = DeleteObject(color.into());
+        drawn.ok().and(made.ok())
+    }
+}
+
+/// The dot stays lit while held, and blinks again after.
+fn pause(window: HWND) {
+    let Some(engine) = ENGINE.get().filter(|_| RECORDING.load(Relaxed)) else { return };
+    let held = !PAUSED.fetch_xor(true, Relaxed);
+    let _ = engine.send(engine::Command::Pause(held));
+    toast::recording(!held);
+    LIT.store(true, Relaxed);
+    unsafe {
+        if held {
+            let _ = KillTimer(Some(window), BLINK);
+        } else if controls::animated() {
+            SetTimer(Some(window), BLINK, 600, None);
+        }
+    }
+    show_icon(window);
 }
 
 fn register(window: HWND) {
@@ -340,6 +422,7 @@ fn menu(window: HWND) {
     const LIBRARY: usize = 5;
     const RECORD: usize = 6;
     const UPDATE: usize = 7;
+    const PAUSE: usize = 8;
     let chosen = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let label = HSTRING::from(format!("{}\t{}", tr("Save clip", "Guardar clip"), config::current().shortcut));
@@ -347,6 +430,10 @@ fn menu(window: HWND) {
         let c = config::current();
         let text = if RECORDING.load(Relaxed) { tr("Stop recording", "Frenar la grabación") } else { tr("Start recording", "Empezar a grabar") };
         let _ = AppendMenuW(menu, MF_STRING, RECORD, &HSTRING::from(format!("{text}\t{}", c.record_shortcut)));
+        if RECORDING.load(Relaxed) {
+            let text = if PAUSED.load(Relaxed) { tr("Resume recording", "Reanudar la grabación") } else { tr("Pause recording", "Pausar la grabación") };
+            let _ = AppendMenuW(menu, MF_STRING, PAUSE, &HSTRING::from(text));
+        }
         let _ = AppendMenuW(menu, MF_STRING, FOLDER, &HSTRING::from(tr("Open clips folder", "Abrir carpeta de clips")));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, LIBRARY, &HSTRING::from(tr("Clips", "Clips")));
@@ -367,6 +454,7 @@ fn menu(window: HWND) {
     match chosen {
         SAVE => save(config::current().seconds),
         RECORD => record(window),
+        PAUSE => pause(window),
         UPDATE => update_now(window),
         SETTINGS => show("--settings"),
         LIBRARY => show("--library"),
@@ -386,11 +474,23 @@ fn menu(window: HWND) {
 
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
+        WM_STATE => {
+            return LRESULT(match (RECORDING.load(Relaxed), PAUSED.load(Relaxed)) {
+                (false, _) => IDLE,
+                (true, false) => ROLLING,
+                (true, true) => HELD,
+            });
+        }
+        WM_PAUSE => pause(window),
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_RECORD => record(window),
         WM_HOTKEY if wparam.0 as i32 == HOTKEY2 => save(config::current().seconds2),
         WM_HOTKEY => save(config::current().seconds),
         WM_RECORDED => {
             toast::recording(false);
+            PAUSED.store(false, Relaxed);
+            unsafe {
+                let _ = KillTimer(Some(window), BLINK);
+            }
             show_icon(window);
             unsafe {
                 let _ = PostMessageW(Some(window), WM_SAVED, WPARAM(0), LPARAM(0));
@@ -423,9 +523,14 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             let note = NOTE.lock().map(|n| n.clone()).unwrap_or_default();
             toast::note(settings::TITLE, &note, None, config::current().corner);
         }
+        WM_TRAY if lparam.0 as u32 == WM_LBUTTONUP && RECORDING.load(Relaxed) => record(window),
         WM_TRAY if lparam.0 as u32 == WM_LBUTTONUP => show("--library"),
         WM_TRAY if lparam.0 as u32 == WM_RBUTTONUP => menu(window),
         WM_TIMER if wparam.0 == RETRY => register(window),
+        WM_TIMER if wparam.0 == BLINK => {
+            LIT.fetch_xor(true, Relaxed);
+            show_icon(window);
+        }
         WM_DESTROY => unsafe {
             finish_recording();
             let _ = Shell_NotifyIconW(NIM_DELETE, &icon_data(window));

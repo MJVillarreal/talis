@@ -42,6 +42,8 @@ pub enum Command {
     /// The last seconds, to a file.
     Save(PathBuf, u32),
     Record(PathBuf),
+    /// Holds the recording, or goes on with it.
+    Pause(bool),
     Stop,
 }
 
@@ -57,6 +59,9 @@ struct Recording {
     pending: Option<Packet>,
     sound_to: i64,
     asked: i64,
+    paused: bool,
+    /// Where the file was left at a pause, on the clock, until a picture after it joins on.
+    cut: Option<i64>,
     failed: Option<windows::core::Error>,
 }
 
@@ -75,6 +80,9 @@ impl Recording {
 
     /// Takes the pictures that are new; `format` is asked for once.
     fn pictures(&mut self, ring: &VecDeque<Packet>, format: impl Fn() -> Result<IMFMediaType>) -> Result<()> {
+        if self.paused {
+            return Ok(());
+        }
         let after = self.pending.as_ref().map_or(self.asked, |p| p.time);
         let mut next = ring.partition_point(|p| p.time <= after);
         while let Some(packet) = ring.get(next) {
@@ -85,7 +93,15 @@ impl Recording {
                 }
                 let names: Vec<_> = self.heard.iter().map(|h| name_of(h.0)).collect();
                 self.writer = Some(save::Writer::new(&self.path, &format()?, &names)?);
-                (self.start, self.sound_to) = (packet.time, packet.time);
+                (self.start, self.sound_to, self.cut) = (packet.time, packet.time, None);
+            }
+            // Back from a pause: from a whole picture, and the file's clock skips what was held.
+            if let Some(cut) = self.cut {
+                if !packet.key {
+                    continue;
+                }
+                self.start += packet.time - cut;
+                (self.sound_to, self.cut) = (packet.time, None);
             }
             if let (Some(writer), Some(last)) = (&self.writer, self.pending.replace(packet.clone())) {
                 writer.video(&last, last.time - self.start, packet.time - last.time)?;
@@ -94,8 +110,29 @@ impl Recording {
         Ok(())
     }
 
+    /// The file ends here for now, with the last picture shown for `frame`.
+    fn pause(&mut self, frame: i64) -> Result<()> {
+        self.paused = true;
+        if let (Some(writer), Some(last)) = (&self.writer, self.pending.take()) {
+            writer.video(&last, last.time - self.start, frame)?;
+            self.cut = Some(last.time + frame);
+        }
+        Ok(())
+    }
+
+    fn resume(&mut self, now: i64) -> Result<()> {
+        // What is still to be written of the sound before the pause.
+        if let Some(cut) = self.cut {
+            self.sound(cut)?;
+        }
+        (self.paused, self.asked) = (false, now);
+        Ok(())
+    }
+
     /// Writes the sound up to `to`.
     fn sound(&mut self, to: i64) -> Result<()> {
+        // Nothing of a pause is heard.
+        let to = self.cut.map_or(to, |cut| to.min(cut));
         if let Some(writer) = &self.writer
             && to > self.sound_to
         {
@@ -108,7 +145,12 @@ impl Recording {
     }
 
     fn close(&mut self) -> Result<()> {
-        let Some(last) = self.pending.take() else { return Err(E_FAIL.into()) };
+        let Some(last) = self.pending.take() else {
+            // Stopped while paused: the pictures are all in.
+            let cut = self.cut.ok_or(E_FAIL)?;
+            self.sound(cut)?;
+            return self.writer.take().ok_or(E_FAIL)?.finish();
+        };
         let end = audio::now().max(last.time + 1);
         self.sound(end)?;
         let writer = self.writer.take().ok_or(E_FAIL)?;
@@ -716,7 +758,23 @@ unsafe fn session(requests: &Receiver<Command>, heard: &[(Source, Heard)]) -> Re
                         .collect();
                     force_key = true;
                     dirty = true;
-                    recording = Some(Recording { path, heard, writer: None, start: 0, pending: None, sound_to: 0, asked: ring.back().map_or(0, |p| p.time), failed: None });
+                    recording = Some(Recording { path, heard, writer: None, start: 0, pending: None, sound_to: 0, asked: ring.back().map_or(0, |p| p.time), paused: false, cut: None, failed: None });
+                }
+                Ok(Command::Pause(hold)) => {
+                    if let Some(one) = &mut recording {
+                        let done = match (hold, one.paused) {
+                            (true, false) => one.pause(SECOND / fps as i64),
+                            (false, true) => {
+                                (force_key, dirty) = (true, true);
+                                one.resume(time)
+                            }
+                            _ => Ok(()),
+                        };
+                        if let Err(e) = done {
+                            one.failed = Some(e);
+                            recording = None;
+                        }
+                    }
                 }
                 Ok(Command::Stop) => recording = None,
                 _ => {}

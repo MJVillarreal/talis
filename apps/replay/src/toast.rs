@@ -37,7 +37,7 @@ struct Card {
 thread_local!(static CARD: RefCell<Option<Card>> = const { RefCell::new(None) });
 
 /// How much of the pixel at (x, y) is inside a rounded rectangle: 0 to 1.
-fn coverage(x: f32, y: f32, width: f32, height: f32, radius: f32) -> f32 {
+pub fn coverage(x: f32, y: f32, width: f32, height: f32, radius: f32) -> f32 {
     let dx = (radius - x).max(x - (width - radius)).max(0.0);
     let dy = (radius - y).max(y - (height - radius)).max(0.0);
     (radius - dx.hypot(dy) + 0.5).clamp(0.0, 1.0)
