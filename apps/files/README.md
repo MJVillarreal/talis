@@ -3,7 +3,7 @@
 A file explorer for Windows written in Rust, meant to replace Windows Explorer: it opens much faster, uses less
 memory and looks after the details. Part of the [Talis suite](../../README.md).
 
-**[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.3.1/TalisFiles-Setup.exe)** `TalisFiles-Setup.exe`,
+**[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.3.2/TalisFiles-Setup.exe)** `TalisFiles-Setup.exe`,
 run it and choose whether it becomes your default file explorer and whether to enable Talis Launcher
 (`Win+Alt+Space`). The installer does not include [mpv](#video-and-audio-mpv), so video and audio have no preview
 without it.
