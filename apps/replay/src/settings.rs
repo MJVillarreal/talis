@@ -12,6 +12,7 @@ use talis_shared::{
     i18n::{tr, trf},
     install::{run_registry, words},
     theme::{self, Lucide, Palette, lucide},
+    update,
 };
 use windows::Win32::{
     System::{ProcessStatus::*, SystemInformation::*, Threading::*},
@@ -121,6 +122,8 @@ pub struct Settings {
     now: Option<f64>,
     /// What the recording program is doing; nothing if it is not running.
     pub recording: Option<isize>,
+    /// A version newer than this one, waiting to be installed.
+    newer: Option<String>,
     pub focus: FocusHandle,
 }
 
@@ -421,6 +424,29 @@ impl Render for Settings {
             .h(px(44.0))
             .child(tabs)
             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
+            // Only the program in the background can install it: without it there is no button.
+            .when_some(self.newer.clone().filter(|_| self.recording.is_some()), |d, version| {
+                d.child(
+                    div()
+                        .id("update")
+                        .role(Role::Button)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(8.0))
+                        .h(px(30.0))
+                        .px(px(12.0))
+                        .mr(px(8.0))
+                        .rounded(px(theme::round(8.0)))
+                        .bg(rgb(p.accent))
+                        .text_color(rgb(p.on_accent))
+                        .hover(|s| s.opacity(0.85))
+                        .cursor_pointer()
+                        .child(lucide(Lucide::Download, 15.0))
+                        .child(trf!("Update to {}", "Actualizar a {}", version))
+                        .on_click(cx.listener(|_, _, _, _| tell_recorder(crate::WM_UPDATE, 0))),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -598,6 +624,22 @@ pub fn run(settings: bool) {
                     }
                 })
                 .detach();
+                // Looked for on opening, and now and then for a window left open.
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        let found = cx.background_executor().spawn(async { update::latest(&crate::RELEASES) }).await;
+                        if this.update(cx, |this: &mut Settings, cx| {
+                            if let Ok(Some(release)) = found {
+                                this.newer = Some(release.version);
+                                cx.notify();
+                            }
+                        }).is_err() {
+                            break;
+                        }
+                        cx.background_executor().timer(std::time::Duration::from_secs(6 * 3600)).await;
+                    }
+                })
+                .detach();
                 // The "in use" line follows the recording program.
                 cx.spawn(async move |this, cx| {
                     for tick in 1u32.. {
@@ -630,6 +672,7 @@ pub fn run(settings: bool) {
                     taken: false,
                     now: using_now(),
                     recording: recording_state(),
+                    newer: None,
                     focus: cx.focus_handle(),
                 };
                 view.refresh(cx);

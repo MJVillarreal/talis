@@ -69,6 +69,8 @@ const WM_NOTE: u32 = WM_APP + 6;
 pub const WM_STATE: u32 = WM_APP + 7;
 /// Holds the recording, or goes on with it.
 pub const WM_PAUSE: u32 = WM_APP + 8;
+/// The window's update button.
+pub const WM_UPDATE: u32 = WM_APP + 9;
 pub const IDLE: isize = 0;
 pub const ROLLING: isize = 1;
 pub const HELD: isize = 2;
@@ -483,6 +485,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             });
         }
         WM_PAUSE => pause(window),
+        WM_UPDATE => update_now(window),
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_RECORD => record(window),
         WM_HOTKEY if wparam.0 as i32 == HOTKEY2 => save(config::current().seconds2),
         WM_HOTKEY => save(config::current().seconds),
