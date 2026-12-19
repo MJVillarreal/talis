@@ -1,5 +1,15 @@
 # Talis Files
 
+## 0.3.4
+
+- Video and sound preview now works for everyone, with nothing else to download: it uses the player Windows has,
+  instead of mpv.
+  - It has its own volume bar and appears together with the preview.
+  - HEVC, AV1 and MPEG-2 need their extension from the Microsoft Store. A file Windows cannot play says it has
+    no preview.
+  - If you had added `mpv.exe` by hand, it is no longer used and you can delete it.
+- Spanish texts are now neutral, without voseo.
+
 ## 0.3.3
 
 - A click on the title of Favorites, Drives or Tags folds that section.

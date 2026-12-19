@@ -1,5 +1,20 @@
 # Talis Shot
 
+## 0.1.6
+
+### Features
+
+- The capture shortcut can be changed, from the menu of the icon next to the clock.
+- Text takes emoji, in color, from the Windows panel (`Win` + `.`).
+- Closing a capture with something drawn on it asks first.
+- A hand cursor over everything that can be pressed.
+
+### Fixes
+
+- After sharing by QR, the capture no longer stays behind the taskbar or other windows.
+- An update no longer closes a capture you are working on: it installs after you finish.
+- Spanish texts are now neutral, without voseo.
+
 ## 0.1.5
 
 ### Changes
