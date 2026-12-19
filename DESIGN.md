@@ -1,7 +1,10 @@
 # Design system
 
-For every program of the suite. Restrained, Apple style: neutral surfaces, a single blue accent, rounded corners, no ornaments and short
-animations. What follows describes what is in the code; if something changes, change it here.
+For every program of the suite. Restrained, Apple style: neutral surfaces, a single accent (blue unless the user picks
+another), rounded corners, no ornaments and short animations. What follows describes what is in the code; if something
+changes, change it here in the same commit.
+
+A new program starts from [`shared/`](shared/src): see [Starting a program](#starting-a-program) and [Shared code](#shared-code).
 
 ## Rules
 
@@ -9,10 +12,28 @@ animations. What follows describes what is in the code; if something changes, ch
 2. **Checked contrast.** `minimum_contrasts` (in `cargo test`) fails if a pair falls short: text 4.5:1,
    graphics 3:1, hover ≥1.25:1 and selection ≥1.6:1 over its base.
 3. **What is pressed shows it:** `hover` under the mouse; while its context menu is open, it stays highlighted.
-4. **What is pressed has a name:** `Role::Button` and `aria_label`; an icon-only button also has a description.
-5. **"No animations" is respected** (from Windows or Settings): the duration becomes 0.
+4. **What is pressed has a hand cursor** and a name: `Role::Button` and `aria_label`; an icon-only button also has a description.
+5. **Nothing with a library's default look.** Switches, choices and dropdowns are the shared ones. Check with a screenshot.
+6. **"No animations" is respected** (from Windows or the program's setting): the duration becomes 0.
+7. **The same thing looks and reads the same everywhere:** before writing a control or a label, find how another
+   program of the suite already does it.
+8. **Controls of a group have the same size,** the same gap (4) and their drawing centered both ways.
+9. **No middle dots** as separators, in the interface or in texts.
+10. **Light on the PC:** nothing is loaded before it is used, and a minimized window gives its memory back.
+
+## Words
+
+English by default and Spanish when Windows is in Spanish: every visible text goes through `tr(en, es)` or
+`trf!`. Spanish is the Rioplatense one (voseo). The same action has the same word and drawing everywhere:
+Edit / Editar, Copy / Copiar, Rename / Renombrar, Delete / Eliminar, Save copy / Guardar copia, Cancel / Cancelar.
 
 ## Window
+
+Every window draws its own title bar, with its own minimize, maximize (or restore, `theme::RESTORE`) and close
+buttons; close turns `danger_fill` under the mouse. A program with more than one view puts its tabs on the left of
+that bar.
+
+### Talis Files
 
 One `chrome` background for the title bar and the sidebar, with the content in a `surface` panel inside it (large
 radius, 1 px `line` border, 8 px margin). The title bar holds the collapse button, the search box in the middle and
@@ -25,7 +46,19 @@ small × at the corner), and the middle shows what is left out, the window switc
 
 The preview panel (right, 300 wide by default), the tray (strip above the status bar, 96 high by default) and the sidebar take their size from a 6 px edge that is dragged and shows a `line` color on hover; opening and closing glide in about a second with the animation setting. Search filters are rounded chips under the toolbar that open a `chrome` drop-down with a check on the current option. The panel starts with a thin row of navigation, path and view buttons, without boxes around them.
 
+**Sidebar sections** fold with a click on their title (a chevron shows on hover, or always when folded); "Favorites"
+has a three-dots menu to choose what it lists.
+
+**Acrylic** (Settings, only Talis Files) lets what is behind the window show through all of it, at three strengths:
+bars 0xBF, fields, tabs and selection 0x99, the card with the files 0x59.
+
 ## Color
+
+The colors below are the `standard` depth of the dark theme. The dark theme has three (`theme::DEPTHS`), and the
+default is **deep**, which darkens `chrome #111113`, `surface #0b0b0d`, `field #29292c`, `track #030304`,
+`hover #2d2d31`, `selected #3f3f44` and `line #1f1f23`; `black` goes further. There are seven accents
+(`theme::ACCENTS`), and the user can change colors, font, roundness and row height in `theme.toml`, which is of the
+whole suite (`shared/assets/CUSTOMIZING.md`). So read them from `palette(dark)`, never copy a number.
 
 | Token | Dark | Light | Use |
 |-------|------|-------|-----|
@@ -66,8 +99,11 @@ Inter (Regular, Medium, SemiBold), bundled with the program. Icons are Lucide.
 | Size | Use |
 |------|-----|
 | 20 SemiBold | Settings title |
+| 17 SemiBold | Title of a dialog |
 | 13.5 | General text (theme base) |
+| 13 | Dropdowns |
 | 12.5 | Buttons with text and supporting text |
+| 12 | Data under a name, hints |
 | 11.5 | Secondary data and shortcuts in menus (at 60 %) |
 | 10.5 | Git mark |
 
@@ -82,31 +118,57 @@ Inter (Regular, Medium, SemiBold), bundled with the program. Icons are Lucide.
 | Sidebar: width / row | 216 / 30 |
 | Icon button | 32 × 30, 16 icon |
 | Button with text | 30 high (28 in Settings) |
-| Search box | 250 × 32 |
+| Search box | 250 × 32 (Replay: the whole row, 34 high) |
+| Switch | 40 × 22 |
+| Dropdown | 32 high, rows 30, at most 260 high |
+| Dialog button (`modal::pill`) | 30 high, 16 at the sides |
 | Launcher | 620 wide, 58 bar, 46 rows, 10 gap |
 
-No shadows in the main window (`theme.shadow = false`); the launcher, which floats alone, has them.
+Every radius goes through `theme::round`, so that the user's roundness applies. No shadows in the window itself
+(`theme.shadow = false`); what floats over it (menus, dropdowns, the launcher) has them.
 
-## Components
+## Shared code
 
-Reuse before creating. The installer and the theme are in `shared/`; the rest are in Talis Files:
+Reuse before creating. In `shared/src/`, for any program:
 
-| Component | Function | Notes |
-|-----------|----------|-------|
-| Icon button | `icon_button` (`ui.rs`) | Disabled at 35 % |
-| Button with text | `pill` (`ui.rs`), `small_button` (`settings.rs`) | |
-| Menu row | `menu_item`, `menu_item_colored` (`ui.rs`) | 15 icon, 12 gap, shortcut on the right |
-| Windows command in the menu | `shell_item` (`ui.rs`) | 15 icon, 8 gap |
-| Tag dot | `tag_dot` (`ui.rs`) | 8 × 8 |
-| Tab | in `title_bar` (`ui.rs`) | Inactive `field`, hovered `hover`, current `selected` |
-| OneDrive mark | `cloud_mark` (`ui.rs`) | 13 icon: cloud, check or double check |
-| Group title | in `detail_rows` (`ui.rs`) | Row height, 12.5 SemiBold in `accent_text` |
-| Folder, file and drive icon | `theme::icon` | |
-| Installer | `setup::run` with a `Product` (`setup.rs`) | 460 × 560; 84 badge, option rows with radius 12, 40 primary button. For the whole suite |
+| Module | What it gives |
+|--------|---------------|
+| `theme` | `Palette`, depths and accents, `lucide` (icons, already centered), `round`, `font`, `load_look`, `load_fonts`, `apply`, the file and folder drawings |
+| `controls` | `toggle`, `segmented` (tabs and choices with a sliding highlight), `select` (dropdown), `animated` / `set_animated` |
+| `modal` | `popup` (dimmed background and a panel that rises in and drops out), `pill` (its buttons) |
+| `i18n` | `tr`, `trf!`, `spanish` |
+| `setup` | The installer of the suite: `run` with a `Product`. 460 × 560; 84 badge, option rows with radius 12, 40 primary button |
+| `install` | Installing for the current user: folders, Start menu, "Installed apps", replacing the .exe and rolling back |
+| `update` | Updates from the GitHub releases: check, download, verify the signature, apply |
+| `memory` | `give_back_when_minimized` |
+| `log` | The log and the problem report, without file names |
+| `share`, `qr` | Sending files to a phone over the local network |
 
-**Menus:** the icon goes left of the text; destructive ones in `danger`. Submenus do not allow drawing their
-row: their icon is an SVG included in `ui.rs` (`IMAGE_ICON`, `TAG_ICON`, `ARCHIVE_ICON`, `GROUP_ICON`), because
-the library's icon pack does not have them all and a missing path shows as a gap.
+**Still in one program.** When a second one needs any of these, move it to `shared/` instead of writing it again;
+those already written twice are the first to move.
+
+| Pattern | Where it is |
+|---------|-------------|
+| Player bar and sliders (position, volume) | Files (`media` in `ui.rs`), Replay (`trim.rs`): twice |
+| Context menu of its own | Files (`ui.rs`), Replay (`library.rs`): twice |
+| Confirmation before deleting | Files (`ui.rs`), Replay (`question` in `library.rs`): twice |
+| Window buttons | Files, Replay, hub: each its own |
+| Icon button | Files (`icon_button`), Replay (`action`): twice |
+| Selection by dragging, Ctrl and Shift | Files, Replay (`select.rs`): twice |
+| Tooltip, tag dot, OneDrive mark, group title | Files |
+
+**Menus:** the icon goes left of the text, all rows the same height (30), destructive ones last and in `danger`. A
+right click opens at the pointer; a three-dots button, above itself. A press outside only closes it. In Talis Files,
+submenus do not allow drawing their row: their icon is an SVG included in `ui.rs` (`IMAGE_ICON`, `TAG_ICON`,
+`ARCHIVE_ICON`, `GROUP_ICON`), because the library's icon pack does not have them all and a missing path shows as a gap.
+
+**Cards** (Replay's clips): the whole card is the thing to press, lit with `field` 6 past its edges under the mouse
+and while its menu is open. What has its own click (name, buttons) keeps it. A name is renamed in place, in the same
+box it is shown in.
+
+**Messages** that report something just done ("Ready to paste") go away on their own after 3 seconds.
+
+**Brand marks** (Discord, for its copy) are used unchanged and only to say where something goes.
 
 **Talis Shot** draws its bar with GDI+ and the same palette (dark, over anyone's screen): bar `chrome` with radius 12,
 text in Inter Medium (TrueType, GDI+ cannot read OTF), 32 buttons with radius 8, chosen `accent`, under the mouse `hover`. The six drawing colors are content, not interface.
@@ -121,6 +183,17 @@ The base is **180 ms**, with ease-out (`1 - (1-t)³`).
 | Dialogs | 1.3 × base |
 | Folder change and closing a pane | 1.4 × base |
 | Reordering favorites | 200 ms |
+| Shared controls (switch, segmented, dropdown) | 160 ms |
+| Replay: menu of a clip / confirmation | 160 ms / 260 ms |
 
 The list is not animated when the window opens. A message that does not change (e.g. "No results") is not
 animated again.
+
+## Starting a program
+
+1. A crate in `apps/<name>` that depends on `talis-shared`; its icon as `build.rs` of another program does it.
+2. On start: `theme::load_look()`, `gpui_platform::application().with_assets(gpui_kit_assets::Assets)`,
+   `gpui_component::init`, `theme::load_fonts`, `memory::give_back_when_minimized()`; in the window,
+   `theme::apply(dark, ...)` and a transparent title bar.
+3. Installer and updates: a `setup::Product` and an `update::Source`, as in `apps/replay/src/install.rs`.
+4. Publishing: add it to `publish.sh`, to the hub's list and to both READMEs; give it a `CHANGELOG.md`.
