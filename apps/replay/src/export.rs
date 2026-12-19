@@ -60,7 +60,7 @@ unsafe fn copy_with(from: &Path, to: &Path, keep: &[bool]) -> Result<()> {
                     let buffer = sample.ConvertToContiguousBuffer()?;
                     let (mut data, mut length) = (std::ptr::null_mut(), 0);
                     buffer.Lock(&mut data, None, Some(&mut length))?;
-                    chunks.push(Chunk { time, pcm: std::slice::from_raw_parts(data as *const i16, length as usize / 2).into() });
+                    chunks.push(Chunk::raw(time, std::slice::from_raw_parts(data as *const i16, length as usize / 2)));
                     buffer.Unlock()?;
                 }
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {

@@ -248,19 +248,42 @@ impl Settings {
         }
     }
 
-    fn shortcut_button(&self, id: &'static str, which: Shortcut, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn shortcut_button(&self, id: &'static str, which: Shortcut, p: &Palette, cx: &mut Context<Self>) -> Div {
         let mut c = self.config.clone();
         let text = which.of(&mut c).clone();
+        let text_is_empty = text.is_empty();
         let label: SharedString = match () {
             _ if self.capturing == Some(which) => tr("Press the keys…", "Apretá las teclas…").into(),
             _ if text.is_empty() => tr("Off", "Sin atajo").into(),
             _ => text.into(),
         };
-        self.button(id, label, p).on_click(cx.listener(move |this, _, window, cx| {
+        let button = self.button(id, label, p).on_click(cx.listener(move |this, _, window, cx| {
             this.capturing = Some(which);
             this.focus.clone().focus(window, cx);
             cx.notify();
-        }))
+        }));
+        // The extra ones can be taken away, in sight.
+        let clear = (which != Shortcut::Save && !text_is_empty).then(|| {
+            let hover = rgb(p.hover);
+            lucide(Lucide::X, 14.0)
+                .id((id, 1usize))
+                .role(Role::Button)
+                .aria_label(tr("Turn this shortcut off", "Quitar este atajo"))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(28.0))
+                .rounded(px(theme::round(8.0)))
+                .text_color(rgb(p.dim))
+                .hover(move |s| s.bg(hover))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.capturing = None;
+                    this.change(cx, |c| which.of(c).clear());
+                }))
+        });
+        div().flex().items_center().gap(px(4.0)).child(button).children(clear)
     }
 
     fn pick_folder(&mut self, cx: &mut Context<Self>) {
@@ -486,6 +509,12 @@ impl Render for Settings {
             .child(div().max_w(px(220.0)).truncate().text_color(rgb(p.dim)).child(folder))
             .child(self.button("folder", tr("Change", "Cambiar").into(), &p).on_click(cx.listener(|this, _, _, cx| this.pick_folder(cx))));
 
+        let screen = unsafe { (GetSystemMetrics(SM_CXSCREEN) as u32, GetSystemMetrics(SM_CYSCREEN) as u32) };
+        let screen = engine::screens().into_iter().find(|s| s.name == c.monitor).map_or(screen, |s| (s.width, s.height));
+        let (width, height) = c.size(screen.0, screen.1);
+        let memory = c.memory_mb(width, height);
+        // What keeping the second shortcut's length costs over the first one's.
+        let extra = memory - Config { shortcut2: String::new(), ..c.clone() }.memory_mb(width, height);
         let wide = f32::from(window.viewport_size().width) >= WIDE;
         let column = || div().flex().flex_col().flex_1().min_w_0().max_w(px(560.0)).px(px(20.0)).gap(px(2.0));
         let first = column()
@@ -513,6 +542,7 @@ impl Render for Settings {
             .child(row(Lucide::Keyboard, tr("Save the clip", "Guardar el clip"), shortcut, &p))
             .child(row(Lucide::Keyboard, tr("Save another length", "Guardar otra duración"), second, &p))
             .when(!c.shortcut2.is_empty(), |d| d.child(under(self.choose("seconds2", lengths, c.seconds2, |c, v| c.seconds2 = v, &p, window, cx))))
+            .when(extra >= 1.0, |d| d.child(div().flex_none().pl(px(27.0)).pb(px(4.0)).text_size(px(12.0)).text_color(rgb(p.dim)).child(trf!("It adds up to ~{extra:.0} MB of memory.", "Suma hasta ~{extra:.0} MB de memoria."))))
             .child(row(Lucide::Video, tr("Start and stop recording", "Empezar y frenar grabación"), recording, &p))
             .when(self.capturing.is_some_and(|which| which != Shortcut::Save), |d| d.child(hint(tr("Backspace turns it off.", "Con Retroceso queda sin atajo."))))
             .when(self.taken, |d| d.child(div().flex_none().text_size(px(12.0)).text_color(rgb(p.danger)).child(tr("Another program is using one of these shortcuts.", "Otro programa está usando uno de estos atajos."))))
@@ -533,10 +563,6 @@ impl Render for Settings {
             .child(row(Lucide::Bell, tr("Play a sound", "Reproducir un sonido"), self.switch("sound", c.sound, |s, cx| s.change(cx, |c| c.sound = !c.sound), &p, window, cx), &p));
 
         // What it costs, at the screen's real size.
-        let screen = unsafe { (GetSystemMetrics(SM_CXSCREEN) as u32, GetSystemMetrics(SM_CYSCREEN) as u32) };
-        let screen = engine::screens().into_iter().find(|s| s.name == c.monitor).map_or(screen, |s| (s.width, s.height));
-        let (width, height) = c.size(screen.0, screen.1);
-        let memory = c.memory_mb(width, height);
         let line = |label: &'static str, value: String| div().flex().child(div().flex_1().text_color(rgb(p.dim)).child(label)).child(div().font_weight(FontWeight::SEMIBOLD).child(value));
         let cost = div()
             .flex()

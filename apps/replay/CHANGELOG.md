@@ -1,5 +1,10 @@
 # Talis Replay
 
+## 0.1.3
+
+- The sound waits compressed, which takes much less memory with long lengths.
+- The optional shortcuts have a button to turn them off, and the second one says the memory it adds.
+
 ## 0.1.2
 
 - A minimized window gives back the memory it is not using.

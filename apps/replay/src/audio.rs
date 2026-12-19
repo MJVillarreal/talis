@@ -1,6 +1,7 @@
-//! What the default output plays (WASAPI loopback) and what the microphone hears, kept as PCM until a clip is saved.
+//! What the default output plays (WASAPI loopback) and what the microphone hears, kept compressed four to one until a clip is saved.
 
 use std::{
+    borrow::Cow,
     collections::VecDeque,
     sync::{Arc, Mutex, mpsc},
     time::Duration,
@@ -25,7 +26,108 @@ pub const SECOND: i64 = 10_000_000;
 pub struct Chunk {
     /// When its first sample played, on the same clock as the video.
     pub time: i64,
-    pub pcm: Arc<[i16]>, // stereo
+    sound: Sound,
+}
+
+#[derive(Clone)]
+enum Sound {
+    /// Stereo, as it came: what is read back from a file to be mixed again.
+    Raw(Arc<[i16]>),
+    /// IMA ADPCM: where each channel's decoder starts (3 bytes each), then a byte for each frame.
+    Packed(Arc<[u8]>),
+}
+
+const HEAD: usize = 6;
+const STEPS: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442,
+    11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+
+/// Where one channel is in its compression; it carries on from a chunk to the next, or each would start rough.
+#[derive(Clone, Copy, Default)]
+struct Channel {
+    value: i32,
+    step: i32,
+}
+
+impl Channel {
+    /// What a four bit code does, the same when compressing and when playing it back.
+    fn apply(&mut self, code: u8) -> i16 {
+        let step = STEPS[self.step as usize];
+        let mut by = step >> 3;
+        for (bit, part) in [(4, step), (2, step >> 1), (1, step >> 2)] {
+            if code & bit != 0 {
+                by += part;
+            }
+        }
+        self.value = (self.value + if code & 8 != 0 { -by } else { by }).clamp(i16::MIN.into(), i16::MAX.into());
+        self.step = (self.step + [-1, -1, -1, -1, 2, 4, 6, 8][usize::from(code & 7)]).clamp(0, 88);
+        self.value as i16
+    }
+
+    fn pack(&mut self, sample: i16) -> u8 {
+        let mut left = i32::from(sample) - self.value;
+        let mut code = 0;
+        if left < 0 {
+            (code, left) = (8, -left);
+        }
+        let step = STEPS[self.step as usize];
+        for (bit, part) in [(4, step), (2, step >> 1), (1, step >> 2)] {
+            if left >= part {
+                code |= bit;
+                left -= part;
+            }
+        }
+        self.apply(code);
+        code
+    }
+
+    fn head(&self) -> [u8; 3] {
+        let [a, b] = (self.value as i16).to_le_bytes();
+        [a, b, self.step as u8]
+    }
+
+    fn from_head(head: &[u8]) -> Channel {
+        Channel { value: i16::from_le_bytes([head[0], head[1]]).into(), step: head[2].into() }
+    }
+}
+
+/// What compressing one source remembers between its chunks.
+#[derive(Default)]
+struct Coder([Channel; 2]);
+
+impl Chunk {
+    pub fn raw(time: i64, pcm: &[i16]) -> Chunk {
+        Chunk { time, sound: Sound::Raw(pcm.into()) }
+    }
+
+    fn packed(time: i64, pcm: &[i16], coder: &mut Coder) -> Chunk {
+        let [left, right] = &mut coder.0;
+        let mut out = Vec::with_capacity(HEAD + pcm.len() / 2);
+        out.extend(left.head());
+        out.extend(right.head());
+        out.extend(pcm.chunks_exact(2).map(|frame| left.pack(frame[0]) | right.pack(frame[1]) << 4));
+        Chunk { time, sound: Sound::Packed(out.into()) }
+    }
+
+    fn frames(&self) -> usize {
+        match &self.sound {
+            Sound::Raw(pcm) => pcm.len() / 2,
+            Sound::Packed(bytes) => bytes.len() - HEAD,
+        }
+    }
+
+    /// Its stereo samples.
+    fn pcm(&self) -> Cow<'_, [i16]> {
+        match &self.sound {
+            Sound::Raw(pcm) => Cow::Borrowed(pcm),
+            Sound::Packed(bytes) => {
+                let (mut left, mut right) = (Channel::from_head(&bytes[..3]), Channel::from_head(&bytes[3..HEAD]));
+                Cow::Owned(bytes[HEAD..].iter().flat_map(|&b| [left.apply(b & 15), right.apply(b >> 4)]).collect())
+            }
+        }
+    }
 }
 
 pub type Heard = Arc<Mutex<VecDeque<Chunk>>>;
@@ -50,12 +152,12 @@ pub fn track(chunks: &[Chunk], from: i64, len: i64) -> Vec<i16> {
         if (at - next).abs() < RATE as i64 / 50 {
             at = next;
         }
-        let frames = c.pcm.len() as i64 / 2;
+        let frames = c.frames() as i64;
         next = at + frames;
         let (begin, end) = (at.max(0), (at + frames).min(total));
         if begin < end {
             out[begin as usize * 2..end as usize * 2]
-                .copy_from_slice(&c.pcm[(begin - at) as usize * 2..(end - at) as usize * 2]);
+                .copy_from_slice(&c.pcm()[(begin - at) as usize * 2..(end - at) as usize * 2]);
         }
     }
     out
@@ -234,21 +336,24 @@ unsafe fn record(devices: &IMMDeviceEnumerator, heard: &Heard, source: Source, f
         let capture: IAudioCaptureClient = client.GetService()?;
         client.Start()?;
         let mut checked = now();
+        let mut coder = Coder::default();
         loop {
             std::thread::sleep(Duration::from_millis(10));
             while capture.GetNextPacketSize()? > 0 {
                 let (mut data, mut frames, mut flags, mut time) = (std::ptr::null_mut(), 0, 0, 0u64);
                 capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut time))?;
                 // Silence is not stored: the saved track is silent wherever nothing was kept.
-                let pcm: Option<Arc<[i16]>> = (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 == 0)
-                    .then(|| std::slice::from_raw_parts(data as *const i16, frames as usize * 2).into())
-                    .filter(|pcm: &Arc<[i16]>| pcm.iter().any(|&s| s != 0));
-                capture.ReleaseBuffer(frames)?;
-                let Some(pcm) = pcm else { continue };
+                let pcm = (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 == 0)
+                    .then(|| std::slice::from_raw_parts(data as *const i16, frames as usize * 2))
+                    .filter(|pcm| pcm.iter().any(|&s| s != 0));
                 // Some loopbacks of one program give no time: the moment it arrived, then.
-                let time = if time == 0 { now() - pcm.len() as i64 / 2 * SECOND / i64::from(RATE) } else { time as i64 };
+                let time = if time == 0 { now() - i64::from(frames) * SECOND / i64::from(RATE) } else { time as i64 };
+                // Packed while the buffer is still ours.
+                let chunk = pcm.map(|pcm| Chunk::packed(time, pcm, &mut coder));
+                capture.ReleaseBuffer(frames)?;
+                let Some(chunk) = chunk else { continue };
                 let mut ring = heard.lock().unwrap_or_else(|e| e.into_inner());
-                ring.push_back(Chunk { time, pcm });
+                ring.push_back(chunk);
                 let keep = i64::from(config::current().keep() + 5) * SECOND;
                 while ring.front().is_some_and(|c| c.time < time - keep) {
                     ring.pop_front();
@@ -307,10 +412,32 @@ mod tests {
 
     #[test]
     fn mixing_adds_louder_and_never_wraps() {
-        let chunk = |v| [Chunk { time: 0, pcm: vec![v; 480 * 2].into() }];
+        let chunk = |v| [Chunk::raw(0, &[v; 480 * 2])];
         let ms10 = SECOND / 100;
         assert_eq!(mix(&[(&chunk(100), 100), (&chunk(100), 150)], 0, ms10)[0], 250);
         assert_eq!(mix(&[(&chunk(30_000), 100), (&chunk(30_000), 200)], 0, ms10)[0], i16::MAX);
+    }
+
+    #[test]
+    fn packed_sound_is_a_quarter_and_sounds_the_same() {
+        // Two tones at once on each side, loud on one and quiet on the other, in the 10 ms pieces Windows gives.
+        let wave = |i: usize, hz: f32| (i as f32 * hz * std::f32::consts::TAU / RATE as f32).sin();
+        let pcm: Vec<i16> = (0..48_000).flat_map(|i| [(9000.0 * wave(i, 440.0) + 3000.0 * wave(i, 3100.0)) as i16, (800.0 * wave(i, 220.0)) as i16]).collect();
+        let mut coder = Coder::default();
+        let chunks: Vec<Chunk> = pcm.chunks(960).map(|part| Chunk::packed(0, part, &mut coder)).collect();
+        assert!(chunks.iter().all(|c| c.frames() == 480 && matches!(&c.sound, Sound::Packed(b) if b.len() == 486)));
+        let back: Vec<i16> = chunks.iter().flat_map(|c| c.pcm().into_owned()).collect();
+        assert_eq!(back.len(), pcm.len());
+        for side in 0..2 {
+            // Past the first 10 ms, where it is still finding its size.
+            let (mut signal, mut noise) = (0f64, 0f64);
+            for (&was, &is) in pcm.iter().zip(&back).skip(960 + side).step_by(2) {
+                signal += f64::from(was).powi(2);
+                noise += f64::from(i32::from(was) - i32::from(is)).powi(2);
+            }
+            let decibels = 10.0 * (signal / noise).log10();
+            assert!(decibels > 25.0, "side {side}: {decibels:.1} dB");
+        }
     }
 
     #[test]
@@ -368,7 +495,7 @@ mod tests {
     #[test]
     fn track_fills_silence_and_absorbs_jitter() {
         let ms = SECOND / 1000;
-        let chunk = |time| Chunk { time, pcm: vec![1; 480 * 2].into() }; // 10 ms
+        let chunk = |time| Chunk::raw(time, &[1; 480 * 2]); // 10 ms
         let out = track(&[chunk(0), chunk(11 * ms), chunk(100 * ms)], 0, 200 * ms);
         assert_eq!(out.len(), 9600 * 2);
         assert!(out[..960 * 2].iter().all(|&s| s == 1)); // joined despite 1 ms of jitter

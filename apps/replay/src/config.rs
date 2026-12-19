@@ -154,11 +154,11 @@ impl Config {
         (f64::from(self.bitrate(width, height)) / 8.0 + sound) * f64::from(self.seconds) / 1e6
     }
 
-    /// The most memory recording takes, in MB. Sound waits uncompressed.
+    /// The most memory recording takes, in MB. Sound waits compressed four to one.
     pub fn memory_mb(&self, width: u32, height: u32) -> f64 {
         let video = f64::from(self.bitrate(width, height)) / 8.0;
         // Each source waits apart until a clip is saved.
-        let sound = 192_000.0 * f64::from(self.sources());
+        let sound = 50_000.0 * f64::from(self.sources());
         BASE_MB + (video + sound) * f64::from(self.keep()) / 1e6
     }
 
