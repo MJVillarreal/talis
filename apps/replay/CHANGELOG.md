@@ -2,12 +2,18 @@
 
 ## 0.1.3
 
-- The sound waits compressed, which takes much less memory with long lengths.
-- The optional shortcuts have a button to turn them off, and the second one says the memory it adds.
-- Right click on a clip opens its menu, which now also renames.
-- The menu also copies the clip as it is; the other copy is now "Compress for Discord", with its size limit.
+- New editor: "Cut" and "Edit audio" are now one, "Edit".
+  - A much larger video that plays with its sound before saving, with its own volume.
+  - The selected part can be dragged along the clip.
+  - Each source of sound (PC, Discord, microphone) has its switch, and you hear the result before saving.
+  - One "Save copy" applies the cut and the sound together.
+- A click anywhere on a clip's card plays it, and the card lights up under the mouse.
+- Right click on a clip opens its menu, which now also copies the clip as it is and renames it.
+- The copy for Discord is now "Compress for Discord", with its size limit, and its message goes away by itself.
 - The whole line under a picture can be clicked to rename.
-- "Cut" and "Edit audio" are now one editor, "Edit": a large video that plays with its sound as it will be saved, a selection that can be dragged, and each source of sound with a switch.
+- Long buffer lengths take much less memory: the sound waits compressed.
+- The optional shortcuts have a button to turn them off, and the second one says the memory it adds.
+- Icons are centered in their buttons.
 
 ## 0.1.2
 

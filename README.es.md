@@ -109,14 +109,14 @@ una sola pista, el clip se pierde. Replay guarda **el sonido de la PC, Discord y
 así que decidís qué se escucha **después** de guardar.
 
 1. Apretá **Ctrl+Alt+S** para quedarte con los últimos segundos.
-2. En el clip, abrí **⋯ → Editar audio** y dejá solo lo que quieras: sonido de la PC, Discord, micrófono.
-3. **Guardar una copia así.** El original queda como estaba, y la imagen se copia tal cual, sin perder calidad.
+2. En el clip, abrí **⋯ → Editar** y apagá lo que no quieras: sonido de la PC, Discord, micrófono. Escuchás cómo
+   queda mientras tanto, y ahí mismo podés recortar el clip.
+3. **Guardar copia.** El original queda como estaba, y la imagen se copia tal cual, sin perder calidad.
 
 El clip se reproduce en cualquier lado con todo mezclado, y un editor de video además encuentra cada pista por
 separado. Las pistas separadas vienen activadas; Discord tiene la suya cuando está abierto mientras grabás.
 
-También graba a pedido con pausa, recorta clips, hace una copia que entra en Discord y graba cualquiera de tus
-monitores. Más en [su README](apps/replay/README.md).
+También graba a pedido con pausa, comprime un clip para que entre en Discord y graba cualquiera de tus monitores. Más en [su README](apps/replay/README.md).
 
 **[Talis](apps/hub/README.md)** es un programa portátil que instala y actualiza a los otros.
 

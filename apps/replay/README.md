@@ -7,8 +7,8 @@ Save what just happened on screen. It keeps the last seconds in memory and write
 
 ## Fix the sound after the clip
 
-PC sound, Discord and microphone are kept as separate tracks. In a clip, **⋯ → Edit audio** leaves only what you
-choose and saves a copy: the original stays, and the picture is copied without loss. Players hear everything mixed,
+PC sound, Discord and microphone are kept as separate tracks. In a clip, **⋯ → Edit** switches off what you do not
+want, lets you hear the result and saves a copy: the original stays, and the picture is copied without loss. Players hear everything mixed,
 and a video editor also finds each track. Discord gets its own track when it is open while you record.
 
 ## Capture
@@ -24,7 +24,9 @@ and a video editor also finds each track. Discord gets its own track when it is 
 ## Library
 
 - The last seconds can be saved, and a recording started, paused and finished, from the top of the window.
-- Search, rename, cut, and a copy small enough for Discord.
+- A click on a clip plays it; right click or **⋯** edits, copies, renames, deletes or compresses it for Discord.
+- The editor plays the clip with its sound while you cut it and choose what is heard.
+- Search by name or game.
 - Select several clips to copy or delete them at once: drag over them, Ctrl+click or Shift+click. Ctrl+A takes
   all of them, Esc clears and Delete removes.
 - An optional limit for the space clips take; the oldest go to the Recycle Bin.

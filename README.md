@@ -154,14 +154,14 @@ sound mixed into one, the clip is lost. Replay keeps **PC sound, Discord and you
 you decide what is heard **after** saving.
 
 1. Press **Ctrl+Alt+S** to keep the last seconds.
-2. In the clip, open **⋯ → Edit audio** and leave only what you want: PC sound, Discord, microphone.
-3. **Save a copy like this.** The original stays as it was, and the picture is copied as it is, with no loss of quality.
+2. In the clip, open **⋯ → Edit** and switch off what you do not want: PC sound, Discord, microphone. You hear the
+   result as you go, and can cut the clip in the same place.
+3. **Save copy.** The original stays as it was, and the picture is copied as it is, with no loss of quality.
 
 The clip plays anywhere with everything mixed, and a video editor also finds each track on its own. Separate tracks
 are on by default; Discord gets its own when it is open while you record.
 
-It also records on demand with pause, cuts clips, makes a copy small enough for Discord, and records any of your
-monitors. More in [its README](apps/replay/README.md).
+It also records on demand with pause, compresses a clip to fit in Discord, and records any of your monitors. More in [its README](apps/replay/README.md).
 
 ## Roadmap
 
