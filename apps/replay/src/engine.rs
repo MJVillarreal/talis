@@ -1,6 +1,7 @@
 //! Desktop Duplication -> hardware H.264 -> a ring in memory. The picture never goes through the CPU.
 
 use std::{
+    sync::Mutex,
     collections::VecDeque,
     mem::ManuallyDrop,
     path::PathBuf,
@@ -9,8 +10,10 @@ use std::{
 };
 
 use talis_shared::log;
+use talis_shared::trf;
 use windows::core::{GUID, Interface, Result};
 use windows::Win32::{
+    Devices::Display::*,
     Foundation::*,
     Graphics::{Direct3D::*, Direct3D10::ID3D10Multithread, Direct3D11::*, Dxgi::Common::*, Dxgi::*},
     Media::MediaFoundation::*,
@@ -148,6 +151,8 @@ fn trim(ring: &mut VecDeque<Packet>, keep: i64) {
 pub struct Screen {
     /// What Windows calls it, such as \\.\DISPLAY1.
     pub name: String,
+    /// What the monitor calls itself; empty on some built in panels.
+    pub title: String,
     pub width: u32,
     pub height: u32,
     /// The one at 0, 0.
@@ -177,11 +182,147 @@ unsafe fn outputs() -> Result<Vec<(IDXGIAdapter1, IDXGIOutput1, DXGI_OUTPUT_DESC
 fn screen(desc: &DXGI_OUTPUT_DESC) -> Screen {
     let at = desc.DesktopCoordinates;
     let length = desc.DeviceName.iter().position(|&c| c == 0).unwrap_or(desc.DeviceName.len());
-    Screen { name: String::from_utf16_lossy(&desc.DeviceName[..length]), width: (at.right - at.left) as u32, height: (at.bottom - at.top) as u32, main: at.left == 0 && at.top == 0 }
+    Screen { name: String::from_utf16_lossy(&desc.DeviceName[..length]), title: String::new(), width: (at.right - at.left) as u32, height: (at.bottom - at.top) as u32, main: at.left == 0 && at.top == 0 }
 }
 
 pub fn screens() -> Vec<Screen> {
-    unsafe { outputs().map(|all| all.iter().map(|o| screen(&o.2)).collect()).unwrap_or_default() }
+    unsafe {
+        let mut found: Vec<Screen> = outputs().map(|all| all.iter().map(|o| screen(&o.2)).collect()).unwrap_or_default();
+        for (name, title) in titles() {
+            if let Some(screen) = found.iter_mut().find(|s| s.name == name) {
+                screen.title = title;
+            }
+        }
+        found
+    }
+}
+
+/// Tries an encoder on another card, once: of two cards, not both have to be able to.
+unsafe fn compresses(adapter: &IDXGIAdapter1, card: LUID) -> bool {
+    static KNOWN: Mutex<Vec<(u32, i32, bool)>> = Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&(_, _, able)) = known.iter().find(|k| (k.0, k.1) == (card.LowPart, card.HighPart)) {
+        return able;
+    }
+    let able = unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        MFStartup(MF_VERSION, MFSTARTUP_FULL).is_ok() && device(adapter).and_then(|(device, _)| encoder(adapter, &device, 1280, 720, &config::current())).is_ok()
+    };
+    known.push((card.LowPart, card.HighPart, able));
+    able
+}
+
+/// Carries frames to the card that compresses them, when the monitor hangs from one that cannot: through
+/// memory, already small and in NV12, which is a quarter of what the desktop weighs.
+struct Bridge {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    /// Where the other card leaves a frame for the processor to read.
+    staging: ID3D11Texture2D,
+    pool: Vec<ID3D11Texture2D>,
+}
+
+impl Bridge {
+    unsafe fn new(adapter: &IDXGIAdapter1, from: &ID3D11Device, width: u32, height: u32) -> Result<Bridge> {
+        unsafe {
+            let (device, context) = device(adapter)?;
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_NV12,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_STAGING,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                ..Default::default()
+            };
+            let mut staging = None;
+            from.CreateTexture2D(&desc, None, Some(&mut staging))?;
+            let pool = (0..8).map(|_| texture(&device, width, height, DXGI_FORMAT_NV12, 0)).collect::<Result<Vec<_>>>()?;
+            Ok(Bridge { device, context, staging: staging.ok_or(E_FAIL)?, pool })
+        }
+    }
+
+    unsafe fn carry(&self, from: &ID3D11DeviceContext, frame: &ID3D11Texture2D, slot: usize) -> Result<&ID3D11Texture2D> {
+        unsafe {
+            from.CopyResource(&self.staging, frame);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            from.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let to = &self.pool[slot % self.pool.len()];
+            self.context.UpdateSubresource(to, 0, None, mapped.pData, mapped.RowPitch, 0);
+            from.Unmap(&self.staging, 0);
+            Ok(to)
+        }
+    }
+}
+
+unsafe fn device(adapter: &IDXGIAdapter1) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    unsafe {
+        let (mut device, mut context) = (None, None);
+        D3D11CreateDevice(
+            adapter,
+            D3D_DRIVER_TYPE_UNKNOWN,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )?;
+        let (device, context) = (device.ok_or(E_FAIL)?, context.ok_or(E_FAIL)?);
+        let _ = device.cast::<ID3D10Multithread>()?.SetMultithreadProtected(true);
+        Ok((device, context))
+    }
+}
+
+/// The names monitors give themselves, by what Windows calls their output.
+unsafe fn titles() -> Vec<(String, String)> {
+    let text = |wide: &[u16]| String::from_utf16_lossy(&wide[..wide.iter().position(|&c| c == 0).unwrap_or(wide.len())]);
+    unsafe {
+        let (mut paths, mut modes) = (0, 0);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes).is_err() {
+            return Vec::new();
+        }
+        let mut path = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
+        let mut mode = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut paths, path.as_mut_ptr(), &mut modes, mode.as_mut_ptr(), None).is_err() {
+            return Vec::new();
+        }
+        path.truncate(paths as usize);
+        path.iter()
+            .filter_map(|path| {
+                let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+                    header: DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32, adapterId: path.sourceInfo.adapterId, id: path.sourceInfo.id },
+                    ..Default::default()
+                };
+                let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME {
+                    header: DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, size: size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32, adapterId: path.targetInfo.adapterId, id: path.targetInfo.id },
+                    ..Default::default()
+                };
+                (DisplayConfigGetDeviceInfo(&mut source.header) == 0 && DisplayConfigGetDeviceInfo(&mut target.header) == 0)
+                    .then(|| (text(&source.viewGdiDeviceName), text(&target.monitorFriendlyDeviceName)))
+            })
+            .collect()
+    }
+}
+
+/// How each monitor is listed: its own name, or its number without one, or with a twin.
+pub fn labels(screens: &[Screen]) -> Vec<String> {
+    screens
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let numbered = trf!("Screen {}", "Pantalla {}", i + 1);
+            let name = match s.title.as_str() {
+                "" => numbered,
+                title if screens.iter().filter(|other| other.title == title).count() > 1 => format!("{title}, {}", numbered.to_lowercase()),
+                title => title.to_owned(),
+            };
+            format!("{name} ({} x {})", s.width, s.height)
+        })
+        .collect()
 }
 
 /// The chosen monitor, or the main one when none was chosen or the chosen one is not there.
@@ -287,34 +428,84 @@ unsafe fn texture(device: &ID3D11Device, width: u32, height: u32, format: DXGI_F
     }
 }
 
+/// Turns the picture of a rotated monitor the way it is seen.
+// shortcut: needs a graphics card whose video processor rotates, as current ones do
+struct Turner {
+    context: ID3D11VideoContext,
+    processor: ID3D11VideoProcessor,
+    /// The picture as it comes from the monitor.
+    raw: ID3D11Texture2D,
+    input: ID3D11VideoProcessorInputView,
+    output: ID3D11VideoProcessorOutputView,
+}
+
+impl Turner {
+    unsafe fn new(device: &ID3D11Device, context: &ID3D11DeviceContext, upright: &ID3D11Texture2D, rotation: D3D11_VIDEO_PROCESSOR_ROTATION, (width, height): (u32, u32)) -> Result<Turner> {
+        unsafe {
+            // Half a turn keeps the sides where they are.
+            let (from_width, from_height) = if rotation == D3D11_VIDEO_PROCESSOR_ROTATION_180 { (width, height) } else { (height, width) };
+            let raw = texture(device, from_width, from_height, DXGI_FORMAT_B8G8R8A8_UNORM, 0)?;
+            let video: ID3D11VideoDevice = device.cast()?;
+            let context: ID3D11VideoContext = context.cast()?;
+            let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+                InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+                InputWidth: from_width,
+                InputHeight: from_height,
+                OutputWidth: width,
+                OutputHeight: height,
+                Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+                ..Default::default()
+            };
+            let enumerator = video.CreateVideoProcessorEnumerator(&content)?;
+            let processor = video.CreateVideoProcessor(&enumerator, 0)?;
+            context.VideoProcessorSetStreamRotation(&processor, 0, true, rotation);
+            let (mut input, mut output) = (None, None);
+            let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC { ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D, ..Default::default() };
+            video.CreateVideoProcessorInputView(&raw, &enumerator, &desc, Some(&mut input))?;
+            let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC { ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D, ..Default::default() };
+            video.CreateVideoProcessorOutputView(upright, &enumerator, &desc, Some(&mut output))?;
+            Ok(Turner { context, processor, raw, input: input.ok_or(E_FAIL)?, output: output.ok_or(E_FAIL)? })
+        }
+    }
+
+    unsafe fn stand(&self, context: &ID3D11DeviceContext, desktop: &ID3D11Texture2D) -> Result<()> {
+        unsafe {
+            context.CopyResource(&self.raw, desktop);
+            let mut stream = D3D11_VIDEO_PROCESSOR_STREAM { Enable: true.into(), pInputSurface: ManuallyDrop::new(Some(self.input.clone())), ..Default::default() };
+            let done = self.context.VideoProcessorBlt(&self.processor, &self.output, 0, std::slice::from_ref(&stream));
+            ManuallyDrop::drop(&mut stream.pInputSurface);
+            done
+        }
+    }
+}
+
 /// Records until something that cannot be kept going fails, or the monitor changes size.
 unsafe fn session(requests: &Receiver<Command>, heard: &[(Source, Heard)]) -> Result<()> {
     unsafe {
         let (adapter, output) = chosen(&config::current().monitor)?;
         // Where it is on the desktop: the pointer is placed from there.
         let origin = output.GetDesc()?.DesktopCoordinates;
-        let (mut device, mut context) = (None, None);
-        D3D11CreateDevice(
-            &adapter,
-            D3D_DRIVER_TYPE_UNKNOWN,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-            None,
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        )?;
-        let (device, context) = (device.ok_or(E_FAIL)?, context.ok_or(E_FAIL)?);
-        let _ = device.cast::<ID3D10Multithread>()?.SetMultithreadProtected(true);
+        let (device, context) = device(&adapter)?;
         let mut duplication = Some(output.DuplicateOutput(&device)?);
-        let mode = duplication.as_ref().ok_or(E_FAIL)?.GetDesc().ModeDesc;
-        let (width, height) = (mode.Width, mode.Height);
+        let first = duplication.as_ref().ok_or(E_FAIL)?.GetDesc();
+        // The size as it is seen on the desktop.
+        let (width, height) = ((origin.right - origin.left) as u32, (origin.bottom - origin.top) as u32);
         let settings = config::current();
         let fps = settings.fps;
         // What is recorded may be smaller than the screen: the video processor scales it.
         let (out_width, out_height) = settings.size(width, height);
-        let encoder = encoder(&adapter, &device, out_width, out_height, &settings)?;
+        // Of two graphics cards the monitor's may not be able to compress: the main one then does it.
+        let bridge = match compresses(&adapter, adapter.GetDesc1()?.AdapterLuid) {
+            true => None,
+            false => {
+                let (other, _) = chosen("")?;
+                Some((Bridge::new(&other, &device, out_width, out_height)?, other))
+            }
+        };
+        let encoder = match &bridge {
+            Some((bridge, other)) => encoder(other, &bridge.device, out_width, out_height, &settings)?,
+            None => encoder(&adapter, &device, out_width, out_height, &settings)?,
+        };
         let codec: ICodecAPI = encoder.cast()?;
 
         // Color conversion on the GPU: BGRA desktop -> NV12.
@@ -344,6 +535,16 @@ unsafe fn session(requests: &Receiver<Command>, heard: &[(Source, Heard)]) -> Re
         let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC { ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D, ..Default::default() };
         video.CreateVideoProcessorInputView(&composed, &enumerator, &in_desc, Some(&mut view))?;
         let view = view.ok_or(E_FAIL)?;
+        let turn = match first.Rotation {
+            DXGI_MODE_ROTATION_ROTATE90 => Some(D3D11_VIDEO_PROCESSOR_ROTATION_90),
+            DXGI_MODE_ROTATION_ROTATE180 => Some(D3D11_VIDEO_PROCESSOR_ROTATION_180),
+            DXGI_MODE_ROTATION_ROTATE270 => Some(D3D11_VIDEO_PROCESSOR_ROTATION_270),
+            _ => None,
+        };
+        let turner = match turn {
+            Some(rotation) => Some(Turner::new(&device, &context, &last, rotation, (width, height))?),
+            None => None,
+        };
         // shortcut: a fixed round of textures, assumes the encoder never holds 8 frames; track samples if clips show repeats
         let mut pool = Vec::new();
         for _ in 0..8 {
@@ -391,8 +592,8 @@ unsafe fn session(requests: &Receiver<Command>, heard: &[(Source, Heard)]) -> Re
             if duplication.is_none() && slot % (fps as i64 / 4) == 0 {
                 duplication = output.DuplicateOutput(&device).ok();
                 if let Some(d) = &duplication {
-                    let now = d.GetDesc().ModeDesc;
-                    if (now.Width, now.Height) != (width, height) {
+                    let now = d.GetDesc();
+                    if (now.ModeDesc.Width, now.ModeDesc.Height, now.Rotation) != (first.ModeDesc.Width, first.ModeDesc.Height, first.Rotation) {
                         return Ok(());
                     }
                 }
@@ -403,7 +604,10 @@ unsafe fn session(requests: &Receiver<Command>, heard: &[(Source, Heard)]) -> Re
                     Ok(()) => {
                         if info.LastPresentTime != 0 {
                             let desktop: ID3D11Texture2D = resource.ok_or(E_FAIL)?.cast()?;
-                            context.CopyResource(&last, &desktop);
+                            match &turner {
+                                Some(turner) => turner.stand(&context, &desktop)?,
+                                None => context.CopyResource(&last, &desktop),
+                            }
                             dirty = true;
                         }
                         if d.ReleaseFrame().is_err() {
@@ -442,6 +646,10 @@ unsafe fn session(requests: &Receiver<Command>, heard: &[(Source, Heard)]) -> Re
                 let blit = video_context.VideoProcessorBlt(&processor, out_view, 0, std::slice::from_ref(&stream));
                 ManuallyDrop::drop(&mut stream.pInputSurface);
                 blit?;
+                let nv12 = match &bridge {
+                    Some((bridge, _)) => bridge.carry(&context, nv12, fed)?,
+                    None => nv12,
+                };
 
                 // Keyframes by time, not by count: the ring is cut at them.
                 if time / SECOND != sent / SECOND || std::mem::take(&mut force_key) {
@@ -612,5 +820,19 @@ mod tests {
         trim(&mut ring, 30);
         assert!(ring[0].key);
         assert_eq!(ring[0].time, 60);
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test]
+    fn monitors_go_by_their_name_and_twins_get_a_number() {
+        let screen = |title: &str| Screen { name: String::new(), title: title.into(), width: 2, height: 1, main: false };
+        let found = labels(&[screen("LG"), screen(""), screen("Dell"), screen("Dell")]);
+        assert_eq!(found[0], "LG (2 x 1)");
+        assert!(found[1].ends_with(" 2 (2 x 1)"));
+        assert!(found[2].starts_with("Dell, ") && found[2] != found[3]);
     }
 }

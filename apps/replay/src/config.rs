@@ -119,10 +119,13 @@ impl Config {
 
     /// The recorded size for a screen of `width` x `height`: never bigger, always even.
     pub fn size(&self, width: u32, height: u32) -> (u32, u32) {
-        if self.height == 0 || self.height >= height {
+        // The short side is what is named, so that a tall screen is not squeezed.
+        let short = width.min(height);
+        if self.height == 0 || self.height >= short {
             return (width, height);
         }
-        ((u64::from(width) * u64::from(self.height) / u64::from(height)) as u32 & !1, self.height)
+        let scale = |side: u32| (u64::from(side) * u64::from(self.height) / u64::from(short)) as u32 & !1;
+        (scale(width), scale(height))
     }
 
     /// Bits a second of video for a recording of that size.
