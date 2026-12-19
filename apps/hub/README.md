@@ -1,6 +1,6 @@
 # Talis
 
-One portable program to get the whole suite: **[Download](https://github.com/juanigarciadev/talis/releases/download/hub-v0.1.0/Talis.exe)**.
+One portable program to get the whole suite: **[Download](https://github.com/juanigarciadev/talis/releases/download/hub-v0.2.0/Talis.exe)**.
 
 - Shows each program, whether it is installed and in which version.
 - Installs one or all of them: each opens its installer, so you choose its options.
