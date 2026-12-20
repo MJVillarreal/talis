@@ -18,6 +18,7 @@ use gpui_component::{
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 mod more;
+pub use more::shell_execute_in;
 
 use crate::{config, extras::{self, Wake}, index::Index, system, tray, theme::{self, Icon, Lucide, lucide}};
 

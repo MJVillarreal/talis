@@ -1082,7 +1082,16 @@ impl Explorer {
                         this.app.editing_address = false;
                         this.app.address_stale = true;
                         window.focus(&this.focus, cx);
-                        this.act(Action::Go(typed.into()), cx);
+                        let path = std::env::var_os("PATH").unwrap_or_default();
+                        match ops::address(&this.app.dir(), &typed, &path) {
+                            ops::Address::Go(to) => this.act(Action::Go(to), cx),
+                            ops::Address::Run(program, args) => {
+                                if !crate::launcher::shell_execute_in("open", program.as_os_str(), &args, this.app.dir().as_os_str()) {
+                                    this.app.dialog = Some(Dialog::Message(trf!("Could not run \"{typed}\".", "No se pudo ejecutar «{typed}».")));
+                                }
+                                cx.notify();
+                            }
+                        }
                     }
                     InputEvent::Blur => {
                         this.app.editing_address = false;

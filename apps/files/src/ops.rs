@@ -50,6 +50,44 @@ pub fn convert_image(source: &Path, ext: &str) -> Result<PathBuf, String> {
     Ok(target)
 }
 
+/// What `Enter` in the address bar does.
+#[derive(Debug, PartialEq)]
+pub enum Address {
+    Go(PathBuf),
+    /// A program and its arguments, to run in the open folder.
+    Run(PathBuf, String),
+}
+
+/// A program found in the absolute folders of `path`. Never in the current folder: typing `cmd` must not
+/// run a `cmd.exe` that happens to be lying there.
+fn program(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    if name.is_empty() || name.contains(['\\', '/', ':']) {
+        return None;
+    }
+    let runs = |file: &Path| file.extension().is_some_and(|e| ["exe", "com", "cmd", "bat"].iter().any(|x| e.eq_ignore_ascii_case(x)));
+    std::env::split_paths(path).filter(|dir| dir.is_absolute()).find_map(|dir| {
+        let found = |file: PathBuf| (runs(&file) && fs::symlink_metadata(&file).is_ok_and(|m| !m.is_dir())).then_some(file);
+        found(dir.join(name)).or_else(|| ["exe", "com", "cmd", "bat"].iter().find_map(|x| found(dir.join(format!("{name}.{x}")))))
+    })
+}
+
+/// A folder that exists wins over a program of the same name.
+pub fn address(dir: &Path, typed: &str, path: &std::ffi::OsStr) -> Address {
+    let asked = PathBuf::from(typed);
+    if typed.is_empty() || crate::is_virtual(&asked) || asked.is_absolute() || !dir.is_dir() {
+        return Address::Go(asked);
+    }
+    let here = dir.join(typed);
+    if here.exists() {
+        return Address::Go(here);
+    }
+    let (name, args) = typed.split_once(' ').unwrap_or((typed, ""));
+    match program(name, path) {
+        Some(found) => Address::Run(found, args.trim().to_owned()),
+        None => Address::Go(asked),
+    }
+}
+
 /// The SHA-256 of a file, in hexadecimal. `cancel` stops it halfway.
 pub fn sha256(path: &Path, cancel: &AtomicBool) -> io::Result<String> {
     let mut file = fs::File::open(path)?;
@@ -556,6 +594,25 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_address_bar_tells_folders_from_commands() {
+        let dir = std::env::temp_dir().join(format!("talis-address-{}", std::process::id()));
+        fs::create_dir_all(dir.join("code")).unwrap();
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        for name in ["code.cmd", "tool.exe", "note.txt"] {
+            fs::write(dir.join("bin").join(name), "").unwrap();
+        }
+        let path = dir.join("bin").into_os_string();
+        let go = |typed: &str| Address::Go(PathBuf::from(typed));
+        assert_eq!(address(&dir, "tool . -x", &path), Address::Run(dir.join("bin").join("tool.exe"), ". -x".into()));
+        assert_eq!(address(&dir, "code", &path), Address::Go(dir.join("code")));
+        assert_eq!(address(&dir, "note.txt", &path), go("note.txt"));
+        assert_eq!(address(&dir, "missing", &path), go("missing"));
+        // Not from the open folder.
+        assert_eq!(address(&dir.join("bin"), "tool", std::ffi::OsStr::new("")), go("tool"));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn converts_images_without_overwriting_on_white() {

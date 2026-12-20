@@ -96,8 +96,14 @@ pub fn command(text: &str) -> Option<Run> {
 /// Opens (`open`) or opens as administrator (`runas`), from the user's folder like Win+R. `false` if
 /// Windows could not; saying no to the confirmation counts as done.
 pub fn shell_execute(verb: &str, file: &OsStr, args: &str) -> bool {
+    shell_execute_in(verb, file, args, &std::env::var_os("USERPROFILE").unwrap_or_default())
+}
+
+/// The same, started in `folder`.
+pub fn shell_execute_in(verb: &str, file: &OsStr, args: &str, folder: &OsStr) -> bool {
     #[cfg(test)]
     {
+        let _ = folder;
         ASKED.with_borrow_mut(|asked| asked.push(format!("{verb} {} {args}", file.to_string_lossy())));
         true
     }
@@ -107,9 +113,9 @@ pub fn shell_execute(verb: &str, file: &OsStr, args: &str) -> bool {
         unsafe extern "system" {
             fn ShellExecuteW(window: isize, verb: *const u16, file: *const u16, arguments: *const u16, folder: *const u16, show: i32) -> isize;
         }
-        let home = wide(std::env::var_os("USERPROFILE").unwrap_or_default());
+        let folder = wide(folder);
         let (verb, file, args) = (wide(verb), wide(file), wide(args));
-        let result = unsafe { ShellExecuteW(0, verb.as_ptr(), file.as_ptr(), args.as_ptr(), home.as_ptr(), 1) };
+        let result = unsafe { ShellExecuteW(0, verb.as_ptr(), file.as_ptr(), args.as_ptr(), folder.as_ptr(), 1) };
         result > 32 || result == 5
     }
 }
