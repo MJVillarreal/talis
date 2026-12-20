@@ -741,6 +741,7 @@ fn drive_menu(menu: PopupMenu, view: &WeakEntity<Explorer>, root: &Path, window:
         entry(Lucide::SquarePlus, tr("Open in new tab", "Abrir en pestaña nueva"), Action::OpenInTab(root.clone())),
         entry(Lucide::AppWindow, tr("Open in new window", "Abrir en ventana nueva"), Action::OpenInWindow(root.clone())),
         entry(Lucide::ChartPie, tr("Analyze space", "Analizar espacio"), Action::ShowUsage(root.clone())),
+        entry(Lucide::Files, tr("Find duplicates", "Buscar duplicados"), Action::FindDuplicates(root.clone())),
         match app.favorites.contains(&root) {
             true => entry(Lucide::PinOff, tr("Remove from favorites", "Quitar de favoritos"), Action::Unpin(root)),
             false => entry(Lucide::Pin, tr("Pin to favorites", "Fijar en favoritos"), Action::Pin(root)),
@@ -1226,6 +1227,23 @@ impl Explorer {
                 }
             }
         }
+        if !self.app.grid && self.app.shown() == Some(extras::Shown::Duplicates) {
+            if let Ok(sets) = self.app.dupes.lock() {
+                let set_of = |i: usize| sets.get(&self.app.entries[i].path).copied();
+                let mut count = HashMap::new();
+                self.rows.iter().for_each(|&i| *count.entry(set_of(i)).or_insert(0usize) += 1);
+                let mut last = None;
+                for (row, &i) in self.rows.iter().enumerate() {
+                    let set = set_of(i);
+                    if last != Some(set) {
+                        let size = format_size(self.app.entries[i].size);
+                        let label = counted(count[&set], ("{} identical file of that size", "{} archivo igual"), ("{} identical files", "{} archivos iguales"));
+                        headers.push(Header { line: row + headers.len(), row, label: format!("{label}, {size}").into() });
+                        last = Some(set);
+                    }
+                }
+            }
+        }
         self.headers = headers;
     }
 
@@ -1532,6 +1550,7 @@ impl Explorer {
                 cx.notify();
                 return;
             }
+            "escape" if app.shown() == Some(extras::Shown::Duplicates) => Some(Action::CloseDuplicates),
             "space" if !typing => Some(Action::Preview),
             "up" if !alt => step(-up),
             "down" if !alt => step(up),
@@ -1816,6 +1835,7 @@ impl Explorer {
         }
         if path.is_none() && !is_virtual(&self.app.dir()) && zips::split(&self.app.dir()).is_none() {
             parts.push(entry(Lucide::Lock, tr("New vault", "Nueva bóveda"), Action::NewVault));
+            parts.push(entry(Lucide::Files, tr("Find duplicates", "Buscar duplicados"), Action::FindDuplicates(self.app.dir())));
         }
         // Only when everything selected is images.
         if path.is_some() && !targets.is_empty() && targets.iter().all(|p| ops::is_image(p)) {
@@ -3774,6 +3794,8 @@ impl Explorer {
                     match shown {
                         extras::Shown::Tag(_) => tr("Nothing left with this tag", "No queda nada con esta etiqueta").to_owned(),
                         extras::Shown::Recent => tr("No recent files", "No hay archivos recientes").to_owned(),
+                        extras::Shown::Duplicates if running => tr("Looking for duplicates…", "Buscando duplicados…").to_owned(),
+                        extras::Shown::Duplicates => tr("No duplicate files here", "No hay archivos duplicados aquí").to_owned(),
                     }
                 } else if self.app.search_everywhere && self.app.index_pending {
                     tr("Indexing the computer…", "Indexando el equipo…").to_owned()
@@ -3781,6 +3803,18 @@ impl Explorer {
                 d.child(div().px(px(EDGE + 8.0)).py(px(14.0)).text_size(px(13.0)).text_color(rgb(p.dim)).child(message))
             })
             .child(area)
+    }
+
+    /// Next to the count while the duplicates are shown.
+    fn duplicate_buttons(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        if self.app.shown() != Some(extras::Shown::Duplicates) {
+            return Vec::new();
+        }
+        let button = |id, label: &'static str| pill(id, label, p.field, p.text).h(px(24.0)).px(px(10.0)).cursor_pointer();
+        vec![
+            button("select-copies", tr("Select the extra copies", "Seleccionar las copias")).on_click(cx.listener(|this, _, _, cx| this.act(Action::SelectCopies, cx))),
+            button("close-duplicates", tr("Back to the folder", "Volver a la carpeta")).on_click(cx.listener(|this, _, _, cx| this.act(Action::CloseDuplicates, cx))),
+        ]
     }
 
     fn status_bar(&mut self, selected: usize, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> Div {
@@ -3804,6 +3838,15 @@ impl Explorer {
             match shown {
                 extras::Shown::Tag(tag) => trf!("Tag {}: {total}", "Etiqueta {}: {total}", tags::name(tag)),
                 extras::Shown::Recent => trf!("Recent: {total}", "Recientes: {total}"),
+                extras::Shown::Duplicates => {
+                    // All but one of each set.
+                    let mut seen = std::collections::HashSet::new();
+                    let spare: u64 = self.app.dupes.lock().map_or(0, |sets| {
+                        let entries = self.rows.iter().map(|&i| &self.app.entries[i]);
+                        entries.filter(|e| sets.get(&e.path).is_some_and(|set| !seen.insert(*set))).map(|e| e.size).sum()
+                    });
+                    trf!("Duplicates: {total} files, {} can be freed", "Duplicados: {total} archivos, se pueden liberar {}", format_size(spare))
+                }
             }
         } else if is_settings(&self.app.dir()) {
             tr("Settings", "Configuración").to_owned()
@@ -3842,6 +3885,7 @@ impl Explorer {
             .text_color(rgb(p.dim))
             .child(text)
             .children(self.stop_scan_button(p, cx))
+            .children(self.duplicate_buttons(p, cx))
             .child(div().flex_1())
             .child(self.actions(selected, window, p, cx).text_color(rgb(p.text)));
         bar

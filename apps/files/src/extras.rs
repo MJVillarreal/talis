@@ -785,6 +785,7 @@ impl Thumbs {
 pub enum Shown {
     Tag(usize),
     Recent,
+    Duplicates,
 }
 
 /// Recursive search in progress. Dropping it stops the thread.

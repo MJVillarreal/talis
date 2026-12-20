@@ -165,7 +165,6 @@ Ideas for later, in no particular order:
 - [ ] **Move the tray and the workspaces button** from the layout editor.
 - [ ] **Linux and macOS**, after the per-system layer described in [the suite's roadmap](../../README.md#roadmap).
 - [ ] **Rooms:** connect two computers with Talis Files by a code and send files between them.
-- [ ] **Duplicate finder**, to free space, next to Analyze space.
 - [ ] **Signed installers** (SignPath Foundation), so Windows trusts them.
 - [ ] **Scripting:** your own actions and panels written as code, for what settings cannot do.
 - [ ] **Compare folders** in split view: what is missing or changed.
@@ -259,6 +258,10 @@ through Windows, with your account or another one. SFTP is not supported yet.
 ### Search filters
 While searching, or in a list of results, filters for **kind**, **size** and **date** narrow what is listed; each one
 opens a drop-down menu. They can also be typed with the name: `kind:image`, `kind:pdf` (any extension), `>100mb`, `<1gb` or `date:week`.
+
+### Duplicate files
+**Find duplicates**, on a drive or on the empty space of a folder, lists the files with the same content, set by set.
+**Select the extra copies** keeps the oldest of each set; `Del` sends the rest to the recycle bin.
 
 ### Make it yours
 

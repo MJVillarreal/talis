@@ -2,6 +2,7 @@
 
 mod cloud;
 mod config;
+mod dupes;
 mod extras;
 mod filter;
 mod frame;
@@ -525,6 +526,11 @@ enum Action {
     ToggleGrid,
     ToggleHidden,
     DeepSearch,
+    /// Files with the same content under this folder.
+    FindDuplicates(PathBuf),
+    /// Selects every duplicate but the oldest of each set.
+    SelectCopies,
+    CloseDuplicates,
     Type(String),
     Preview,
     Compress,
@@ -662,6 +668,7 @@ struct App {
     reordered: Option<(Instant, Vec<PathBuf>)>,
     /// The disk usage walk, kept while some tab may go back to it.
     usage: Option<usage::Scan>,
+    dupes: dupes::Sets,
     /// What to select when the list being loaded arrives.
     reveal: Option<PathBuf>,
     /// Another launch asked this window to come to the front.
@@ -954,6 +961,7 @@ impl App {
             favorites: default_favorites(),
             reordered: None,
             usage: None,
+            dupes: Default::default(),
             reveal: None,
             front: false,
             config_stamp: config_stamp(),
@@ -1092,6 +1100,7 @@ impl App {
         let paths = match shown {
             extras::Shown::Tag(color) => self.tags.paths(color),
             extras::Shown::Recent => recent::files(60),
+            extras::Shown::Duplicates => return,
         };
         self.entries = paths.into_iter().filter_map(index::entry_for).collect();
         self.selected.clear();
@@ -1471,6 +1480,12 @@ impl App {
             self.address_stale = true;
             return;
         }
+        // Deleting or restoring from the duplicates keeps them on screen.
+        if self.shown() == Some(extras::Shown::Duplicates) {
+            self.entries.retain(|e| e.path.exists());
+            self.selected.retain(|p| p.exists());
+            return;
+        }
         self.deep = None;
         self.reloaded = Instant::now();
         if self.watch.as_ref().is_none_or(|w| w.path != dir) {
@@ -1557,6 +1572,10 @@ impl App {
     }
 
     fn sort_entries(&mut self) {
+        // Duplicates arrive set by set and stay that way.
+        if self.shown() == Some(extras::Shown::Duplicates) {
+            return;
+        }
         let (by, asc) = self.sort;
         self.entries.sort_by_cached_key(|e| (e.name.to_lowercase(), e.name.clone()));
         match by {
@@ -1638,6 +1657,7 @@ impl App {
     }
 
     fn reset_view(&mut self) {
+        self.deep = None;
         self.selected.clear();
         self.search.clear();
         self.clear_search = true;
@@ -2432,6 +2452,33 @@ impl App {
                 } else if self.deep.is_some() {
                     self.load();
                 }
+            }
+            Action::FindDuplicates(folder) => {
+                self.navigate(folder.clone());
+                if self.dir() == folder && folder.is_dir() {
+                    self.entries.clear();
+                    self.selected.clear();
+                    (self.loading, self.search_everywhere, self.search_contents) = (None, false, false);
+                    self.deep = Some(dupes::find(folder, self.show_hidden, self.dupes.clone(), self.wake.clone()));
+                    self.search_since = Some(Instant::now());
+                }
+            }
+            Action::SelectCopies => {
+                let sets = self.dupes.clone();
+                let Ok(sets) = sets.lock() else { return };
+                // The first visible of each set stays: never all the copies of a file.
+                let mut kept = HashSet::new();
+                self.selected = self
+                    .visible()
+                    .into_iter()
+                    .map(|i| &self.entries[i].path)
+                    .filter(|path| sets.get(*path).is_some_and(|set| !kept.insert(*set)))
+                    .cloned()
+                    .collect();
+            }
+            Action::CloseDuplicates => {
+                self.deep = None;
+                self.reset_view();
             }
             Action::DeepSearch if self.search_everywhere => self.global_search(),
             Action::DeepSearch => {
