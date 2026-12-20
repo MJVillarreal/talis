@@ -24,7 +24,7 @@
   <a href="https://github.com/juanigarciadev/talis/releases/download/hub-v0.2.1/Talis.exe"><img alt="Download Talis, the portable hub" src="https://img.shields.io/badge/Download_Talis-0A64C8?style=for-the-badge&logo=windows11&logoColor=white"></a>
   <a href="https://github.com/juanigarciadev/talis/releases/download/files-v0.3.4/TalisFiles-Setup.exe"><img alt="Download Talis Files" src="https://img.shields.io/badge/Talis_Files-232326?style=for-the-badge"></a>
   <a href="https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.6/TalisShot-Setup.exe"><img alt="Download Talis Shot" src="https://img.shields.io/badge/Talis_Shot-232326?style=for-the-badge"></a>
-  <a href="https://github.com/juanigarciadev/talis/releases/download/replay-v0.1.4/TalisReplay-Setup.exe"><img alt="Download Talis Replay" src="https://img.shields.io/badge/Talis_Replay-232326?style=for-the-badge"></a>
+  <a href="https://github.com/juanigarciadev/talis/releases/download/replay-v0.1.5/TalisReplay-Setup.exe"><img alt="Download Talis Replay" src="https://img.shields.io/badge/Talis_Replay-232326?style=for-the-badge"></a>
 </p>
 
 > [!IMPORTANT]
@@ -79,7 +79,7 @@ program that installs and updates any of the others. See [its README](apps/hub/R
 |---------|------------|---------|--------|
 | **[Talis Shot](apps/shot/README.md)** | Screenshots you can draw on: arrows, boxes, text and covering what must not be seen. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.6/TalisShot-Setup.exe)** |
 | **[Talis Files](apps/files/README.md)** | A file explorer that replaces Windows Explorer, with tabs, previews, instant search and a launcher. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.3.4/TalisFiles-Setup.exe)** |
-| **[Talis Replay](apps/replay/README.md)** | Saves what just happened on screen. PC, Discord and microphone stay apart, so you can [take one out after saving](#talis-replay-fix-the-sound-after-the-clip). | Windows 10 (2004) and later, with a graphics card that encodes H.264 | **[Download](https://github.com/juanigarciadev/talis/releases/download/replay-v0.1.4/TalisReplay-Setup.exe)** |
+| **[Talis Replay](apps/replay/README.md)** | Saves what just happened on screen. PC, Discord and microphone stay apart, so you can [take one out after saving](#talis-replay-fix-the-sound-after-the-clip). | Windows 10 (2004) and later, with a graphics card that encodes H.264 | **[Download](https://github.com/juanigarciadev/talis/releases/download/replay-v0.1.5/TalisReplay-Setup.exe)** |
 | **[Talis Notes](apps/notes/README.md)** | Notes in markdown or plain text, as ordinary files, with links between them. | Windows 10 and later | Not released yet |
 
 ## At a glance
