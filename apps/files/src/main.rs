@@ -1133,7 +1133,10 @@ impl App {
             self.index.get_or_insert_with(|| index::Index::start(wake));
         }
         self.index_pending = self.index.as_ref().is_some_and(|i| !i.status().0);
-        let Some(index) = self.index.as_ref().filter(|_| !self.search.trim().is_empty()) else {
+        // shortcut: the index only knows names, so the typed filters narrow what it returns, and filters
+        // alone do not search the whole computer.
+        let text = filter::Query::parse(&self.search).text;
+        let Some(index) = self.index.as_ref().filter(|_| !text.trim().is_empty()) else {
             if self.deep.is_some() {
                 self.load();
             }
@@ -1142,7 +1145,7 @@ impl App {
         self.entries.clear();
         self.selected.clear();
         self.loading = None;
-        self.deep = Some(index.search(&self.search, self.show_hidden, index::MAX_RESULTS, self.wake.clone()));
+        self.deep = Some(index.search(&text, self.show_hidden, index::MAX_RESULTS, self.wake.clone()));
         self.search_since = Some(Instant::now());
         self.scroll_to = Some(0);
     }
@@ -1580,12 +1583,16 @@ impl App {
     /// Indices of `entries` that pass the filter, in screen order.
     fn visible(&self) -> Vec<usize> {
         // Results of looking inside files need not have the text in their name.
-        let needle = if self.search_contents { String::new() } else { self.search.to_lowercase() };
+        let query = filter::Query::parse(&self.search);
+        let needle = if self.search_contents { String::new() } else { query.text.to_lowercase() };
         let now = SystemTime::now();
         (0..self.entries.len())
             .filter(|&i| {
                 let e = &self.entries[i];
-                (self.show_hidden || !e.hidden) && name_matches(&e.name, &needle) && self.filter.allows(&e.name, e.is_dir, e.size, e.modified, now)
+                (self.show_hidden || !e.hidden)
+                    && name_matches(&e.name, &needle)
+                    && query.allows(&e.name, e.is_dir, e.size, e.modified, now)
+                    && self.filter.allows(&e.name, e.is_dir, e.size, e.modified, now)
             })
             .collect()
     }

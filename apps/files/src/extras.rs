@@ -884,11 +884,13 @@ fn contains_text(path: &Path, needle: &str) -> bool {
 const MAX_RESULTS: usize = 5000;
 
 /// Looks under `root` for names with `needle` or, with `contents`, for files that have it written inside.
-pub fn search(root: PathBuf, needle: &str, contents: bool, hidden: bool, wake: Wake) -> Search {
+pub fn search(root: PathBuf, typed: &str, contents: bool, hidden: bool, wake: Wake) -> Search {
     let (send, found) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let done = Arc::new(AtomicBool::new(false));
-    let (needle, stopped, finished) = (needle.to_lowercase(), stop.clone(), done.clone());
+    // Filtered here too: otherwise the limit would fill up with what is not wanted.
+    let query = crate::filter::Query::parse(typed);
+    let (needle, stopped, finished) = (query.text.to_lowercase(), stop.clone(), done.clone());
     std::thread::spawn(move || {
         let _finish = Finish::new(finished, wake.clone());
         let mut pending = vec![root];
@@ -909,10 +911,11 @@ pub fn search(root: PathBuf, needle: &str, contents: bool, hidden: bool, wake: W
                 if entry.is_dir && !entry.path.is_symlink() {
                     pending.push(entry.path.clone());
                 }
-                let found = match contents {
-                    true => !entry.is_dir && contains_text(&entry.path, &needle),
-                    false => entry.name.to_lowercase().contains(&needle),
-                };
+                let found = query.allows(&entry.name, entry.is_dir, entry.size, entry.modified, std::time::SystemTime::now())
+                    && match contents {
+                        true => !entry.is_dir && !needle.is_empty() && contains_text(&entry.path, &needle),
+                        false => entry.name.to_lowercase().contains(&needle),
+                    };
                 if found {
                     count += 1;
                     if send.send(entry).is_err() {

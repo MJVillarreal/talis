@@ -19,7 +19,7 @@ use gpui::{
 };
 use gpui_component::{Theme, button::{Button, ButtonVariants as _}, menu::DropdownMenu as _, Sizable as _, 
     Root,
-    input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp, SelectAll},
+    input::{Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, OutdentInline, SelectAll},
     menu::{PopupMenu, PopupMenuItem},
     scroll::Scrollbar,
     tooltip::Tooltip,
@@ -329,6 +329,11 @@ struct Explorer {
     repeat: Entity<InputState>,
     /// Which of the two passwords of the vault dialogs are visible.
     shown: [bool; 2],
+    /// The list of the search box: the row picked, closed with Escape, when it opened and its scroll.
+    suggest_picked: usize,
+    suggest_hidden: bool,
+    suggest_since: Option<Instant>,
+    suggest_scroll: gpui::ScrollHandle,
     /// The field of the new tab and workspaces overlay.
     find: Entity<InputState>,
     finder: Option<finder::Finder>,
@@ -1089,17 +1094,14 @@ impl Explorer {
             cx.subscribe_in(&search, window, |this, input, event: &InputEvent, window, cx| {
                 match event {
                     InputEvent::Change => {
-                        this.app.search = input.read(cx).value().to_string();
-                        if this.app.search_everywhere {
-                            // The index is searched on every key: it is instant.
-                            this.app.global_search();
-                        } else if this.app.deep.is_some() {
-                            // Back to the folder without clearing what is being typed.
-                            this.app.load();
-                        }
-                        cx.notify();
+                        let typed = input.read(cx).value().to_string();
+                        this.search_changed(typed, cx);
                     }
                     InputEvent::PressEnter { .. } => {
+                        // With the list open, Enter takes what is picked.
+                        if !this.suggestions(window, cx).1.is_empty() {
+                            return this.accept_suggestion(this.suggest_picked, window, cx);
+                        }
                         window.focus(&this.focus, cx);
                         this.act(Action::DeepSearch, cx);
                     }
@@ -1150,6 +1152,10 @@ impl Explorer {
             secret,
             repeat,
             shown: [false; 2],
+            suggest_picked: 0,
+            suggest_hidden: false,
+            suggest_since: None,
+            suggest_scroll: Default::default(),
             find,
             finder: None,
             finder_focused: false,
@@ -2060,7 +2066,7 @@ impl Explorer {
         let search_width = (width * 0.4).clamp(200.0, 520.0);
         // What is left of the search before it: the margin and the collapse button.
         let lead = ((width - search_width) / 2.0 - 82.0).max(8.0);
-        let search = self.search_box(search_width, p, cx);
+        let search = self.search_box(search_width, p, window, cx);
 
         div()
             .flex()
@@ -2157,7 +2163,127 @@ impl Explorer {
         )
     }
 
-    fn search_box(&mut self, width: f32, p: &Palette, cx: &mut Context<Self>) -> Div {
+    /// The list under the search box, while `kind:`, `tipo:`, `date:` or `fecha:` is being written.
+    fn suggestions(&self, window: &Window, cx: &gpui::App) -> (usize, Vec<filter::Suggestion>) {
+        if self.suggest_hidden || !gpui::Focusable::focus_handle(self.search.read(cx), cx).is_focused(window) {
+            return (0, Vec::new());
+        }
+        filter::suggest(&self.app.search)
+    }
+
+    fn search_changed(&mut self, typed: String, cx: &mut Context<Self>) {
+        self.app.search = typed;
+        (self.suggest_picked, self.suggest_hidden) = (0, false);
+        if self.app.search_everywhere {
+            // The index is searched on every key: it is instant.
+            self.app.global_search();
+        } else if self.app.deep.is_some() {
+            // Back to the folder without clearing what is being typed.
+            self.app.load();
+        }
+        cx.notify();
+    }
+
+    fn accept_suggestion(&mut self, picked: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (at, options) = self.suggestions(window, cx);
+        let Some(&(word, ..)) = options.get(picked) else { return };
+        let text = format!("{}{word}", &self.app.search[..at]);
+        self.search.update(cx, |s, cx| {
+            s.set_value(text.clone(), window, cx);
+            s.focus(window, cx);
+        });
+        self.search_changed(text, cx);
+    }
+
+    /// Moves through the list; `false` if there is none, so the key does what it always does.
+    fn step_suggestion(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) -> bool {
+        let count = self.suggestions(window, cx).1.len();
+        if count == 0 {
+            return false;
+        }
+        self.suggest_picked = (self.suggest_picked as isize + by).rem_euclid(count as isize) as usize;
+        self.suggest_scroll.scroll_to_item(self.suggest_picked);
+        cx.notify();
+        true
+    }
+
+    fn suggestion_list(&mut self, width: f32, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (at, options) = self.suggestions(window, cx);
+        if options.is_empty() {
+            self.suggest_since = None;
+            return None;
+        }
+        let shown = talis_shared::menu::shown(*self.suggest_since.get_or_insert_with(Instant::now), false, window);
+        // It hangs right after the ":": measured with the font and size of the field.
+        let written: SharedString = self.app.search[..at].to_owned().into();
+        let run = gpui::TextRun { len: written.len(), font: gpui::font(Theme::global(cx).font_family.clone()), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let typed = f32::from(window.text_system().shape_line(written, px(13.5), &[run], None).width);
+        // Where the text starts inside the box: its margin, the magnifier and the field's padding.
+        let left = (47.0 + typed).min(width - 40.0);
+        // Ten whole rows: the ones scrolled to are never cut by the frame.
+        let mut list = div().id("suggestions").flex().flex_col().max_h(px(10.0 * 30.0)).overflow_y_scroll().track_scroll(&self.suggest_scroll);
+        for (i, (word, kind)) in options.into_iter().enumerate() {
+            use filter::Kind;
+            let icon = match kind {
+                Some(Kind::Folders) => Lucide::Folder,
+                Some(Kind::Documents) => Lucide::FileText,
+                Some(Kind::Images) => Lucide::Image,
+                Some(Kind::Audio) => Lucide::Music,
+                Some(Kind::Video) => Lucide::Film,
+                Some(Kind::Archives) => Lucide::Archive,
+                Some(Kind::Code) => Lucide::Code,
+                Some(Kind::Programs) => Lucide::AppWindow,
+                _ => Lucide::Calendar,
+            };
+            list = list.child(
+                div()
+                    .id(("suggestion", i))
+                    .role(Role::Button)
+                    .aria_label(word)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.0))
+                    .h(px(30.0))
+                    .px(px(8.0))
+                    .rounded(px(theme::round(8.0)))
+                    .text_size(px(13.0))
+                    .when(i == self.suggest_picked, |d| d.bg(rgb(p.hover)))
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if this.suggest_picked != i {
+                            this.suggest_picked = i;
+                            cx.notify();
+                        }
+                    }))
+                    .child(lucide(icon, 15.0).text_color(rgb(p.dim)))
+                    .child(div().flex_1().child(word))
+                    .cursor_pointer()
+                    // On press, before the box loses the focus.
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        this.accept_suggestion(i, window, cx);
+                    })),
+            );
+        }
+        let frame = div()
+            .occlude()
+            .w(px(156.0))
+            .p(px(4.0))
+            .relative()
+            .ml(px(left))
+            .mt(px(-6.0 * (1.0 - shown)))
+            .opacity(shown)
+            .rounded(px(theme::round(12.0)))
+            .bg(rgb(p.chrome))
+            .border_1()
+            .border_color(rgb(p.line))
+            .shadow_lg()
+            .child(list);
+        Some(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(8.0)).child(frame)).with_priority(1).into_any_element())
+    }
+
+    fn search_box(&mut self, width: f32, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         // While searching, the magnifier is a spinning circle.
         let search_icon = if self.app.deep.as_ref().is_some_and(|s| !s.finished()) {
             const LOADER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>"#;
@@ -2224,7 +2350,8 @@ impl Explorer {
             .tooltip(move |window, cx| Tooltip::new(inside_tip).build(window, cx))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.act(Action::ToggleSearchContents, cx)));
-        div()
+        let list = self.suggestion_list(width, p, window, cx);
+        let row = div()
             .flex()
             .flex_none()
             .items_center()
@@ -2237,7 +2364,37 @@ impl Explorer {
             .child(search_icon)
             .child(div().flex_1().min_w_0().child(talis_shared::controls::field(&self.search)))
             .child(contents)
-            .child(scope)
+            .child(scope);
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(width))
+            .h(px(32.0))
+            .relative()
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if this.step_suggestion(1, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if this.step_suggestion(-1, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.step_suggestion(1, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
+                if this.step_suggestion(-1, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(row)
+            // Placed by hand right under the box: left in the flow it ended up on top of what is typed.
+            .children(list.map(|list| div().absolute().top(px(36.0)).left_0().child(list)))
     }
 
     /// The thin row on top of the content: navigate, path and view.
@@ -4849,7 +5006,10 @@ impl Render for Explorer {
             .on_key_down(cx.listener(Self::key))
             // Escape in a text field.
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                if this.net.as_ref().is_some_and(|n| n.closing.is_none()) {
+                if !this.suggestions(window, cx).1.is_empty() {
+                    this.suggest_hidden = true;
+                    cx.stop_propagation();
+                } else if this.net.as_ref().is_some_and(|n| n.closing.is_none()) {
                     this.close_network();
                 } else if this.finder.as_ref().is_some_and(|f| f.closing.is_none()) {
                     this.close_finder();

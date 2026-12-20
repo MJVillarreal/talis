@@ -162,7 +162,6 @@ Ideas for later, in no particular order:
 - [ ] **Actions in the launcher:** a name and a list of steps (open a program, a folder, a file or a web page, run a
   command) that all run in order with one `Enter`. Made in Settings, with no configuration file to write.
 - [ ] **SFTP** locations next to shared folders and WebDAV.
-- [ ] **Search filters typed in the box** (`kind:image`, `>100mb`) as well as clicked.
 - [ ] **Move the tray and the workspaces button** from the layout editor.
 - [ ] **Linux and macOS**, after the per-system layer described in [the suite's roadmap](../../README.md#roadmap).
 - [ ] **Rooms:** connect two computers with Talis Files by a code and send files between them.
@@ -259,7 +258,7 @@ through Windows, with your account or another one. SFTP is not supported yet.
 
 ### Search filters
 While searching, or in a list of results, filters for **kind**, **size** and **date** narrow what is listed; each one
-opens a drop-down menu.
+opens a drop-down menu. They can also be typed with the name: `kind:image`, `kind:pdf` (any extension), `>100mb`, `<1gb` or `date:week`.
 
 ### Make it yours
 
