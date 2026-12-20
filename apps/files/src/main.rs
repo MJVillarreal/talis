@@ -2569,6 +2569,11 @@ impl App {
             // Also brings back what could not go.
             self.report(result);
             // Also after an error: part of them may have gone.
+            let before = self.favorites.len();
+            self.favorites.retain(|f| f.exists() || !paths.iter().any(|p| f.starts_with(p)));
+            if self.favorites.len() != before {
+                self.places = places(&self.favorites);
+            }
             self.record(Step::Deleted(paths, since));
         }
     }
