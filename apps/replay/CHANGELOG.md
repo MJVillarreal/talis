@@ -1,5 +1,10 @@
 # Talis Replay
 
+## 0.1.5
+
+- Fixed: the window could close by itself when opening a clip.
+- A problem in the window is now written to the log, to be able to report it.
+
 ## 0.1.4
 
 - Fixed: taking a sound out of a clip could also take out others. Only the first of the remaining sounds was kept.

@@ -555,6 +555,10 @@ fn main() -> Result<()> {
         std::process::exit(i32::from(result.is_err()));
     };
     // Before the DPI call below: the window library sets its own.
+    // Before the window too: what makes it close has to be left written.
+    if let Some(data) = std::env::var_os("APPDATA") {
+        log::init(&PathBuf::from(data).join("Talis Replay"));
+    }
     match std::env::args().nth(1).as_deref() {
         Some("--install") => done(install::install(install::proposed())),
         Some("--update") => done(install::update()),
@@ -578,9 +582,6 @@ fn main() -> Result<()> {
         }
         // Real pixels: the desktop is captured at its true size.
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        if let Some(data) = std::env::var_os("APPDATA") {
-            log::init(&PathBuf::from(data).join("Talis Replay"));
-        }
         let instance = GetModuleHandleW(None)?;
         let class = WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance.into(), lpszClassName: CLASS, ..Default::default() };
         RegisterClassW(&class);

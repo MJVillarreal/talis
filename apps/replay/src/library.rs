@@ -1,7 +1,7 @@
 //! The clips on disk and the page that shows them. Thumbnails and durations are the ones Windows already makes.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     os::windows::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
     sync::Arc,
@@ -328,7 +328,19 @@ pub fn read(path: &Path) -> Info {
 
 pub fn open(path: &Path) {
     // The default action: the person's player, or their file manager for a folder.
-    unsafe { ShellExecuteW(None, PCWSTR::null(), &HSTRING::from(path), None, None, SW_SHOWNORMAL) };
+    let path = HSTRING::from(path);
+    apart(move || unsafe {
+        ShellExecuteW(None, PCWSTR::null(), &path, None, None, SW_SHOWNORMAL);
+    });
+}
+
+/// For calls into the Windows shell: they go on attending the window's messages, and from inside one of its
+/// events the timers would find it taken and close the program.
+fn apart(work: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(move || {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        work();
+    });
 }
 
 /// The drawings of the recording buttons, filled in: Lucide only has their outlines.
@@ -451,8 +463,13 @@ impl Settings {
     /// card moves halves the frame rate.
     fn finish_leaving(&mut self) {
         if let Some((paths, _)) = self.library.leaving.take() {
-            let gone: HashSet<PathBuf> = paths.into_iter().filter(|p| recycle(p)).collect();
-            self.library.clips.retain(|c| !gone.contains(&c.path));
+            // One that could not go is listed again by the next look at the folder.
+            self.library.clips.retain(|c| !paths.contains(&c.path));
+            apart(move || {
+                for path in &paths {
+                    recycle(path);
+                }
+            });
         }
     }
 
