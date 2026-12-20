@@ -8,6 +8,14 @@ run it and choose whether it becomes your default file explorer and whether to e
 (`Win+Alt+Space`). Video and audio preview use [the codecs Windows has](#video-and-audio), so some formats have no preview
 without it.
 
+> [!NOTE]
+> **Coming in 0.4.0.** What is marked *(0.4.0)* below is already in the code but not in the download yet:
+> folder vaults, finding duplicate files, filters typed in the search box, commands in the address bar and drive
+> space that updates by itself.
+>
+> To try it before the release, [build it yourself](#try-what-is-coming). It has had less testing than a release,
+> so keep a copy of anything you put in a vault.
+
 ![Talis Files showing a folder in the detail list](docs/list.png)
 
 **Icon view**, with thumbnails:
@@ -170,9 +178,6 @@ Ideas for later, in no particular order:
 - [ ] **Compare folders** in split view: what is missing or changed.
 - [ ] **Join and split PDFs** from the right click menu.
 - [ ] **Command palette:** one shortcut and type any action.
-- [ ] **Folder vaults:** a folder that is an encrypted container (AES), opened with a password and closed when you are done.
-  It has to be real encryption: Windows has no password for a folder, and a lock inside Talis Files alone would not stop
-  Explorer or any other program from reading the files, so that is not offered. A lost password cannot be recovered.
 - [ ] **Open RAR without WinRAR**, with a pure-Rust reader. [rarchive](https://crates.io/crates/rarchive) is MIT
   licensed and could be a dependency; it is young, so it needs vetting first.
 - [ ] **Convert** from the right click menu: pictures, sound, video, documents and tables into other formats.
@@ -207,6 +212,12 @@ Ideas for later, in no particular order:
 
 See [the suite's instructions](../../README.md#building-from-source), then `cargo build --release -p talis-files`
 (the result is `target\release\talis-files.exe`). Opening RAR files requires WinRAR.
+
+### Try what is coming
+1. Set up the tools as in [the suite's instructions](../../README.md#building-from-source).
+2. `git clone https://github.com/juanigarciadev/talis.git` and, inside it, `cargo build --release -p talis-files`.
+3. Close Talis Files and run `target\release\talis-files.exe --install` to use it as your installed copy, or just
+   run the `.exe` to look around.
 
 ### Video and audio
 
@@ -255,13 +266,19 @@ through Windows, with your account or another one. SFTP is not supported yet.
 
 ### Search filters
 While searching, or in a list of results, filters for **kind**, **size** and **date** narrow what is listed; each one
-opens a drop-down menu. They can also be typed with the name: `kind:image`, `kind:pdf` (any extension), `>100mb`, `<1gb` or `date:week`.
+opens a drop-down menu. *(0.4.0)* They can also be typed with the name: `kind:image`, `kind:pdf` (any extension), `>100mb`, `<1gb` or `date:week`.
 
-### Duplicate files
+### Duplicate files *(0.4.0)*
 **Find duplicates**, on a drive or on the empty space of a folder, lists the files with the same content, set by set.
 **Select the extra copies** keeps the oldest of each set; `Del` sends the rest to the recycle bin.
 
-### Commands in the address bar
+### Folder vaults *(0.4.0)*
+**New vault**, on the empty space of a folder, makes a folder whose files are encrypted with AES-256: no program can
+read them without the password. Files go in as encrypted copies, so the originals stay where they were. It locks when
+the window is closed, after 15 minutes without use or with **Lock vault**. A lost password cannot be recovered, and
+there is no recycle bin inside.
+
+### Commands in the address bar *(0.4.0)*
 Type a program there, like `cmd`, `wt` or `code .`, and it runs in the open folder. A folder or file of that name wins.
 
 ### Make it yours
