@@ -406,7 +406,7 @@ pub fn bar<V: 'static>(shown: Shown, width: f32, p: &Palette, window: &mut Windo
 /// A bar with a knob at `share` of it. `set` is asked where it is pressed or dragged to, and `release` at the
 /// end of that.
 #[allow(clippy::too_many_arguments)]
-fn slider<V: 'static>(
+pub fn slider<V: 'static>(
     id: &'static str,
     label: &'static str,
     share: f32,
@@ -415,7 +415,7 @@ fn slider<V: 'static>(
     p: &Palette,
     window: &mut Window,
     cx: &mut Context<V>,
-    act: fn(&mut V, Control, &mut Context<V>),
+    act: impl Fn(&mut V, Control, &mut Context<V>) + Clone + 'static,
 ) -> Stateful<Div> {
     const KNOB: f32 = 14.0;
     let share = share.clamp(0.0, 1.0);
@@ -427,17 +427,17 @@ fn slider<V: 'static>(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, _, window, _| {
             let to = move |x: Pixels| (f32::from(x - bounds.origin.x) / f32::from(bounds.size.width)).clamp(0.0, 1.0);
-            let (down, taken) = (view.clone(), held.clone());
+            let (down, taken, pressed) = (view.clone(), held.clone(), act.clone());
             window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble && event.button == MouseButton::Left && bounds.contains(&event.position) {
                     taken.update(cx, |held, _| *held = true);
-                    let _ = down.update(cx, |this, cx| act(this, set(to(event.position.x)), cx));
+                    let _ = down.update(cx, |this, cx| pressed(this, set(to(event.position.x)), cx));
                 }
             });
-            let (drag, taken) = (view.clone(), held.clone());
+            let (drag, taken, dragged) = (view.clone(), held.clone(), act.clone());
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble && event.dragging() && *taken.read(cx) {
-                    let _ = drag.update(cx, |this, cx| act(this, set(to(event.position.x)), cx));
+                    let _ = drag.update(cx, |this, cx| dragged(this, set(to(event.position.x)), cx));
                 }
             });
             let (up, taken) = (view.clone(), held.clone());

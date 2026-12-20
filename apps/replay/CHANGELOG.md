@@ -1,5 +1,10 @@
 # Talis Replay
 
+## 0.1.4
+
+- Fixed: taking a sound out of a clip could also take out others. Only the first of the remaining sounds was kept.
+- Each sound (PC, Discord, microphone) has its own volume in the editor, from 0 to 200%, and you hear the result before saving.
+
 ## 0.1.3
 
 - New editor: "Cut" and "Edit audio" are now one, "Edit".

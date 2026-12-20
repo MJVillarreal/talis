@@ -30,6 +30,9 @@ use crate::settings::Settings;
 const FRAMES: usize = 12;
 /// The width of what is beside the video.
 const PANEL: f32 = 260.0;
+const PANEL_TALL: f32 = 520.0;
+/// The most a source can be turned up, in percent.
+const LOUDEST: u32 = 200;
 const GAP: f32 = 20.0;
 /// Width of each handle; they sit outside the selection, so they never cover each other.
 const HANDLE: f32 = 12.0;
@@ -102,8 +105,11 @@ pub struct Trim {
     /// The sources of sound kept apart in the clip, which of them stay, and which the player has.
     sources: Vec<String>,
     keep: Vec<bool>,
-    heard: Vec<bool>,
-    /// The copy with only those sources, while the player is on it.
+    /// The percent of volume of each one that stays.
+    volume: Vec<u32>,
+    /// What the player has, as [`levels`].
+    heard: Vec<u32>,
+    /// The copy with the sources like that, while the player is on it.
     mixed: Option<PathBuf>,
     mixing: bool,
     /// The player taking over, while it gets to where the other one is.
@@ -131,7 +137,7 @@ impl Settings {
                 player.set_volume(volume);
             }
             player
-        }), sources, heard: keep.clone(), keep, mixed: None, mixing: false, next: None, room: (0, 0), held: None, picture: None, saving: false, failed: false });
+        }), sources, heard: levels(&keep, &keep.iter().map(|_| 100).collect::<Vec<_>>()), volume: vec![100; keep.len()], keep, mixed: None, mixing: false, next: None, room: (0, 0), held: None, picture: None, saving: false, failed: false });
         cx.spawn(async move |this, cx| {
             for i in 0..FRAMES {
                 let from = clip.clone();
@@ -202,29 +208,52 @@ impl Settings {
         cx.notify();
     }
 
-    /// Gets the player to sound as what would be saved: a copy with those sources, made if not all of them stay.
+    /// A source is made louder or quieter; it is heard when the bar is let go.
+    fn set_level(&mut self, index: usize, control: Control, cx: &mut Context<Self>) {
+        let Some(trim) = &mut self.library.trim else { return };
+        match control {
+            Control::Volume(share) => {
+                let (Some(volume), Some(keep)) = (trim.volume.get_mut(index), trim.keep.get_mut(index)) else { return };
+                // In steps of 5, up to double. Moving the bar of one left out brings it back.
+                (*volume, *keep) = ((share * LOUDEST as f32 / 5.0).round() as u32 * 5, true);
+                trim.failed = false;
+                cx.notify();
+            }
+            Control::LetGo => self.hear(cx),
+            _ => {}
+        }
+    }
+
+    /// Gets the player to sound as what would be saved: a copy with the sources mixed again, unless all are as recorded.
     fn hear(&mut self, cx: &mut Context<Self>) {
-        let Some(trim) = self.library.trim.as_mut().filter(|t| !t.mixing && t.keep != t.heard) else { return };
-        if trim.keep.iter().all(|&k| k) {
-            let keep = trim.keep.clone();
+        let Some(trim) = self.library.trim.as_mut().filter(|t| !t.mixing && levels(&t.keep, &t.volume) != t.heard) else { return };
+        let wanted = levels(&trim.keep, &trim.volume);
+        if wanted.iter().all(|&l| l == 100) {
             trim.mixing = true;
-            return self.change_player(None, keep, cx);
+            return self.change_player(None, wanted, cx);
         }
         trim.mixing = true;
         static COPIES: AtomicU32 = AtomicU32::new(0);
         let to = std::env::temp_dir().join(format!("{PREVIEW_NAME}{}-{}.mp4", std::process::id(), COPIES.fetch_add(1, Ordering::Relaxed)));
-        let (clip, keep) = (trim.clip.clone(), trim.keep.clone());
+        let clip = trim.clip.clone();
         cx.spawn(async move |this, cx| {
-            let (from, out, kept) = (clip.clone(), to.clone(), keep.clone());
-            let made = cx.background_executor().spawn(async move { export::remix(&from, &kept, &out) }).await;
+            let (from, out, mix) = (clip.clone(), to.clone(), wanted.clone());
+            let made = cx.background_executor().spawn(async move { export::remix(&from, &mix, &out) }).await;
             let _ = this.update(cx, |this, cx| {
                 let Some(trim) = this.library.trim.as_mut().filter(|t| t.clip == clip) else { return };
                 match made {
-                    Ok(()) => this.change_player(Some(to), keep, cx),
+                    Ok(()) => this.change_player(Some(to), wanted, cx),
                     Err(e) => {
                         trim.mixing = false;
                         log::note("ERROR", &format!("changing the sound failed: {:#010x}", e.code().0));
-                        (trim.keep, trim.failed) = (trim.heard.clone(), true);
+                        // Back to what is being heard.
+                        for ((keep, volume), &heard) in trim.keep.iter_mut().zip(&mut trim.volume).zip(&trim.heard) {
+                            *keep = heard > 0;
+                            if heard > 0 {
+                                *volume = heard;
+                            }
+                        }
+                        trim.failed = true;
                     }
                 }
                 cx.notify();
@@ -234,10 +263,10 @@ impl Settings {
     }
 
     /// Gets another file ready at the same moment. The one playing stays on screen until it is.
-    fn change_player(&mut self, mixed: Option<PathBuf>, keep: Vec<bool>, cx: &mut Context<Self>) {
+    fn change_player(&mut self, mixed: Option<PathBuf>, heard: Vec<u32>, cx: &mut Context<Self>) {
         let Some(trim) = self.library.trim.as_mut() else { return };
         let old = std::mem::replace(&mut trim.mixed, mixed);
-        trim.heard = keep;
+        trim.heard = heard;
         let (mut at, mut resume, mut muted, mut volume) = (0.0, false, false, 1.0);
         if let Some(player) = &mut trim.player {
             (at, resume, muted, volume) = (player.at(), player.playing(), player.muted(), player.volume());
@@ -499,29 +528,32 @@ impl Settings {
             .into_any_element()
     }
 
-    /// A source of sound: what it is and whether it stays.
-    fn source(&self, index: usize, name: &str, on: bool, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let (icon, label) = match name {
-            "voice" => (Lucide::Headphones, "Discord"),
-            "mic" => (Lucide::Mic, tr("Microphone", "Micrófono")),
-            _ => (Lucide::Volume2, tr("PC sound", "Sonido de la PC")),
+    /// A source of sound: what it is, how loud and whether it stays.
+    fn source(&self, index: usize, name: &str, on: bool, volume: u32, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (icon, label, id) = match name {
+            "voice" => (Lucide::Headphones, "Discord", "level-voice"),
+            "mic" => (Lucide::Mic, tr("Microphone", "Micrófono"), "level-mic"),
+            _ => (Lucide::Volume2, tr("PC sound", "Sonido de la PC"), "level-pc"),
         };
+        let share = if on { volume as f32 / LOUDEST as f32 } else { 0.0 };
+        let level = player::slider(id, label, share, Control::Volume, Some(Control::LetGo), p, window, cx, move |this: &mut Self, control, cx| this.set_level(index, control, cx));
+        let percent = div().flex_none().text_size(px(12.0)).text_color(rgb(p.dim)).child(format!("{}%", if on { volume } else { 0 }));
         let toggle = controls::toggle(("track", index), on, label, p, window, cx).on_click(cx.listener(move |this, _, _, cx| this.flip_source(index, cx)));
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(10.0))
-            .h(px(36.0))
+            .h(px(48.0))
             .child(lucide(icon, 16.0).flex_none().text_color(rgb(if on { p.accent_text } else { p.dim })))
-            .child(div().flex_1().min_w_0().child(label))
+            .child(div().flex_1().min_w_0().child(div().flex().justify_between().gap(px(8.0)).child(div().min_w_0().truncate().child(label)).child(percent)).child(level))
             .child(toggle)
     }
 
     /// Beside the video: its sound, what is left of it, and saving.
     fn panel(&self, trim: &Trim, height: f32, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let dim = |text: String| div().text_size(px(12.0)).text_color(rgb(p.dim)).child(text);
-        let sources: Vec<Div> = trim.sources.iter().zip(&trim.keep).enumerate().map(|(i, (name, &on))| self.source(i, name, on, p, window, cx)).collect();
+        let sources: Vec<Div> = trim.sources.iter().zip(&trim.keep).zip(&trim.volume).enumerate().map(|(i, ((name, &on), &volume))| self.source(i, name, on, volume, p, window, cx)).collect();
         let name = trim.clip.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let save = match (trim.saving, trim.mixing) {
             (true, _) => tr("Saving…", "Guardando…"),
@@ -541,8 +573,8 @@ impl Settings {
             .bg(rgb(p.chrome))
             .border_1()
             .border_color(rgb(p.line))
-            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
-            .when(!sources.is_empty(), |d| d.child(div().pt(px(8.0)).child(dim(tr("Sound", "Sonido").to_owned()))).children(sources))
+            .child(div().flex_none().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
+            .when(!sources.is_empty(), |d| d.child(div().pt(px(8.0)).child(dim(tr("Sound", "Sonido").to_owned()))).child(div().id("sources").flex().flex_col().gap(px(8.0)).min_h_0().overflow_y_scroll().children(sources)))
             .child(div().pt(px(8.0)).child(dim(tr("Cut", "Recorte").to_owned())))
             .child(div().child(trf!("From {} to {}", "De {} a {}", clock(trim.from), clock(trim.to))))
             .child(dim(trf!("Lasts {}", "Dura {}", clock(trim.to - trim.from))))
@@ -596,8 +628,9 @@ impl Settings {
                 player::bar(player::Shown { length: trim.length, ..shown }, width, p, window, cx, Self::control)
             })
             .child(self.timeline(trim, width, p, cx));
-        // As tall as the video, its bar and the timeline together.
-        let panel = self.panel(trim, height + 130.0, p, window, cx);
+        // As tall as the video, its bar and the timeline together; never too short for the three sounds, while the window has it.
+        let tall = (height + 130.0).max(PANEL_TALL).min(f32::from(viewport.height) - 70.0);
+        let panel = self.panel(trim, tall, p, window, cx);
         div().flex().flex_1().min_h_0().items_center().justify_center().gap(px(GAP)).px(px(20.0)).pb(px(20.0)).child(video).child(panel)
     }
 }
@@ -605,13 +638,23 @@ impl Settings {
 impl Trim {
     /// Whether the copy would differ from the clip.
     fn changed(&self) -> bool {
-        self.from > 0.0 || self.to < self.length || self.keep.contains(&false)
+        self.from > 0.0 || self.to < self.length || levels(&self.keep, &self.volume).iter().any(|&l| l != 100)
     }
+}
+
+/// The percent each source sounds at: none when it is left out.
+fn levels(keep: &[bool], volume: &[u32]) -> Vec<u32> {
+    keep.iter().zip(volume).map(|(&keep, &volume)| if keep { volume } else { 0 }).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_source_left_out_sounds_at_nothing() {
+        assert_eq!(levels(&[true, false, true], &[100, 150, 40]), [100, 0, 40]);
+    }
 
     #[test]
     fn the_handles_never_cross_or_leave_the_clip() {

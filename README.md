@@ -155,7 +155,7 @@ sound mixed into one, the clip is lost. Replay keeps **PC sound, Discord and you
 you decide what is heard **after** saving.
 
 1. Press **Ctrl+Alt+S** to keep the last seconds.
-2. In the clip, open **⋯ → Edit** and switch off what you do not want: PC sound, Discord, microphone. You hear the
+2. In the clip, open **⋯ → Edit** and set the volume of each sound or switch off what you do not want: PC sound, Discord, microphone. You hear the
    result as you go, and can cut the clip in the same place.
 3. **Save copy.** The original stays as it was, and the picture is copied as it is, with no loss of quality.
 

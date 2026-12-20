@@ -14,13 +14,13 @@ use crate::audio::{self, Chunk, RATE, SECOND};
 use crate::engine::video_type;
 use crate::save;
 
-/// Writes to `to` a copy of `clip` whose sound is only the sources in `keep` (one flag for each of
-/// [`save::sources`]). The picture is copied as it is.
-pub fn remix(clip: &Path, keep: &[bool], to: &Path) -> Result<()> {
+/// Writes to `to` a copy of `clip` with each source at its percent of volume in `levels` (one for each of
+/// [`save::sources`], 0 leaves it out). The picture is copied as it is.
+pub fn remix(clip: &Path, levels: &[u32], to: &Path) -> Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
-        if let Err(e) = copy_with(clip, to, keep) {
+        if let Err(e) = copy_with(clip, to, levels) {
             let _ = std::fs::remove_file(to);
             return Err(e);
         }
@@ -28,20 +28,20 @@ pub fn remix(clip: &Path, keep: &[bool], to: &Path) -> Result<()> {
     Ok(())
 }
 
-unsafe fn copy_with(from: &Path, to: &Path, keep: &[bool]) -> Result<()> {
+unsafe fn copy_with(from: &Path, to: &Path, levels: &[u32]) -> Result<()> {
     unsafe {
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(from), None)?;
         let (video, sounds) = streams(&reader)?;
         let picture = reader.GetNativeMediaType(video, 0)?;
         reader.SetStreamSelection(video, true)?;
         // The first sound is the mix of them all: the sources follow it.
-        if sounds.len() != keep.len() + 1 {
+        if sounds.len() != levels.len() + 1 {
             return Err(E_FAIL.into());
         }
 
         // Each kept source, decoded whole: a few minutes of sound fit easily.
         let mut kept = Vec::new();
-        for (&stream, _) in sounds[1..].iter().zip(keep).filter(|(_, keep)| **keep) {
+        for (&stream, &level) in sounds[1..].iter().zip(levels).filter(|(_, level)| **level > 0) {
             let pcm = MFCreateMediaType()?;
             pcm.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
             pcm.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
@@ -50,6 +50,8 @@ unsafe fn copy_with(from: &Path, to: &Path, keep: &[bool]) -> Result<()> {
             pcm.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
             reader.SetStreamSelection(stream, true)?;
             reader.SetCurrentMediaType(stream, None, &pcm)?;
+            // The reader is one for the whole file: the track before left it at the end.
+            reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(0i64))?;
             let mut chunks = Vec::new();
             loop {
                 let (mut flags, mut time, mut sample) = (0, 0, None);
@@ -66,7 +68,11 @@ unsafe fn copy_with(from: &Path, to: &Path, keep: &[bool]) -> Result<()> {
                 }
             }
             reader.SetStreamSelection(stream, false)?;
-            kept.push(chunks);
+            // Every track covers the whole clip, silent or not: nothing read is a failure, not a quiet copy.
+            if chunks.is_empty() {
+                return Err(E_FAIL.into());
+            }
+            kept.push((chunks, level));
         }
 
         // All the picture goes in before the sound: a writer that waits for the two to keep pace would never go on.
@@ -80,6 +86,7 @@ unsafe fn copy_with(from: &Path, to: &Path, keep: &[bool]) -> Result<()> {
         let sound = if kept.is_empty() { None } else { Some(save::aac_stream(&writer, 24_000)?) };
         writer.BeginWriting()?;
         let mut end = 0;
+        reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(0i64))?;
         loop {
             let (mut flags, mut time, mut sample) = (0, 0, None);
             reader.ReadSample(video, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample))?;
@@ -92,7 +99,7 @@ unsafe fn copy_with(from: &Path, to: &Path, keep: &[bool]) -> Result<()> {
             }
         }
         if let Some(sound) = sound {
-            let parts: Vec<_> = kept.iter().map(|c| (c.as_slice(), 100)).collect();
+            let parts: Vec<_> = kept.iter().map(|(chunks, level)| (chunks.as_slice(), *level)).collect();
             let pcm = audio::mix(&parts, 0, end);
             for (i, part) in pcm.chunks(RATE as usize / 5).enumerate() {
                 let bytes = std::slice::from_raw_parts(part.as_ptr() as *const u8, size_of_val(part));
@@ -407,10 +414,11 @@ mod tests {
         let clip = PathBuf::from(std::env::var_os("TALIS_CLIP").expect("TALIS_CLIP"));
         let names = save::sources(&clip);
         assert!(names.len() > 1, "{names:?}");
-        let mut keep = vec![true; names.len()];
-        *keep.last_mut().unwrap() = false;
+        let mut levels = vec![100; names.len()];
+        levels[0] = 150;
+        *levels.last_mut().unwrap() = 0;
         let out = std::env::temp_dir().join("talis-remixed.mp4");
-        remix(&clip, &keep, &out).unwrap();
+        remix(&clip, &levels, &out).unwrap();
         println!("{names:?} -> {}", out.display());
         assert!(save::sources(&out).is_empty());
     }

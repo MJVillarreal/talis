@@ -7,7 +7,7 @@ Save what just happened on screen. It keeps the last seconds in memory and write
 
 ## Fix the sound after the clip
 
-PC sound, Discord and microphone are kept as separate tracks. In a clip, **⋯ → Edit** switches off what you do not
+PC sound, Discord and microphone are kept as separate tracks. In a clip, **⋯ → Edit** sets the volume of each one or switches off what you do not
 want, lets you hear the result and saves a copy: the original stays, and the picture is copied without loss. Players hear everything mixed,
 and a video editor also finds each track. Discord gets its own track when it is open while you record.
 

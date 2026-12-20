@@ -110,7 +110,7 @@ una sola pista, el clip se pierde. Replay guarda **el sonido de la PC, Discord y
 así que decidís qué se escucha **después** de guardar.
 
 1. Apretá **Ctrl+Alt+S** para quedarte con los últimos segundos.
-2. En el clip, abrí **⋯ → Editar** y apagá lo que no quieras: sonido de la PC, Discord, micrófono. Escuchás cómo
+2. En el clip, abrí **⋯ → Editar** y ajustá el volumen de cada sonido o apagá lo que no quieras: sonido de la PC, Discord, micrófono. Escuchás cómo
    queda mientras tanto, y ahí mismo podés recortar el clip.
 3. **Guardar copia.** El original queda como estaba, y la imagen se copia tal cual, sin perder calidad.
 
