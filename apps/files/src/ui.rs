@@ -971,6 +971,35 @@ impl Explorer {
         app.fresh = false;
         app.changed = Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or(app.changed);
         app.refresh_volumes();
+        // Space also changes from outside: ask only that of the listed drives, and repaint if it did.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                let Ok(volumes) = this.update(cx, |this, _| this.app.volumes.clone()) else {
+                    break;
+                };
+                let roots: Vec<PathBuf> = volumes.lock().map(|v| v.iter().map(|d| d.root.clone()).collect()).unwrap_or_default();
+                // One at a time: a slow network drive delays the next look instead of piling them up.
+                let found = cx.background_executor().spawn(async move { roots.into_iter().map(|r| (crate::space(&r), r)).collect::<Vec<_>>() }).await;
+                let mut changed = false;
+                if let Ok(mut list) = volumes.lock() {
+                    for ((total, free), root) in found {
+                        if let Some(d) = list.iter_mut().find(|d| d.root == root && (d.total, d.free) != (total, free)) {
+                            (d.total, d.free, changed) = (total, free, true);
+                        }
+                    }
+                }
+                let alive = this.update(cx, |this, cx| {
+                    if changed {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         // What other threads finish arrives here.
         cx.spawn_in(window, async move |this, cx| {
             while woken.next().await.is_some() {

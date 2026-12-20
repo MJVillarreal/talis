@@ -820,7 +820,6 @@ fn volumes() -> Vec<Volume> {
         fn GetLogicalDrives() -> u32;
         fn GetDriveTypeW(root: *const u16) -> u32;
         fn GetVolumeInformationW(root: *const u16, name: *mut u16, len: u32, a: *mut u32, b: *mut u32, c: *mut u32, fs: *mut u16, fs_len: u32) -> i32;
-        fn GetDiskFreeSpaceExW(root: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
     }
     let mask = unsafe { GetLogicalDrives() };
     let mut list = Vec::new();
@@ -840,12 +839,23 @@ fn volumes() -> Vec<Volume> {
             (_, 5) => tr("CD drive", "Unidad de CD").to_owned(),
             _ => tr("Local disk", "Disco local").to_owned(),
         };
-        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
-        // Without a medium (empty reader) it fails and stays 0.
-        unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
-        list.push(Volume { root, name: format!("{label} ({letter}:)"), total, free: avail });
+        let (total, free) = space(&root);
+        list.push(Volume { root, name: format!("{label} ({letter}:)"), total, free });
     }
     list
+}
+
+/// Total and free bytes of a drive; 0 without a medium (empty reader).
+fn space(root: &Path) -> (u64, u64) {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(root: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    }
+    let wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
+    let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+    unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
+    (total, avail)
 }
 
 /// User folders shown in Favorites by default: symbol, name (English, Spanish) and subfolder of the home.
