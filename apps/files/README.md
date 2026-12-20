@@ -178,7 +178,6 @@ Ideas for later, in no particular order:
 - [ ] **Convert** from the right click menu: pictures, sound, video, documents and tables into other formats.
 - [ ] **Organize rules** for a folder (by name, kind, size or age), shown in a preview and undoable, with nothing
   deleted for good.
-- [ ] **A speed test inside the app**, so anyone can measure opening, copying and deleting on their own computer.
 - [ ] **Open and Save dialogs of other programs** drawn by Talis Files.
 - [ ] **A photos view** that lays pictures out at their own shapes, and tabs that can be pinned and named.
 - [ ] **More languages**, one translation file each, open to corrections.
