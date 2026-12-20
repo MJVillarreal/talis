@@ -138,19 +138,14 @@ impl Explorer {
             body = body
                 .child(div().flex().gap(px(8.0)).child(div().flex_1().child(boxed(&self.net_user))).child(div().flex_1().child({
                     // Typed it shows dots; the eye shows what was written.
-                    let hidden = net_hidden;
-                    let eye = icon_button("net-eye", if hidden { Lucide::Eye } else { Lucide::EyeOff }, if hidden { tr("Show the password", "Ver la contraseña") } else { tr("Hide the password", "Ocultar la contraseña") }, true, p)
-                        .size(px(28.0))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if let Some(net) = &mut this.net {
-                                net.hidden = !net.hidden;
-                                let hidden = net.hidden;
-                                this.net_pass.update(cx, |s, cx| s.set_masked(hidden, window, cx));
-                            }
-                            cx.notify();
-                        }));
-                    boxed(&self.net_pass).child(eye)
+                    password_field(&self.net_pass, "net-eye", net_hidden, p, cx.listener(|this, _, window, cx| {
+                        if let Some(net) = &mut this.net {
+                            net.hidden = !net.hidden;
+                            let hidden = net.hidden;
+                            this.net_pass.update(cx, |s, cx| s.set_masked(hidden, window, cx));
+                        }
+                        cx.notify();
+                    }))
                 })))
                 .child(
                     div()

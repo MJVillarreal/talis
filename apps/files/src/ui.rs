@@ -324,6 +324,11 @@ struct Explorer {
     address: Entity<InputState>,
     search: Entity<InputState>,
     name: Entity<InputState>,
+    /// The password fields of the vault dialogs.
+    secret: Entity<InputState>,
+    repeat: Entity<InputState>,
+    /// Which of the two passwords of the vault dialogs are visible.
+    shown: [bool; 2],
     /// The field of the new tab and workspaces overlay.
     find: Entity<InputState>,
     finder: Option<finder::Finder>,
@@ -812,6 +817,13 @@ mod tests {
 }
 
 /// Shortcuts are shown without `.lnk`, as in Windows.
+/// A password box: what is typed shows as dots until the eye is clicked.
+fn password_field(input: &Entity<InputState>, id: &'static str, hidden: bool, p: &Palette, toggle: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static) -> Div {
+    let tip = if hidden { tr("Show the password", "Ver la contraseña") } else { tr("Hide the password", "Ocultar la contraseña") };
+    let eye = icon_button(id, if hidden { Lucide::Eye } else { Lucide::EyeOff }, tip, true, p).size(px(28.0)).cursor_pointer().on_click(toggle);
+    div().flex().items_center().h(px(36.0)).px(px(6.0)).rounded(px(theme::round(8.0))).bg(glass(p.field)).child(talis_shared::controls::field(input)).child(eye)
+}
+
 fn shown_name(name: &str) -> String {
     match name.len().checked_sub(4).and_then(|at| name.split_at_checked(at)) {
         Some((stem, ext)) if !stem.is_empty() && ext.eq_ignore_ascii_case(".lnk") => stem.to_owned(),
@@ -990,7 +1002,7 @@ impl Explorer {
                     }
                 }
                 let alive = this.update(cx, |this, cx| {
-                    if changed {
+                    if this.app.vault_idle() || changed {
                         cx.notify();
                     }
                 });
@@ -1026,11 +1038,37 @@ impl Explorer {
         let address = cx.new(|cx| InputState::new(window, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search", "Buscar")));
         let name = cx.new(|cx| InputState::new(window, cx));
+        let secret = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Password", "Contraseña")));
+        let repeat = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Repeat the password", "Repite la contraseña")));
         let find = cx.new(|cx| InputState::new(window, cx));
         let net_server = cx.new(|cx| InputState::new(window, cx));
         let net_user = cx.new(|cx| InputState::new(window, cx).placeholder(tr("name or DOMAIN\\name", "nombre o DOMINIO\\nombre")));
         let net_pass = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Password", "Contraseña")));
         let subscriptions = vec![
+            cx.subscribe_in(&secret, window, |this, input, event: &InputEvent, _, cx| {
+                match event {
+                    InputEvent::Change => {
+                        if let Some(Dialog::NewVault(_, text, _, _) | Dialog::Unlock(_, text, _)) = &mut this.app.dialog {
+                            *text = input.read(cx).value().to_string();
+                        }
+                    }
+                    InputEvent::PressEnter { .. } if matches!(this.app.dialog, Some(Dialog::Unlock(..))) => this.app.resolve(true, None),
+                    _ => {}
+                }
+                cx.notify();
+            }),
+            cx.subscribe_in(&repeat, window, |this, input, event: &InputEvent, _, cx| {
+                match event {
+                    InputEvent::Change => {
+                        if let Some(Dialog::NewVault(_, _, text, _)) = &mut this.app.dialog {
+                            *text = input.read(cx).value().to_string();
+                        }
+                    }
+                    InputEvent::PressEnter { .. } => this.app.resolve(true, None),
+                    _ => {}
+                }
+                cx.notify();
+            }),
             cx.subscribe_in(&address, window, |this, input, event: &InputEvent, window, cx| {
                 match event {
                     InputEvent::PressEnter { .. } => {
@@ -1082,7 +1120,7 @@ impl Explorer {
                 InputEvent::Change => {
                     let value = input.read(cx).value().to_string();
                     if let Some(
-                        Dialog::Rename(_, text) | Dialog::NewFolder(text) | Dialog::BulkRename(_, text) | Dialog::Hash(_, _, text) | Dialog::Properties(_, _, text, _),
+                        Dialog::Rename(_, text) | Dialog::NewFolder(text) | Dialog::BulkRename(_, text) | Dialog::Hash(_, _, text) | Dialog::Properties(_, _, text, _) | Dialog::NewVault(text, ..),
                     ) = &mut this.app.dialog
                     {
                         *text = value;
@@ -1109,6 +1147,9 @@ impl Explorer {
             address,
             search,
             name,
+            secret,
+            repeat,
+            shown: [false; 2],
             find,
             finder: None,
             finder_focused: false,
@@ -1721,6 +1762,28 @@ impl Explorer {
                 None => vec![entry(Lucide::Trash2, tr("Empty recycle bin", "Vaciar papelera"), Action::EmptyTrash, danger)],
             };
         }
+        let entry = |icon, label: &str, action| MenuPart::Entry(icon, label.to_owned().into(), SharedString::default(), action, None);
+        if crate::vaults::split(&self.app.dir()).is_some() {
+            let Some(path) = path else {
+                return vec![
+                    entry(Lucide::FolderPlus, tr("New folder", "Nueva carpeta"), Action::NewFolder),
+                    entry(Lucide::ClipboardPaste, tr("Paste", "Pegar"), Action::Paste),
+                    entry(Lucide::Lock, tr("Lock vault", "Bloquear bóveda"), Action::LockVault),
+                ];
+            };
+            let mut parts = vec![
+                entry(Lucide::FolderOpen, tr("Open", "Abrir"), Action::Open),
+                entry(Lucide::Copy, tr("Copy", "Copiar"), Action::Copy),
+                entry(Lucide::Pencil, tr("Rename", "Renombrar"), Action::Rename),
+                entry(Lucide::Trash2, tr("Delete", "Eliminar"), Action::Delete),
+            ];
+            if self.app.entries.iter().any(|e| e.path == *path && e.is_dir) {
+                let asks = self.app.vault_asks(path);
+                let label = if asks { tr("Stop asking for the password", "Dejar de pedir contraseña") } else { tr("Ask for the password to enter", "Pedir contraseña para entrar") };
+                parts.push(entry(Lucide::Lock, label, Action::AskAgain(path.to_owned(), !asks)));
+            }
+            return parts;
+        }
         // Read now: `self.targets` is that of the last frame, from before this right click selected the item.
         let targets = self.app.targets();
         let subject = path.map(|p| self.app.subject_for(p));
@@ -1744,6 +1807,9 @@ impl Explorer {
                 .collect();
             let windows = parts.iter().position(|p| matches!(p, MenuPart::Windows(_) | MenuPart::More(_)));
             parts.insert(windows.unwrap_or(parts.len()), MenuPart::Group(tr("Group by", "Agrupar por").into(), Some(GROUP_ICON), groups));
+        }
+        if path.is_none() && !is_virtual(&self.app.dir()) && zips::split(&self.app.dir()).is_none() {
+            parts.push(entry(Lucide::Lock, tr("New vault", "Nueva bóveda"), Action::NewVault));
         }
         // Only when everything selected is images.
         if path.is_some() && !targets.is_empty() && targets.iter().all(|p| ops::is_image(p)) {
@@ -2477,6 +2543,13 @@ impl Explorer {
             .into_any_element()
     }
 
+    fn toggle_password(&mut self, which: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.shown[which] = !self.shown[which];
+        let hidden = !self.shown[which];
+        [&self.secret, &self.repeat][which].update(cx, |s, cx| s.set_masked(hidden, window, cx));
+        cx.notify();
+    }
+
     /// What can be in favorites, ticked if it is.
     fn favorites_menu(&self, cx: &mut Context<Self>) -> Rc<dyn Fn(PopupMenu) -> PopupMenu> {
         let view = cx.entity().downgrade();
@@ -3000,7 +3073,7 @@ impl Explorer {
                 let gone = leaving.contains(&row);
                 // As the gap closes, what is below moves up.
                 let above = leaving.iter().filter(|&&r| r < row).count() as f32;
-                let name = shown_name(&e.name);
+                let name = if e.is_dir && crate::vaults::named(&e.path) { title(&e.path) } else { shown_name(&e.name) };
                 let thumb = (!e.is_dir && extras::has_thumbnail(&e.path)).then(|| self.app.thumbs.get(&e.path)).flatten();
                 let third = match e.path.parent() {
                     _ if binned => bin.get(&e.path).map(|i| i.original_parent.display().to_string()).unwrap_or_default(),
@@ -3747,6 +3820,8 @@ impl Explorer {
             Dialog::Phone(_) => tr("Transfer by QR", "Transferir por QR"),
             Dialog::Hash(..) => tr("Verify SHA-256", "Verificar SHA-256"),
             Dialog::Report(_) => tr("Report a problem", "Informar de un problema"),
+            Dialog::NewVault(..) => tr("New vault", "Nueva bóveda"),
+            Dialog::Unlock(..) => tr("Locked vault", "Bóveda bloqueada"),
         };
         let small = |text: String| div().text_size(px(11.5)).text_color(rgb(p.dim)).child(text);
         let field = || {
@@ -3761,6 +3836,24 @@ impl Explorer {
         };
         let mut body = div().flex().flex_col().gap(px(8.0)).pt(px(8.0));
         match &dialog {
+            Dialog::NewVault(_, _, _, problem) => {
+                body = body
+                    .child(small(tr("Name", "Nombre").into()))
+                    .child(field())
+                    .child(password_field(&self.secret, "secret-eye", !self.shown[0], p, cx.listener(|this, _, window, cx| this.toggle_password(0, window, cx))))
+                    .child(password_field(&self.repeat, "repeat-eye", !self.shown[1], p, cx.listener(|this, _, window, cx| this.toggle_password(1, window, cx))))
+                    .child(small(tr("If the password is lost, what is inside cannot be recovered. Files are added as encrypted copies: the originals stay where they are.", "Si pierdes la contraseña, lo de adentro no se puede recuperar. Los archivos entran como copias cifradas: los originales quedan donde están.").into()));
+                if let Some(problem) = problem {
+                    body = body.child(div().text_color(rgb(p.danger)).child(problem.clone()));
+                }
+            }
+            Dialog::Unlock(target, _, problem) => {
+                let eye = cx.listener(|this, _, window, cx| this.toggle_password(0, window, cx));
+                body = body.child(div().truncate().child(title(target))).child(password_field(&self.secret, "secret-eye", !self.shown[0], p, eye));
+                if let Some(problem) = problem {
+                    body = body.child(div().text_color(rgb(p.danger)).child(problem.clone()));
+                }
+            }
             Dialog::Rename(..) | Dialog::NewFolder(_) => body = body.child(field()),
             Dialog::BulkRename(paths, pattern) => {
                 body = body.child(field()).child(small(tr("{n} is the number and {name} the current name.", "{n} es el número y {name} el nombre actual.").into()));
@@ -3774,9 +3867,18 @@ impl Explorer {
                     [one] => trf!("\"{}\"", "«{}»", title(one)),
                     many => trf!("{} items", "{} elementos", many.len()),
                 };
-                body = body
-                    .child(div().child(trf!("Move {what} to the recycle bin?", "¿Mover {what} a la papelera?")))
-                    .child(small(tr("On drives without a recycle bin (USB or network) it may be deleted permanently.", "En discos sin papelera (USB o red) puede borrarse para siempre.").into()));
+                let (question, note) = if crate::vaults::split(&self.app.dir()).is_some() {
+                    (
+                        trf!("Delete {what} from the vault?", "¿Eliminar {what} de la bóveda?"),
+                        tr("There is no recycle bin inside a vault: this cannot be undone.", "Dentro de una bóveda no hay papelera: no se puede deshacer."),
+                    )
+                } else {
+                    (
+                        trf!("Move {what} to the recycle bin?", "¿Mover {what} a la papelera?"),
+                        tr("On drives without a recycle bin (USB or network) it may be deleted permanently.", "En discos sin papelera (USB o red) puede borrarse para siempre."),
+                    )
+                };
+                body = body.child(div().child(question)).child(small(note.into()));
             }
             Dialog::Purge(paths) => {
                 body = body
@@ -4487,6 +4589,10 @@ impl Render for Explorer {
         }
         if self.app.dialog.is_some() && self.app.dialog_opened.is_none() {
             self.app.dialog_opened = Some(Instant::now());
+            self.shown = [false; 2];
+            for input in [&self.secret, &self.repeat] {
+                input.update(cx, |s, cx| s.set_masked(true, window, cx));
+            }
             match &self.app.dialog {
                 Some(Dialog::Rename(_, text) | Dialog::NewFolder(text) | Dialog::BulkRename(_, text) | Dialog::Hash(_, _, text)) => {
                     let text = text.clone();
@@ -4495,6 +4601,23 @@ impl Render for Explorer {
                         s.focus(window, cx);
                     });
                     window.dispatch_action(Box::new(SelectAll), cx);
+                    self.dialog_focused = true;
+                }
+                Some(Dialog::NewVault(text, password, repeat, _)) => {
+                    let (text, password, repeat) = (text.clone(), password.clone(), repeat.clone());
+                    self.secret.update(cx, |s, cx| s.set_value(password, window, cx));
+                    self.repeat.update(cx, |s, cx| s.set_value(repeat, window, cx));
+                    self.name.update(cx, |s, cx| {
+                        s.set_value(text, window, cx);
+                        s.focus(window, cx);
+                    });
+                    self.dialog_focused = true;
+                }
+                Some(Dialog::Unlock(..)) => {
+                    self.secret.update(cx, |s, cx| {
+                        s.set_value("", window, cx);
+                        s.focus(window, cx);
+                    });
                     self.dialog_focused = true;
                 }
                 // Filled but not focused: typing by accident must not rename.
@@ -4507,6 +4630,9 @@ impl Render for Explorer {
                 _ => window.focus(&self.focus, cx),
             }
         } else if self.app.dialog.is_none() && std::mem::take(&mut self.dialog_focused) {
+            // The password does not stay in the fields.
+            self.secret.update(cx, |s, cx| s.set_value("", window, cx));
+            self.repeat.update(cx, |s, cx| s.set_value("", window, cx));
             window.focus(&self.focus, cx);
         }
 

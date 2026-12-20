@@ -55,6 +55,8 @@ pub struct General {
     pub show_hidden: bool,
     /// Maximum time between two clicks to count as a double click.
     pub double_click_ms: u64,
+    /// Minutes without using a vault until it locks.
+    pub vault_minutes: u64,
     pub default_view: View,
     /// Walks the fixed drives in the background to search the whole computer instantly.
     pub search_index: bool,
@@ -62,7 +64,7 @@ pub struct General {
 
 impl Default for General {
     fn default() -> Self {
-        General { theme: Theme::Auto, animations: Animations::Auto, icon_size: 64.0, show_hidden: false, double_click_ms: 500, default_view: View::List, search_index: true }
+        General { theme: Theme::Auto, animations: Animations::Auto, icon_size: 64.0, show_hidden: false, double_click_ms: 500, vault_minutes: 15, default_view: View::List, search_index: true }
     }
 }
 
@@ -515,6 +517,7 @@ impl Config {
         self.layout.tray_height = self.layout.tray_height.clamp(96.0, 360.0);
         self.general.icon_size = self.general.icon_size.clamp(48.0, 192.0);
         self.general.double_click_ms = self.general.double_click_ms.clamp(150, 2000);
+        self.general.vault_minutes = self.general.vault_minutes.clamp(1, 1440);
         let mut seen = std::collections::HashSet::new();
         self.commands.retain(|c| !c.id.trim().is_empty() && !c.run.trim().is_empty() && seen.insert(c.id.clone()));
         let mut seen = std::collections::HashSet::new();

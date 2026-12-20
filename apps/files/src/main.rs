@@ -18,6 +18,8 @@ mod tags;
 mod tray;
 mod ui;
 mod usage;
+mod vault;
+mod vaults;
 mod workspaces;
 mod zips;
 
@@ -57,6 +59,9 @@ impl Entry {
     }
 
     fn kind_of(path: &Path, is_dir: bool) -> String {
+        if is_dir && vaults::named(path) {
+            return tr("Vault", "Bóveda").into();
+        }
         if is_dir {
             return tr("Folder", "Carpeta").into();
         }
@@ -74,7 +79,7 @@ impl Entry {
 
     fn icon_of(path: &Path, is_dir: bool) -> Icon {
         if is_dir {
-            return Icon::Folder;
+            return if vaults::named(path) { Icon::Vault } else { Icon::Folder };
         }
         let ext = path.extension().unwrap_or_default();
         let (r, g, b): (u8, u8, u8) = match ext.to_string_lossy().to_lowercase().as_str() {
@@ -247,8 +252,8 @@ fn title(path: &Path) -> String {
             return tr(id, spanish).to_owned();
         }
     }
-    path.file_name()
-        .unwrap_or(path.as_os_str())
+    let name = if vaults::named(path) && path.is_dir() { path.file_stem() } else { path.file_name() };
+    name.unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned()
 }
@@ -292,6 +297,10 @@ enum Dialog {
     Hash(PathBuf, Arc<Hashing>, String),
     /// The text of a problem report, shown before anything is sent.
     Report(String),
+    /// Name, password, repeated, and what was wrong.
+    NewVault(String, String, String, Option<String>),
+    /// The folder to enter, the password typed and what was wrong.
+    Unlock(PathBuf, String, Option<String>),
 }
 
 #[derive(Default)]
@@ -553,6 +562,11 @@ enum Action {
     /// Put what is selected in the recycle bin back.
     Restore,
     EmptyTrash,
+    NewVault,
+    /// Forget the password of the vault that holds the current folder.
+    LockVault,
+    /// Ask (or stop asking) for the password to enter a folder of a vault.
+    AskAgain(PathBuf, bool),
 }
 
 /// The state of one pane of the split view. The active pane's lives in the fields of `App`;
@@ -631,6 +645,8 @@ struct App {
     recents: Arc<std::sync::Mutex<Vec<(PathBuf, SystemTime)>>>,
     /// What is in the recycle bin, to restore or delete it.
     trash: Arc<std::sync::Mutex<recycle::Items>>,
+    /// Unlocked in this window, by their folder.
+    vaults: std::collections::HashMap<PathBuf, vaults::Unlocked>,
     focus_address: bool,
     search: String,
     /// Text inputs are brought up to date when drawing.
@@ -884,7 +900,7 @@ fn favorite(path: &Path) -> (Icon, String) {
         // The personal folder is named as it is on disk.
         Some(k) if k.2.is_empty() => (Icon::Symbol(k.0), title(path)),
         Some(k) => (Icon::Symbol(k.0), tr(k.1.0, k.1.1).to_owned()),
-        None => (Icon::Folder, title(path)),
+        None => (Entry::icon_of(path, true), title(path)),
     }
 }
 
@@ -926,6 +942,7 @@ impl App {
             volumes: Arc::default(),
             recents: Arc::default(),
             trash: Arc::default(),
+            vaults: Default::default(),
             focus_address: false,
             search: String::new(),
             address_stale: true,
@@ -1378,7 +1395,7 @@ impl App {
             return;
         }
         self.shell_for = targets.clone();
-        let real = targets.first().is_some_and(|p| zips::split(p).is_none());
+        let real = targets.first().is_some_and(|p| zips::split(p).is_none() && vaults::split(p).is_none());
         self.shell = if real { shellmenu::ShellMenu::new(&targets) } else { None };
         self.shell_items = self.shell.as_ref().map(shellmenu::ShellMenu::entries).unwrap_or_default();
     }
@@ -1464,6 +1481,12 @@ impl App {
         let disks = self.volumes.clone();
         let recents = self.recents.clone();
         let bin = self.trash.clone();
+        if let Some((root, inner)) = vaults::split(&dir) {
+            // It is all in memory: no thread needed.
+            let _ = tx.send(self.vault_list(&dir, &root, &inner));
+            self.wake.ping();
+            return;
+        }
         if !is_virtual(&dir) {
             // Apart from the listing: the folder shows without waiting for Git.
             let (cache, dir, wake) = (self.git.clone(), dir.clone(), self.wake.clone());
@@ -1582,11 +1605,19 @@ impl App {
 
     fn navigate(&mut self, path: PathBuf) {
         // The path of a file typed in the address bar opens it; an archive is browsed as a folder.
-        if path.is_file() && zips::split(&path).is_none() {
+        let vaulted = vaults::split(&path).is_some();
+        if !vaulted && path.is_file() && zips::split(&path).is_none() {
             return self.open(path);
         }
+        // A locked vault asks first: the window stays where it is until the password is right.
+        if let Some((root, inner)) = vaults::split(&path)
+            && self.vault_needs_password(&root, &inner)
+        {
+            self.dialog = Some(Dialog::Unlock(path, String::new(), None));
+            return;
+        }
         // shortcut: this check still waits for the disk; remove it if it bothers on slow networks.
-        if !is_virtual(&path) && !path.is_dir() && zips::split(&path).is_none() {
+        if !vaulted && !is_virtual(&path) && !path.is_dir() && zips::split(&path).is_none() {
             self.error = Some(trf!("The folder does not exist: {}", "No existe la carpeta: {}", path.display()));
             return;
         }
@@ -1616,6 +1647,17 @@ impl App {
     }
 
     fn open(&mut self, path: PathBuf) {
+        if vaults::split(&path).is_some_and(|(_, inner)| !inner.is_empty()) {
+            if self.entries.iter().any(|e| e.path == path && e.is_dir) {
+                return self.navigate(path);
+            }
+            let extractor = self.extractor();
+            return self.spawn_job(move |_| match extractor.extract(&path) {
+                Some(Ok(file)) => Done { open: vec![file], ..Done::default() },
+                Some(Err(e)) => Done { errors: vec![e.to_string()], ..Done::default() },
+                None => Done::default(),
+            });
+        }
         let inside = zips::split(&path).is_some_and(|(_, inner)| !inner.as_os_str().is_empty());
         let folder = if inside {
             self.entries.iter().any(|e| e.path == path && e.is_dir)
@@ -1660,7 +1702,13 @@ impl App {
 
     /// Asks for confirmation if some name already exists at the destination.
     fn transfer_to(&mut self, sources: Vec<PathBuf>, dir: PathBuf, cut: bool) {
-        if self.job.is_some() || sources.is_empty() || self.read_only(&dir) {
+        if self.job.is_some() || sources.is_empty() {
+            return;
+        }
+        if let Some((root, inner)) = vaults::split(&dir) {
+            return self.vault_receive(sources, root, inner, cut);
+        }
+        if self.read_only(&dir) {
             return;
         }
         let clashes = sources.iter().filter(|s| ops::conflict(s, &dir).is_some()).count();
@@ -1673,6 +1721,7 @@ impl App {
 
     /// Copy and move run on a thread so the window does not freeze.
     fn run_transfer(&mut self, sources: Vec<PathBuf>, dir: PathBuf, cut: bool, policy: Policy) {
+        let extractor = self.extractor();
         self.spawn_job(move |progress| {
             progress.say(if cut { tr("Moving", "Moviendo") } else { tr("Copying", "Copiando") });
             for src in &sources {
@@ -1686,7 +1735,16 @@ impl App {
                 // What comes from a ZIP is extracted and copied: it is never "moved".
                 let zipped = zips::split(original)
                     .is_some_and(|(_, inner)| !inner.as_os_str().is_empty());
-                let (src, cut) = if zipped {
+                // Out of a vault a decrypted copy is made, and the vault keeps its own.
+                let (src, cut) = if let Some(copy) = extractor.extract(original) {
+                    match copy {
+                        Ok(copy) => (&copy.clone(), false),
+                        Err(e) => {
+                            done.errors.push(format!("{}: {e}", title(original)));
+                            continue;
+                        }
+                    }
+                } else if zipped {
                     match zips::extract_temp(original) {
                         Ok(extracted) => (&extracted.clone(), false),
                         Err(e) => {
@@ -1807,11 +1865,25 @@ impl App {
     }
 
     fn rename_to(&mut self, path: PathBuf, name: &str) {
+        if let Some((root, inner)) = vaults::split(&path).filter(|(_, inner)| !inner.is_empty()) {
+            return self.vault_rename(root, inner, name);
+        }
         // shortcut: any running job blocks renaming a folder, not only one copying into it; refining it needs the job's destination.
         if self.job.is_some() && path.is_dir() {
             self.dialog = Some(Dialog::Message(tr("A copy is in progress: wait for it to finish before renaming a folder.", "Hay una copia en curso: para renombrar una carpeta hay que esperar a que termine.").into()));
             return;
         }
+        let mut name = name.to_owned();
+        if vaults::named(&path) && path.is_dir() {
+            // The extension is hidden, so it is not typed; and an open vault holds its folder.
+            if !vaults::named(Path::new(&name)) {
+                name = format!("{name}.{}", vaults::EXTENSION);
+            }
+            if self.vaults.contains_key(&path) {
+                self.vault_lock(vec![path.clone()]);
+            }
+        }
+        let name = name.as_str();
         let result = ops::rename(&path, name);
         if result.is_ok() {
             self.tags.moved(&path, &path.with_file_name(name));
@@ -1852,7 +1924,13 @@ impl App {
         let (path, wake) = (path.clone(), self.wake.clone());
         let (tx, rx) = mpsc::channel();
         let target = path.clone();
+        let extractor = self.extractor();
         std::thread::spawn(move || {
+            // What is in a vault is previewed from a temporary copy, deleted when it locks.
+            let target = match extractor.extract(&target) {
+                Some(Ok(copy)) => copy,
+                _ => target,
+            };
             let _ = tx.send(extras::preview(&target, &wake));
             wake.ping();
         });
@@ -1956,6 +2034,10 @@ impl App {
         if is_trash(&self.dir()) && !self.allowed_in_trash(&action) {
             return;
         }
+        let vaulted = vaults::split(&self.dir());
+        if vaulted.is_some() && !self.allowed_in_vault(&action) {
+            return;
+        }
         let changes = matches!(
             action,
             Action::Cut
@@ -1972,6 +2054,13 @@ impl App {
         }
         match action {
             Action::Go(path) => self.navigate(path),
+            Action::NewVault => self.dialog = Some(Dialog::NewVault(String::new(), String::new(), String::new(), None)),
+            Action::LockVault => {
+                if let Some((root, _)) = vaulted {
+                    self.vault_lock(vec![root]);
+                }
+            }
+            Action::AskAgain(folder, ask) => self.vault_ask(&folder, ask),
             Action::Activate(path) => self.open(path),
             Action::Back | Action::Forward => {
                 let tab = &mut self.tabs[self.current];
@@ -2210,7 +2299,20 @@ impl App {
                 let targets = self.targets();
                 if !targets.is_empty() {
                     let cut = matches!(action, Action::Cut);
-                    if zips::split(&self.dir()).is_some() {
+                    if vaulted.is_some() {
+                        let extractor = self.extractor();
+                        self.spawn_job(move |_| {
+                            let mut done = Done::default();
+                            for target in &targets {
+                                match extractor.extract(target) {
+                                    Some(Ok(file)) => done.clipboard.push(file),
+                                    Some(Err(e)) => done.errors.push(e.to_string()),
+                                    None => {}
+                                }
+                            }
+                            done
+                        });
+                    } else if zips::split(&self.dir()).is_some() {
                         // The clipboard needs real files: they are extracted first.
                         self.spawn_job(move |_| {
                             let mut done = Done::default();
@@ -2366,7 +2468,7 @@ impl App {
                 let targets = self.targets();
                 if let [one] = targets.as_slice() {
                     self.dialog = Some(Dialog::Rename(one.clone(), title(one)));
-                } else if !targets.is_empty() {
+                } else if !targets.is_empty() && vaulted.is_none() {
                     self.dialog = Some(Dialog::BulkRename(targets, "{name}".to_owned()));
                 }
             }
@@ -2504,9 +2606,15 @@ impl App {
             _ => {}
         }
         if !accept {
+            // Without the password there is nothing to see there.
+            if matches!(&dialog, Dialog::Unlock(target, ..) if *target == self.dir()) {
+                self.apply(Action::Back);
+            }
             return;
         }
         match dialog {
+            Dialog::NewVault(name, password, repeat, _) => self.vault_create(name, password, repeat),
+            Dialog::Unlock(target, password, _) => self.vault_unlock(target, password),
             Dialog::Rename(path, name) => self.rename_to(path, &name),
             Dialog::Report(text) => {
                 // The whole report goes by the clipboard (the address of the form has a limit) and the form opens.
@@ -2531,9 +2639,20 @@ impl App {
             }
             Dialog::NewFolder(name) => {
                 let dir = self.dir();
-                self.report(ops::new_folder(&dir, &name));
+                match vaults::split(&dir) {
+                    Some((root, inner)) => self.vault_new_folder(root, inner, &name),
+                    None => self.report(ops::new_folder(&dir, &name)),
+                }
             }
             Dialog::Delete(paths) => {
+                if let Some((root, _)) = vaults::split(&self.dir()) {
+                    return self.vault_delete(root, &paths);
+                }
+                // An open vault holds its folder.
+                let open: Vec<PathBuf> = paths.iter().filter(|p| self.vaults.contains_key(*p)).cloned().collect();
+                if !open.is_empty() {
+                    self.vault_lock(open);
+                }
                 self.finish_delete(); // in case another was still leaving
                 self.leaving = Some((paths, Instant::now()));
             }
@@ -2792,6 +2911,7 @@ fn main() {
     ui::run(false);
     // What was extracted from ZIPs to open or copy.
     let _ = fs::remove_dir_all(zips::temp_root());
+    let _ = fs::remove_dir_all(vaults::temp_root());
 }
 
 #[cfg(test)]

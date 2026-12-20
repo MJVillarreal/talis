@@ -518,6 +518,8 @@ pub fn lucide(icon: Lucide, size: f32) -> gpui::Div {
 #[derive(Clone, Copy)]
 pub enum Icon {
     Folder,
+    /// An encrypted folder: with a padlock.
+    Vault,
     /// Page with a stripe of the file type color.
     File(u32),
     Drive,
@@ -573,6 +575,37 @@ fn draw_icon(icon: Icon, size: f32, accent: u32, fade: Option<u32>) -> AnyElemen
             .child(block(1.0, 2.5, 7.5, 5.0, 1.8, 0x3896d6))
             .child(block(1.0, 4.0, 16.0, 11.5, 2.4, 0x3896d6))
             .child(block(1.0, 6.0, 16.0, 10.0, 2.4, 0x69c2f6))
+            .into_any_element(),
+        Icon::Vault => base
+            .child(block(1.0, 2.5, 7.5, 5.0, 1.8, 0x3896d6))
+            .child(block(1.0, 4.0, 16.0, 11.5, 2.4, 0x3896d6))
+            .child(block(1.0, 6.0, 16.0, 10.0, 2.4, 0x69c2f6))
+            // The padlock is one vector drawing: separate blocks snap to pixels one by one and lose their shape when small.
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let at = |x: f32, y: f32| bounds.origin + point(px(x * k), px(y * k));
+                        let mut shackle = PathBuilder::stroke(px(1.4 * k));
+                        shackle.move_to(at(7.0, 10.5));
+                        shackle.line_to(at(7.0, 9.5));
+                        shackle.curve_to(at(9.0, 7.5), at(7.0, 7.5));
+                        shackle.curve_to(at(11.0, 9.5), at(11.0, 7.5));
+                        shackle.line_to(at(11.0, 10.5));
+                        let mut body = PathBuilder::fill();
+                        body.move_to(at(5.5, 10.0));
+                        for (x, y) in [(12.5, 10.0), (12.5, 14.5), (5.5, 14.5)] {
+                            body.line_to(at(x, y));
+                        }
+                        body.close();
+                        for path in [shackle.build(), body.build()].into_iter().flatten() {
+                            window.paint_path(path, rgb(mix(0x123f63)));
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
             .into_any_element(),
         Icon::File(band) => {
             // Sheet with the top right corner folded.
