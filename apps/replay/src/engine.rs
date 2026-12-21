@@ -10,10 +10,8 @@ use std::{
 };
 
 use talis_shared::log;
-use talis_shared::trf;
 use windows::core::{GUID, Interface, Result};
 use windows::Win32::{
-    Devices::Display::*,
     Foundation::*,
     Graphics::{Direct3D::*, Direct3D10::ID3D10Multithread, Direct3D11::*, Dxgi::Common::*, Dxgi::*},
     Media::MediaFoundation::*,
@@ -189,17 +187,7 @@ fn trim(ring: &mut VecDeque<Packet>, keep: i64) {
     }
 }
 
-/// A monitor that can be recorded.
-pub struct Screen {
-    /// What Windows calls it, such as \\.\DISPLAY1.
-    pub name: String,
-    /// What the monitor calls itself; empty on some built in panels.
-    pub title: String,
-    pub width: u32,
-    pub height: u32,
-    /// The one at 0, 0.
-    pub main: bool,
-}
+pub use talis_shared::screens::{Screen, labels};
 
 unsafe fn outputs() -> Result<Vec<(IDXGIAdapter1, IDXGIOutput1, DXGI_OUTPUT_DESC)>> {
     unsafe {
@@ -230,7 +218,7 @@ fn screen(desc: &DXGI_OUTPUT_DESC) -> Screen {
 pub fn screens() -> Vec<Screen> {
     unsafe {
         let mut found: Vec<Screen> = outputs().map(|all| all.iter().map(|o| screen(&o.2)).collect()).unwrap_or_default();
-        for (name, title) in titles() {
+        for (name, title) in talis_shared::screens::titles() {
             if let Some(screen) = found.iter_mut().find(|s| s.name == name) {
                 screen.title = title;
             }
@@ -317,54 +305,6 @@ unsafe fn device(adapter: &IDXGIAdapter1) -> Result<(ID3D11Device, ID3D11DeviceC
         let _ = device.cast::<ID3D10Multithread>()?.SetMultithreadProtected(true);
         Ok((device, context))
     }
-}
-
-/// The names monitors give themselves, by what Windows calls their output.
-unsafe fn titles() -> Vec<(String, String)> {
-    let text = |wide: &[u16]| String::from_utf16_lossy(&wide[..wide.iter().position(|&c| c == 0).unwrap_or(wide.len())]);
-    unsafe {
-        let (mut paths, mut modes) = (0, 0);
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes).is_err() {
-            return Vec::new();
-        }
-        let mut path = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
-        let mut mode = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
-        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut paths, path.as_mut_ptr(), &mut modes, mode.as_mut_ptr(), None).is_err() {
-            return Vec::new();
-        }
-        path.truncate(paths as usize);
-        path.iter()
-            .filter_map(|path| {
-                let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
-                    header: DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32, adapterId: path.sourceInfo.adapterId, id: path.sourceInfo.id },
-                    ..Default::default()
-                };
-                let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME {
-                    header: DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, size: size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32, adapterId: path.targetInfo.adapterId, id: path.targetInfo.id },
-                    ..Default::default()
-                };
-                (DisplayConfigGetDeviceInfo(&mut source.header) == 0 && DisplayConfigGetDeviceInfo(&mut target.header) == 0)
-                    .then(|| (text(&source.viewGdiDeviceName), text(&target.monitorFriendlyDeviceName)))
-            })
-            .collect()
-    }
-}
-
-/// How each monitor is listed: its own name, or its number without one, or with a twin.
-pub fn labels(screens: &[Screen]) -> Vec<String> {
-    screens
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let numbered = trf!("Screen {}", "Pantalla {}", i + 1);
-            let name = match s.title.as_str() {
-                "" => numbered,
-                title if screens.iter().filter(|other| other.title == title).count() > 1 => format!("{title}, {}", numbered.to_lowercase()),
-                title => title.to_owned(),
-            };
-            format!("{name} ({} x {})", s.width, s.height)
-        })
-        .collect()
 }
 
 /// The chosen monitor, or the main one when none was chosen or the chosen one is not there.
@@ -878,19 +818,5 @@ mod tests {
         trim(&mut ring, 30);
         assert!(ring[0].key);
         assert_eq!(ring[0].time, 60);
-    }
-}
-
-#[cfg(test)]
-mod label_tests {
-    use super::*;
-
-    #[test]
-    fn monitors_go_by_their_name_and_twins_get_a_number() {
-        let screen = |title: &str| Screen { name: String::new(), title: title.into(), width: 2, height: 1, main: false };
-        let found = labels(&[screen("LG"), screen(""), screen("Dell"), screen("Dell")]);
-        assert_eq!(found[0], "LG (2 x 1)");
-        assert!(found[1].ends_with(" 2 (2 x 1)"));
-        assert!(found[2].starts_with("Dell, ") && found[2] != found[3]);
     }
 }
