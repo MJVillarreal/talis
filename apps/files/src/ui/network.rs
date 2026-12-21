@@ -42,25 +42,29 @@ impl Explorer {
     pub(super) fn connect_network(&mut self, cx: &mut Context<Self>) {
         let Some(net) = self.net.as_mut().filter(|n| !n.busy) else { return };
         let typed = self.net_server.read(cx).value().to_string();
-        let remote = match network::detect(&typed) {
-            Some(network::Kind::Share) => network::share_path(&typed),
-            Some(network::Kind::WebDav) => network::webdav_path(&typed, None),
-            Some(network::Kind::Sftp) => {
-                net.error = Some(tr("SFTP is not supported yet.", "SFTP todavía no está disponible.").to_owned());
-                return;
-            }
-            None => {
-                net.error = Some(tr(r"Write it as \\server\folder or as a web address (https://...).", r"Escribila como \\servidor\carpeta o como dirección web (https://...).").to_owned());
-                return;
-            }
-        };
         let (user, password) = match net.account {
             true => (self.net_user.read(cx).value().trim().to_owned(), self.net_pass.read(cx).value().to_string()),
             false => (String::new(), String::new()),
         };
-        let Some(letter) = net.letter.or_else(|| network::free_letters().last().copied()) else {
-            net.error = Some(tr("There is no drive letter left.", "No queda ninguna letra de unidad.").to_owned());
+        let Some(kind) = network::detect(&typed) else {
+            net.error = Some(match cfg!(windows) {
+                true => tr(r"Write it as \\server\folder or as a web address (https://...).", r"Escribila como \\servidor\carpeta o como dirección web (https://...).").to_owned(),
+                false => tr("Write it as smb://server/folder, sftp://server or as a web address (https://...).", "Escribila como smb://servidor/carpeta, sftp://servidor o como dirección web (https://...).").to_owned(),
+            });
             return;
+        };
+        let Some(remote) = network::address(&typed, kind, &user, &password) else {
+            net.error = Some(tr("SFTP is not supported yet.", "SFTP todavía no está disponible.").to_owned());
+            return;
+        };
+        // Linux has no drive letters: the mount is a folder.
+        let letter = match net.letter.or_else(|| network::free_letters().last().copied()) {
+            Some(letter) => letter,
+            None if cfg!(windows) => {
+                net.error = Some(tr("There is no drive letter left.", "No queda ninguna letra de unidad.").to_owned());
+                return;
+            }
+            None => 'Z',
         };
         let remember = net.remember && net.account;
         (net.busy, net.error) = (true, None);
@@ -69,9 +73,9 @@ impl Explorer {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(()) => {
+                    Ok(folder) => {
                         this.close_network();
-                        this.act(Action::Go(PathBuf::from(format!("{letter}:\\"))), cx);
+                        this.act(Action::Go(folder), cx);
                     }
                     Err((why, wrong_account)) => {
                         if let Some(net) = &mut this.net {
@@ -117,7 +121,7 @@ impl Explorer {
         let (badge_icon, badge) = match kind {
             Some(network::Kind::Share) => (Lucide::FolderSymlink, tr("Shared folder", "Carpeta compartida")),
             Some(network::Kind::WebDav) => (Lucide::Globe, "WebDAV"),
-            Some(network::Kind::Sftp) => (Lucide::TriangleAlert, "SFTP"),
+            Some(network::Kind::Sftp) => (if cfg!(windows) { Lucide::TriangleAlert } else { Lucide::Server }, "SFTP"),
             None => (Lucide::Network, tr("Address", "Dirección")),
         };
         let address = div()
@@ -131,7 +135,7 @@ impl Explorer {
             .child(lucide(badge_icon, 16.0).text_color(rgb(if kind.is_some() { p.accent_text } else { p.dim })))
             .child(div().flex_1().min_w_0().child(talis_shared::controls::field(&self.net_server)))
             .child(div().flex_none().text_size(px(11.5)).text_color(rgb(p.dim)).child(badge));
-        self.net_server.update(cx, |s, cx| s.set_placeholder(tr(r"\\server\folder or https://cloud.example.com/dav", r"\\servidor\carpeta o https://nube.ejemplo.com/dav"), window, cx));
+        self.net_server.update(cx, |s, cx| s.set_placeholder(if cfg!(windows) { tr(r"\\server\folder or https://cloud.example.com/dav", r"\\servidor\carpeta o https://nube.ejemplo.com/dav") } else { tr("smb://server/folder, sftp://host or https://cloud.example.com/dav", "smb://servidor/carpeta, sftp://host o https://nube.ejemplo.com/dav") }, window, cx));
         let link = |id: &'static str, text: String| div().id(id).role(Role::Button).aria_label(text.clone()).text_size(px(12.5)).text_color(rgb(p.accent_text)).hover(|s| s.opacity(0.75)).cursor_pointer().child(text);
         let mut body = div().flex().flex_col().gap(px(10.0)).child(address);
         if account {
@@ -179,19 +183,21 @@ impl Explorer {
         }
         let mut options = div().flex().items_center().gap(px(16.0));
         // The same link goes and comes back.
-        let (text, id) = if account { (tr("Use my Windows account", "Usar mi cuenta de Windows"), "net-session") } else { (tr("Use another account", "Usar otra cuenta"), "net-account") };
+        let (text, id) = if account { (if cfg!(windows) { tr("Use my Windows account", "Usar mi cuenta de Windows") } else { tr("Connect without an account", "Conectar sin cuenta") }, "net-session") } else { (tr("Use another account", "Usar otra cuenta"), "net-account") };
         options = options.child(link(id, text.to_owned()).on_click(cx.listener(move |this, _, _, cx| {
             if let Some(net) = &mut this.net {
                 (net.account, net.error) = (!account, None);
             }
             cx.notify();
         })));
-        options = options.child(link("net-letter", crate::trf!("Will be drive {}:", "Será la unidad {}:", letter)).on_click(cx.listener(|this, _, _, cx| {
-            if let Some(net) = &mut this.net {
-                net.letters_open = !net.letters_open;
-            }
-            cx.notify();
-        })));
+        if cfg!(windows) {
+            options = options.child(link("net-letter", crate::trf!("Will be drive {}:", "Será la unidad {}:", letter)).on_click(cx.listener(|this, _, _, cx| {
+                if let Some(net) = &mut this.net {
+                    net.letters_open = !net.letters_open;
+                }
+                cx.notify();
+            })));
+        }
         body = body.child(options);
         if letters_open {
             let mut letters = div().flex().flex_wrap().gap(px(2.0));
