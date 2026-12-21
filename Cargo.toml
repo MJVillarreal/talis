@@ -10,10 +10,15 @@ gpui = "0.3.0"
 gpui-component = "1.0.0"
 # The icons the library draws itself (the submenu chevron, etc.).
 gpui-kit-assets = "1.0.0"
-gpui_platform = "0.3.0"
+# The Linux window backends; Windows ignores them.
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 lucide-icons = "1.91.0"
 serde_json = "1"
 sha2 = "0.11"
 
 [profile.release]
 strip = true
+
+# gpui-component with the window shadow turned off on Linux (see vendor/gpui-component/src/window_border.rs).
+[patch.crates-io]
+gpui-component = { path = "vendor/gpui-component" }

@@ -1,10 +1,11 @@
-# MinGW (w64devkit) provides dlltool and windres for the GNU toolchain.
-[build]
+# Windows builds with MinGW (w64devkit), which provides dlltool and windres for the GNU toolchain.
+# These apply only when building for Windows: Linux needs none of it.
+[target.x86_64-pc-windows-gnu]
 rustflags = ["-Cdlltool=C:/Users/Juani/w64devkit/bin/dlltool.exe"]
 
 [env]
-# Precompiled GPUI shaders (see build/shaders.py).
+# Precompiled GPUI shaders for Windows' Direct3D (see build/shaders.py); Linux draws with Vulkan and ignores them.
 GPUI_SHADERS_DIR = { value = "build/shaders", relative = true }
-# Empty libgcc_eh.a: the linker asks for it and w64devkit does not ship it.
+# Empty libgcc_eh.a: the Windows linker asks for it and w64devkit does not ship it.
 LIBRARY_PATH = { value = "build/lib", relative = true }
 RC_x86_64_pc_windows_gnu = "C:/Users/Juani/w64devkit/bin/windres.exe"
