@@ -1,11 +1,11 @@
 //! Talis: one portable window that installs and updates the programs of the suite, and replaces itself.
 
-// No console window.
+// No console window (on Windows).
 #![windows_subsystem = "windows"]
 
+use talis_shared::window::WindowArea as _;
 use std::{
     fs, io,
-    os::windows::process::CommandExt as _,
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, atomic::{AtomicU8, Ordering::Relaxed}},
@@ -24,6 +24,11 @@ use talis_shared::{
     update::{self, Release, Source},
 };
 
+/// What a file is called on each system: the installer on Windows, the program itself on Linux.
+const fn named(windows: &'static str, linux: &'static str) -> &'static str {
+    if cfg!(windows) { windows } else { linux }
+}
+
 struct Program {
     /// The start of its release tags.
     app: &'static str,
@@ -37,13 +42,13 @@ struct Program {
 
 /// A new program of the suite is added here, and a new version of this one published.
 const CATALOG: &[Program] = &[
-    Program { app: "files", name: "Talis Files", setup: "TalisFiles-Setup.exe", exe: "talis-files.exe", icon: Lucide::FolderOpen, about: ("File explorer with tabs, previews and a launcher", "Explorador con pestañas, vistas previas y launcher") },
-    Program { app: "shot", name: "Talis Shot", setup: "TalisShot-Setup.exe", exe: "talis-shot.exe", icon: Lucide::Crop, about: ("Screenshots you can draw on", "Capturas de pantalla para dibujar encima") },
-    Program { app: "replay", name: "Talis Replay", setup: "TalisReplay-Setup.exe", exe: "talis-replay.exe", icon: Lucide::Rewind, about: ("Saves what just happened on screen", "Guarda lo que acaba de pasar en la pantalla") },
-    Program { app: "notes", name: "Talis Notes", setup: "TalisNotes-Setup.exe", exe: "talis-notes.exe", icon: Lucide::NotebookPen, about: ("Notes in markdown and plain text", "Notas en markdown y texto plano") },
+    Program { app: "files", name: "Talis Files", setup: named("TalisFiles-Setup.exe", "TalisFiles-linux-x86_64"), exe: named("talis-files.exe", "talis-files"), icon: Lucide::FolderOpen, about: ("File explorer with tabs, previews and a launcher", "Explorador con pestañas, vistas previas y launcher") },
+    Program { app: "shot", name: "Talis Shot", setup: named("TalisShot-Setup.exe", "TalisShot-linux-x86_64"), exe: named("talis-shot.exe", "talis-shot"), icon: Lucide::Crop, about: ("Screenshots you can draw on", "Capturas de pantalla para dibujar encima") },
+    Program { app: "replay", name: "Talis Replay", setup: named("TalisReplay-Setup.exe", "TalisReplay-linux-x86_64"), exe: named("talis-replay.exe", "talis-replay"), icon: Lucide::Rewind, about: ("Saves what just happened on screen", "Guarda lo que acaba de pasar en la pantalla") },
+    Program { app: "notes", name: "Talis Notes", setup: named("TalisNotes-Setup.exe", "TalisNotes-linux-x86_64"), exe: named("talis-notes.exe", "talis-notes"), icon: Lucide::NotebookPen, about: ("Notes in markdown and plain text", "Notas en markdown y texto plano") },
 ];
 
-const ME: Source = Source { app: "hub", asset: "Talis.exe", version: env!("CARGO_PKG_VERSION") };
+const ME: Source = Source { app: "hub", asset: named("Talis.exe", "Talis-linux-x86_64"), version: env!("CARGO_PKG_VERSION") };
 
 /// Where the progress goes past the download: it is being installed.
 const INSTALLING: u8 = 101;
@@ -70,8 +75,17 @@ fn status(installed: Option<&str>, latest: Option<&str>) -> Status {
     }
 }
 
-/// The installed version, from "Installed apps", if the program is really there.
+/// The installed version, from the file its installer left, if the program is really there.
+#[cfg(not(windows))]
 fn installed(program: &Program) -> Option<String> {
+    let dir = install_dir(program.name).ok().filter(|dir| dir.join(program.exe).is_file())?;
+    talis_shared::install::installed_version(&dir).filter(|v| update::numbers(v).is_some())
+}
+
+/// The installed version, from "Installed apps", if the program is really there.
+#[cfg(windows)]
+fn installed(program: &Program) -> Option<String> {
+    use std::os::windows::process::CommandExt as _;
     install_dir(program.name).ok().filter(|dir| dir.join(program.exe).is_file())?;
     let key = format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{}", program.name);
     let out = Command::new("reg.exe").args(["query", &key, "/v", "DisplayVersion"]).creation_flags(0x0800_0000).output().ok()?;
@@ -88,8 +102,11 @@ fn install(release: &Release, fresh: bool, progress: &AtomicU8) -> io::Result<()
     let done = update::download(release, &dir, |p| progress.store(p, Relaxed)).and_then(|file| {
         progress.store(INSTALLING, Relaxed);
         let mut command = Command::new(file);
-        if !fresh {
-            command.arg("--update");
+        match (fresh, cfg!(windows)) {
+            (false, _) => drop(command.arg("--update")),
+            // Windows opens its installer by the file's name; here it is asked for.
+            (true, false) => drop(command.arg("--setup")),
+            (true, true) => {}
         }
         match command.status()?.success() {
             true => Ok(()),
@@ -399,13 +416,13 @@ impl Render for Hub {
         let animated = theme::animations_enabled();
 
         let control = |id: &'static str, icon: Lucide, name: &'static str, area: WindowControlArea| {
-            lucide(icon, 17.5).id(id).role(Role::Button).aria_label(name).flex().items_center().justify_center().w(px(46.0)).h(px(40.0)).window_control_area(area)
+            lucide(icon, 17.5).id(id).role(Role::Button).aria_label(name).flex().items_center().justify_center().w(px(46.0)).h(px(40.0)).window_area(area)
         };
         let top = div()
             .flex()
             .flex_none()
             .h(px(40.0))
-            .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
+            .child(div().flex_1().h_full().window_area(WindowControlArea::Drag))
             .child(control("min", Lucide::Minus, tr("Minimize", "Minimizar"), WindowControlArea::Min).hover(|s| s.bg(rgb(p.hover))))
             .child(control("close", Lucide::X, tr("Close", "Cerrar"), WindowControlArea::Close).hover(|s| s.bg(rgb(p.danger_fill)).text_color(rgb(p.on_accent))));
 
@@ -471,6 +488,7 @@ impl Render for Hub {
 }
 
 fn main() {
+    talis_shared::gpu::lean_vulkan();
     // What the previous version left behind when it replaced itself.
     if let Ok(me) = std::env::current_exe() {
         let _ = fs::remove_file(me.with_extension("old"));
@@ -479,6 +497,9 @@ fn main() {
         theme::load_fonts(cx);
         talis_shared::memory::give_back_when_minimized();
         let options = WindowOptions {
+            window_decorations: talis_shared::window::decorations(),
+            #[cfg(not(windows))]
+            app_id: Some("talis-hub".into()),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(520.0), px(500.0)), cx))),
             titlebar: Some(TitlebarOptions { title: Some("Talis".into()), appears_transparent: true, ..Default::default() }),
             is_resizable: false,
@@ -500,7 +521,7 @@ fn main() {
             view.read(cx).focus.clone().focus(window, cx);
             let closing = view.downgrade();
             // Closing while something installs would leave it halfway.
-            window.on_window_should_close(cx, move |_, cx| closing.upgrade().is_none_or(|v| matches!(v.read(cx).busy, None | Some(Task::Checking))));
+            talis_shared::window::on_should_close(window, cx, move |_, cx| closing.upgrade().is_none_or(|v| matches!(v.read(cx).busy, None | Some(Task::Checking))));
             view
         })
         .detach();
@@ -532,7 +553,7 @@ mod tests {
     fn replaces_the_file_and_restores_it_if_it_cannot() {
         let dir = std::env::temp_dir().join(format!("talis-swap-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let (me, new) = (dir.join("Talis.exe"), dir.join("new.exe"));
+        let (me, new) = (dir.join("Talis"), dir.join("new"));
         fs::write(&me, "old").unwrap();
         assert!(swap(&new, &me).is_err());
         assert_eq!(fs::read_to_string(&me).unwrap(), "old");
