@@ -33,13 +33,20 @@ fn plasma() -> bool {
 
 /// Gives `action` of `component` exactly these keys, through Plasma's shortcut service.
 fn set_keys(component: &str, action: &str, component_name: &str, action_name: &str, keys: &[i32]) -> bool {
-    let mut args: Vec<String> = ["--user", "call", "org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel", "setShortcut", "asaiu", "4"].map(str::to_owned).to_vec();
-    args.extend([component, action, component_name, action_name].map(str::to_owned));
+    let busctl = |args: Vec<String>| Command::new("busctl").args(["--user", "call", "org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel"]).args(args).stderr(std::process::Stdio::null()).output();
+    let names = [component, action, component_name, action_name].map(str::to_owned);
+    // An action that Plasma does not know yet is refused until it is registered.
+    let mut register = vec!["doRegister".to_owned(), "as".to_owned(), "4".to_owned()];
+    register.extend(names.clone());
+    let _ = busctl(register);
+    let mut args: Vec<String> = ["setShortcut", "asaiu", "4"].map(str::to_owned).to_vec();
+    args.extend(names);
     args.push(keys.len().to_string());
     args.extend(keys.iter().map(i32::to_string));
     // 4: do not load what was saved before.
     args.push("4".to_owned());
-    Command::new("busctl").args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+    // The answer lists the keys it kept: none when it refused.
+    busctl(args).is_ok_and(|out| out.status.success() && (keys.is_empty() || !String::from_utf8_lossy(&out.stdout).trim().starts_with("ai 0")))
 }
 
 /// A shortcut as Plasma lists it.
