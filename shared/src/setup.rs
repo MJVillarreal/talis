@@ -1,6 +1,7 @@
 //! The installer window. It knows nothing about the explorer: each program of the suite uses it by giving it a
 //! `Product` (name, version, icon, options and how to install itself).
 
+use crate::window::WindowArea as _;
 use crate::i18n::{tr, trf};
 use std::{io, time::Duration};
 
@@ -61,11 +62,16 @@ struct Setup {
 }
 
 pub fn run(product: Product) {
-    // Room for the rows beyond the three that fit in the base height.
-    let height = HEIGHT + 80.0 * product.choices.len().saturating_sub(3) as f32;
+    let rows = product.choices.len();
+    // Room for the rows beyond the three that fit in the base height. On Linux the descriptions take two lines, and
+    // the height is what the pieces add up to (head, rows, note, button) with some air.
+    let height = if cfg!(windows) { HEIGHT + 80.0 * rows.saturating_sub(3) as f32 } else { 400.0 + 84.0 * rows as f32 };
     gpui_platform::application().with_assets(gpui_kit_assets::Assets).run(move |cx: &mut App| {
         theme::load_fonts(cx);
         let options = WindowOptions {
+            window_decorations: crate::window::decorations(),
+            #[cfg(not(windows))]
+            app_id: Some(crate::install::app_slug(product.name)),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(WIDTH), px(height)), cx))),
             titlebar: Some(TitlebarOptions { title: Some(trf!("Install {}", "Instalar {}", product.name).into()), appears_transparent: true, ..Default::default() }),
             is_resizable: false,
@@ -76,7 +82,7 @@ pub fn run(product: Product) {
             view.read(cx).focus.clone().focus(window, cx);
             let closing = view.downgrade();
             // Closing halfway would leave the installation incomplete.
-            window.on_window_should_close(cx, move |_, cx| closing.upgrade().is_none_or(|v| v.read(cx).stage != Stage::Working));
+            crate::window::on_should_close(window, cx, move |_, cx| closing.upgrade().is_none_or(|v| v.read(cx).stage != Stage::Working));
             view
         })
         .detach();
@@ -218,9 +224,9 @@ impl Render for Setup {
             .justify_center()
             .w(px(46.0))
             .h(px(40.0))
-            .window_control_area(WindowControlArea::Close)
+            .window_area(WindowControlArea::Close)
             .hover(|s| s.bg(rgb(p.danger_fill)).text_color(rgb(p.on_accent)));
-        let top = div().flex().flex_none().h(px(40.0)).child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag)).child(close);
+        let top = div().flex().flex_none().h(px(40.0)).child(div().flex_1().h_full().window_area(WindowControlArea::Drag)).child(close);
 
         let badge = if self.stage == Stage::Done { Lucide::Check } else { self.product.icon };
         let head = div()
@@ -263,7 +269,10 @@ impl Render for Setup {
             Stage::Done => body
                 .children(self.tip(&p, cx))
                 .child(div().w_full().text_center().font_weight(FontWeight::MEDIUM).text_size(px(16.0)).child(tr("All set", "Todo listo")))
-                .child(note(tr("To remove it: Installed apps in Windows.", "Para quitarlo: Aplicaciones instaladas de Windows."), p.dim)),
+                .child(note(
+                    if cfg!(windows) { tr("To remove it: Installed apps in Windows.", "Para quitarlo: Aplicaciones instaladas de Windows.") } else { tr("To remove it, run the program with --uninstall.", "Para quitarlo: ejecutá el programa con --uninstall.") },
+                    p.dim,
+                )),
             Stage::Failed(why) => body
                 .child(div().w_full().text_center().font_weight(FontWeight::MEDIUM).text_size(px(16.0)).child(tr("Could not install", "No se pudo instalar")))
                 .child(note(why.clone(), p.danger)),
