@@ -1,6 +1,7 @@
 //! The settings window: its own process, so closing it gives all its memory back.
 //! Every change is saved and applied at once.
 
+use talis_shared::window::WindowArea as _;
 use std::os::windows::process::CommandExt as _;
 
 use gpui::{Focusable as _, 
@@ -425,7 +426,7 @@ impl Render for Settings {
             .items_center()
             .h(px(44.0))
             .child(tabs)
-            .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
+            .child(div().flex_1().h_full().window_area(WindowControlArea::Drag))
             // Only the program in the background can install it: without it there is no button.
             .when_some(self.newer.clone().filter(|_| self.recording.is_some()), |d, version| {
                 d.child(
@@ -606,6 +607,7 @@ pub fn run(settings: bool) {
         theme::load_fonts(cx);
         talis_shared::memory::give_back_when_minimized();
         let options = WindowOptions {
+            window_decorations: talis_shared::window::decorations(),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(890.0), px(800.0)), cx))),
             window_min_size: Some(size(px(600.0), px(480.0))),
             titlebar: Some(TitlebarOptions { title: Some(TITLE.into()), appears_transparent: true, ..Default::default() }),

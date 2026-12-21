@@ -11,7 +11,6 @@ use gpui::{
 };
 use gpui::Entity;
 use gpui_component::input::{Input, InputState};
-use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
 
 use crate::theme::{self, Lucide, Palette, lucide};
 
@@ -37,9 +36,7 @@ pub fn animated() -> bool {
     if asked != 0 {
         return asked == 2;
     }
-    let mut on = 1i32;
-    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
-    on != 0
+    crate::theme::animations_enabled()
 }
 
 /// How far along a movement that started at `since` is, from 0 to 1.
@@ -250,6 +247,9 @@ pub fn select_looks(
         .px(px(10.0))
         .rounded(px(theme::round(8.0)))
         .bg(rgb(p.field))
+        // Inside a card of the same color the box would not be seen.
+        .border_1()
+        .border_color(rgb(p.line))
         .hover(move |s| s.bg(rgb(hover)))
         .text_size(px(13.0))
         .text_color(rgb(p.text))
