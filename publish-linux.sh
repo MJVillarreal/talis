@@ -7,10 +7,10 @@ set -eu
 app="${1:?missing program, e.g. files}"
 version="${2:?missing version, e.g. 0.2.0}"
 case "$app" in
-    files) name="Talis Files"; stem=TalisFiles; setup=TalisFiles-Setup.exe ;;
-    shot) name="Talis Shot"; stem=TalisShot; setup=TalisShot-Setup.exe ;;
-    notes) name="Talis Notes"; stem=TalisNotes; setup=TalisNotes-Setup.exe ;;
-    hub) name="Talis"; stem=Talis; setup=Talis.exe ;;
+    files) name="Talis Files"; stem=TalisFiles; slug=talis-files; setup=TalisFiles-Setup.exe ;;
+    shot) name="Talis Shot"; stem=TalisShot; slug=talis-shot; setup=TalisShot-Setup.exe ;;
+    notes) name="Talis Notes"; stem=TalisNotes; slug=talis-notes; setup=TalisNotes-Setup.exe ;;
+    hub) name="Talis"; stem=Talis; slug=talis; setup=Talis.exe ;;
     *) echo "unknown program: $app (replay has no Linux version yet: use publish.sh from Windows)"; exit 1 ;;
 esac
 echo "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "invalid version: $version"; exit 1; }
@@ -26,6 +26,8 @@ previous=$(git tag --list "$app-v*" --sort=-v:refname | head -1)
 
 export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-Cdlltool=/usr/bin/x86_64-w64-mingw32-dlltool" RC_x86_64_pc_windows_gnu=/usr/bin/x86_64-w64-mingw32-windres
+# APPIMAGETOOL: where appimagetool is, to make the AppImage.
+[ -n "${APPIMAGETOOL:-}" ] || { echo "set APPIMAGETOOL to appimagetool-x86_64.AppImage"; exit 1; }
 cargo build --release -p "talis-$app" -p talis-sign
 cargo build --release --target x86_64-pc-windows-gnu -p "talis-$app"
 python3 -I package-linux.py "$app" "$version"
@@ -56,13 +58,13 @@ notes="$changes
 | \`$portable\` | Windows: portable, runs from any folder |
 | \`$stem-linux-x86_64\` | Linux: the program alone (what the updater downloads); \`--setup\` installs it for your user |
 | \`$stem-$version-linux-x86_64.tar.gz\` | Linux: portable, with its icon and entry |
-| \`talis-${app}_${version}_amd64.deb\` | Debian, Ubuntu and derivatives |
+| \`${slug}_${version}_amd64.deb\` | Debian, Ubuntu and derivatives |
 
 SHA-256:
 \`\`\`
-$(cd "$dist" && sha256sum --  $setup $portable $stem-linux-x86_64 $stem-$version-linux-x86_64.tar.gz *_amd64.deb)
+$(cd "$dist" && sha256sum --  $setup $portable $stem-linux-x86_64 $stem-$version-linux-x86_64.tar.gz *_amd64.deb *.rpm *.AppImage)
 \`\`\`"
-(cd "$dist" && for f in $setup $portable $stem-linux-x86_64 $stem-$version-linux-x86_64.tar.gz *_amd64.deb; do sha256sum -- "$f" > "$f.sha256"; done)
+(cd "$dist" && for f in $setup $portable $stem-linux-x86_64 $stem-$version-linux-x86_64.tar.gz *_amd64.deb *.rpm *.AppImage; do sha256sum -- "$f" > "$f.sha256"; done)
 [ -z "$previous" ] || notes="$notes
 
 **Full Changelog**: https://github.com/juanigarciadev/talis/compare/$previous...$app-v$version"

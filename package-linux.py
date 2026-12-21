@@ -6,9 +6,11 @@ Makes, from target/release/talis-<app>:
                                        `./Talis<App>-linux-x86_64 --setup` installs for the current user
   Talis<App>-<version>-linux-x86_64.tar.gz   the portable one: the program, its icon and its entry, to run from any folder
   talis-<app>_<version>_amd64.deb      for Debian, Ubuntu and what comes from them
+  talis-<app>-<version>-1.x86_64.rpm   for Fedora, openSUSE... (needs rpmbuild)
+  Talis<App>-<version>-x86_64.AppImage for any distribution (needs appimagetool: APPIMAGETOOL=/path/to/it)
 It needs nothing but Python and Pillow, and no administrator rights. Every file is then signed by publish-linux.sh.
 """
-import gzip, io, os, shutil, struct, sys, tarfile, time
+import gzip, io, os, shutil, subprocess, sys, tarfile, tempfile, time
 from pathlib import Path
 from PIL import Image
 
@@ -99,8 +101,74 @@ def main():
 
     deb = out / f"{slug}_{version}_amd64.deb"
     deb.write_bytes(b"!<arch>\n" + member("debian-binary", b"2.0\n") + member("control.tar.gz", ctrl) + member("data.tar.gz", data))
+    rpm(app, name, slug, version, summary, exe, png, entry, side, out)
+    appimage(app, name, slug, version, exe, png, entry, out)
     for f in sorted(out.iterdir()):
         print(f"{f.stat().st_size / 1e6:7.1f} MB  {f.name}")
+
+
+def rpm(app, name, slug, version, summary, exe, png, entry, side, out):
+    """The .rpm, with rpmbuild (Fedora, openSUSE...): the program is already built, so it only puts the files in place."""
+    top = Path(tempfile.mkdtemp())
+    stage = top / "stage"
+    for path, data, mode in [(f"usr/bin/talis-{app}", exe, 0o755), (f"usr/share/applications/{slug}.desktop", entry.encode(), 0o644),
+                             (f"usr/share/icons/hicolor/{side}x{side}/apps/{slug}.png", png, 0o644)]:
+        target = stage / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        target.chmod(mode)
+    spec = f"""%global debug_package %{{nil}}
+%define __strip /bin/true
+%define _build_id_links none
+Name: {slug}
+Version: {version}
+Release: 1
+Summary: {summary}
+License: MIT
+URL: https://github.com/juanigarciadev/talis
+AutoReqProv: no
+Requires: libxkbcommon, libxkbcommon-x11, libxcb, vulkan-loader, fontconfig, libwayland-client
+Recommends: {"wl-clipboard" if app == "shot" else "ffmpeg-free" if app == "files" else "libxkbcommon"}
+
+%description
+{summary}. Part of Talis, small and fast desktop programs written in Rust.
+
+%install
+cp -a {stage}/. %{{buildroot}}/
+
+%files
+/usr/bin/talis-{app}
+/usr/share/applications/{slug}.desktop
+/usr/share/icons/hicolor/{side}x{side}/apps/{slug}.png
+"""
+    (top / "p.spec").write_text(spec)
+    subprocess.run(["rpmbuild", "-bb", "--quiet", "--define", f"_topdir {top}", "--define", "_binary_payload w9.gzdio", "--target", "x86_64", str(top / "p.spec")], check=True)
+    for built in (top / "RPMS").rglob("*.rpm"):
+        shutil.copy(built, out / f"{slug}-{version}-1.x86_64.rpm")
+    shutil.rmtree(top)
+
+
+def appimage(app, name, slug, version, exe, png, entry, out):
+    """The AppImage, with appimagetool (set APPIMAGETOOL to where it is): one file that runs on any distribution."""
+    tool = os.environ.get("APPIMAGETOOL")
+    if not tool:
+        print("APPIMAGETOOL is not set: no AppImage")
+        return
+    top = Path(tempfile.mkdtemp())
+    dir = top / f"{slug}.AppDir"
+    (dir / "usr/bin").mkdir(parents=True)
+    binary = dir / "usr/bin" / f"talis-{app}"
+    binary.write_bytes(exe)
+    binary.chmod(0o755)
+    (dir / f"{slug}.png").write_bytes(png)
+    (dir / ".DirIcon").write_bytes(png)
+    (dir / f"{slug}.desktop").write_text(entry)
+    run = dir / "AppRun"
+    run.write_text(f'#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/usr/bin/talis-{app}" "$@"\n')
+    run.chmod(0o755)
+    target = out / f"{name.replace(' ', '')}-{version}-x86_64.AppImage"
+    subprocess.run([tool, "--appimage-extract-and-run", "--no-appstream", str(dir), str(target)], check=True, env={**os.environ, "ARCH": "x86_64"})
+    shutil.rmtree(top)
 
 
 main()
