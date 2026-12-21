@@ -1,4 +1,4 @@
-//! Playing video and sound inside a window, for any program: Windows' media engine does the decoding, the sound
+//! Playing video and sound inside a window, for any program: Windows' media engine (or ffmpeg, elsewhere) does the decoding, the sound
 //! and keeping the two together; its pictures are copied to where the window can draw them. And the bar that
 //! drives it.
 
@@ -20,7 +20,7 @@ use crate::{
 #[path = "player_windows.rs"]
 mod engine;
 #[cfg(not(windows))]
-#[path = "player_none.rs"]
+#[path = "player_ffmpeg.rs"]
 mod engine;
 
 pub use engine::Player;
