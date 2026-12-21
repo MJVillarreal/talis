@@ -369,7 +369,7 @@ pub fn product() -> crate::setup::Product {
     let keys = crate::config::Config::load(&crate::config::file()).0.launcher.shortcut.label();
     let mut choices = vec![
             setup::Choice { icon: Lucide::FolderOpen, title: tr("Default file manager", "Explorador predeterminado").into(), detail: tr("Folders open in Talis Files.", "Las carpetas abren en Talis Files.").into(), on: now.default_explorer },
-            setup::Choice { icon: Lucide::Search, title: LAUNCHER_NAME.into(), detail: trf!("{keys} to open programs and files. Starts with the session.", "{keys} para abrir programas y archivos. Arranca con la sesión.").into(), on: now.launcher },
+            setup::Choice { icon: Lucide::Search, title: LAUNCHER_NAME.into(), detail: trf!("{keys} to open programs and files. Starts with the system.", "{keys} para abrir programas y archivos. Arranca con el sistema.").into(), on: now.launcher },
         ];
     if plasma() {
         choices.push(setup::Choice { icon: Lucide::LayoutGrid, title: tr("Meta key", "Tecla Meta").into(), detail: tr("Opens the launcher instead of the application menu.", "Abre el launcher en vez del menú de aplicaciones.").into(), on: now.windows_key });
