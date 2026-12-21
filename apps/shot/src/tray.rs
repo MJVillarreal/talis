@@ -227,6 +227,8 @@ fn menu(window: HWND) {
     const UPDATE: usize = 2;
     const EXIT: usize = 3;
     const SHORTCUT: usize = 4;
+    const STARTUP: usize = 5;
+    let starts = install::starts_with_windows();
     let newer = NEWER.lock().ok().and_then(|n| n.clone());
     let chosen = unsafe {
         let menu = CreatePopupMenu();
@@ -238,6 +240,7 @@ fn menu(window: HWND) {
             None => tr("Update", "Actualizar").to_owned(),
         };
         AppendMenuW(menu, MF_STRING, SHORTCUT, wide(tr("Change shortcut…", "Cambiar atajo…")).as_ptr());
+        AppendMenuW(menu, MF_STRING | if starts { MF_CHECKED } else { 0 }, STARTUP, wide(tr("Start with Windows", "Arrancar con Windows")).as_ptr());
         AppendMenuW(menu, MF_STRING, UPDATE, wide(&label).as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(menu, MF_STRING, EXIT, wide(tr("Exit", "Salir")).as_ptr());
@@ -256,6 +259,7 @@ fn menu(window: HWND) {
             overlay::capture(false);
         }
         SHORTCUT => shortcut::choose(),
+        STARTUP => drop(install::set_autostart(!starts)),
         UPDATE => update_now(window),
         EXIT => unsafe {
             DestroyWindow(window);

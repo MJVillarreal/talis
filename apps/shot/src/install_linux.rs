@@ -214,7 +214,7 @@ fn entry(target: &std::path::Path) -> io::Result<()> {
     }
     fs::write(
         file,
-        format!("[Desktop Entry]\nType=Application\nName={APP}\nComment=Screenshots you can draw on\nExec=\"{exec}\" --capture\nIcon={}\nTerminal=false\nCategories=Graphics;Utility;\nStartupNotify=false\n", app_slug(APP)),
+        format!("[Desktop Entry]\nType=Application\nName={APP}\nComment=Screenshots you can draw on\nExec=\"{exec}\" --capture\nIcon={}\nTerminal=false\nCategories=Graphics;Utility;\nStartupNotify=false\nActions=Settings;\n\n[Desktop Action Settings]\nName=Settings\nName[es]=Ajustes\nExec=\"{exec}\" --settings\n", app_slug(APP)),
     )
 }
 

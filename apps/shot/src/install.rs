@@ -64,12 +64,22 @@ pub fn install(autostart: bool) -> io::Result<()> {
     update()?;
     let target = install_dir(APP)?.join(EXE);
     start_menu_shortcut(APP, &target)?;
-    if autostart {
-        let command = format!("\"{}\"", target.display());
+    set_autostart(autostart)
+}
+
+/// Starts with Windows or not. It is also a switch in the menu of the icon, so it can be changed without the installer.
+pub fn set_autostart(on: bool) -> io::Result<()> {
+    if on {
+        let command = format!("\"{}\"", install_dir(APP)?.join(EXE).display());
         run_registry(vec![words(&["add", RUN, "/v", AUTOSTART, "/d", &command, "/f"])], false)
     } else {
         run_registry(vec![words(&["delete", RUN, "/v", AUTOSTART, "/f"])], true)
     }
+}
+
+/// Does it start with Windows now?
+pub fn starts_with_windows() -> bool {
+    autostarts()
 }
 
 /// What is proposed when installing: what was already chosen or, from scratch, everything.

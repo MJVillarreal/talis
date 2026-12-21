@@ -35,6 +35,8 @@ pub fn main() {
     };
     match std::env::args().nth(1).as_deref() {
         Some("--setup") => return talis_shared::setup::run(install::product()),
+        // The same options as the installer, as switches that apply at once.
+        Some("--settings") => return talis_shared::setup::manage(install::product()),
         Some("--install") => done(install::install(true)),
         Some("--update") => done(install::update()),
         Some("--uninstall") => done(install::uninstall()),
