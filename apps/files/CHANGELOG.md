@@ -1,5 +1,12 @@
 # Talis Files
 
+## 0.4.1
+
+### Fixes
+
+- On Linux (KDE Plasma), with the default explorer on, `Win+E` opens Talis Files instead of the desktop's file manager.
+  Turning it off gives the key back.
+
 ## 0.4.0
 
 ### Features
