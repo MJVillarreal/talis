@@ -174,7 +174,10 @@ Ideas for later, in no particular order. What belongs to one program is in its o
 
 - [ ] **A clipboard history:** text, pictures and files copied before, with search and pinned items, that never keeps
   what a password manager marks as private.
-- [ ] **Linux and macOS.** Today the programs are Windows only. The interface already comes from
+- [ ] **Linux and macOS.** Linux is in progress (tried only on KDE Plasma with Wayland): Talis Hub, Notes, Files and Shot
+  run there; Replay does not yet. What is still missing, above all **global shortcuts and the launcher on desktops other
+  than Plasma** (GNOME, X11 sessions, tiling compositors), is listed in [Talis Shot](apps/shot/README.md#linux-in-progress-not-released).
+  macOS has not been started. Until now the programs were Windows only. The interface already comes from
   [GPUI](https://crates.io/crates/gpui), which also runs on both, so the work is the code that talks to Windows.
   The first step, for the two programs, is the same: **put everything that touches the system behind one layer per
   operating system** (`#[cfg(windows)]` / `#[cfg(unix)]` / `#[cfg(target_os = "macos")]`), with the same functions

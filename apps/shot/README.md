@@ -73,6 +73,32 @@ Rest the mouse on a button and it tells you its name and shortcut.
 - It updates itself: on starting it installs the newest version, and **Update** in its menu next to the clock does it at any moment. It is removed from *Installed apps* in Windows.
 - The screen is frozen as it is when the shortcut is pressed; the mouse pointer is not included.
 
+## Linux (in progress, not released)
+
+It runs on **KDE Plasma with Wayland**, the only desktop it has been tried on. Nothing stays running: the Print Screen key
+starts it, it takes the picture through the system's portal, and it ends with the capture.
+
+- `talis-shot --setup` installs it for the current user. The **Print Screen key** option asks Plasma which program has the
+  key today (Spectacle, for most people), takes it from there keeping that program's other keys, and gives it back exactly
+  as it was when the option is turned off or with `talis-shot --uninstall`.
+- Pencil, line, arrow, box, marker and cover, six colors, undo and redo. `Enter` or `Ctrl+C` copies (through `wl-copy`,
+  which keeps the picture on the clipboard after the program ends), `Ctrl+S` saves in `~/Pictures`.
+
+**Pending, and it matters**
+
+- [ ] **The shortcut on other desktops.** Only Plasma lets a program assign a global key by itself, so on any other desktop
+  Print Screen is not set up: the user has to bind `talis-shot --capture` to a key. To do:
+  - GNOME: assign it with `gsettings` (custom keybindings), also asking who has the key today.
+  - Everything else (Cinnamon, XFCE, Hyprland, sway...): the installer shows the exact command to bind, and the name of the
+    program that has Print Screen if it can be told.
+  - X11 sessions, which none of this has been tried on.
+- [ ] Choose the monitor with the mouse on it: Wayland does not say where the pointer is, so every monitor is frozen and the
+  first click picks one.
+- [ ] The **text** tool, selecting, moving and rotating what was placed, a color of one's own, and sharing by QR.
+- [ ] Compositors without the layer-shell protocol (GNOME's Mutter does not have it): the capture screen needs another way
+  to cover the monitors.
+- [ ] If the portal refuses the picture, Spectacle (when installed) is used as a fallback; there is no other.
+
 ## Building
 
 `cargo build --release -p talis-shot` (see the [suite README](../../README.md#building-from-source) for the setup).
