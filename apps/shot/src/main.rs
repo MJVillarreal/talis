@@ -20,6 +20,8 @@ mod tray;
 mod install_linux;
 #[cfg(not(windows))]
 mod linux;
+#[cfg(not(windows))]
+mod marks;
 
 #[cfg(not(windows))]
 fn main() {

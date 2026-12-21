@@ -18,6 +18,8 @@ gpui-kit-assets.workspace = true
 # The capture comes from the desktop's portal; its answer is waited for here, with nothing resident.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "screenshot", "global_shortcuts"] }
 futures = "0.3"
+# The numbers of the circles are drawn with the font of the suite.
+ab_glyph = "0.2"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]

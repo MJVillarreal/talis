@@ -7,22 +7,30 @@
 use std::{cell::RefCell, io::Write as _, path::PathBuf, process::Command, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, FocusHandle, Focusable, Hsla, ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
+    AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, Focusable, Hsla, ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
     PlatformDisplay, QuitMode, Render, RenderImage, ScrollDelta, ScrollEvent, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, canvas, div, fill, img,
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions}, point, prelude::*, px, rgb, rgba, size,
 };
 use image::{RgbaImage, imageops};
-use talis_shared::theme::{self, Lucide, lucide};
+use talis_shared::{
+    i18n::tr,
+    picker::{ColorPicker, Picked},
+    theme::{self, Lucide, lucide},
+};
 
 use crate::{
     install_linux as install,
-    model::{self, COLORS, Grip, Point, Rect, Shape, TOOLS, Tool, arrow_head, grip_at, stroke_width},
+    marks::{Mark, PICKS, Pick},
+    model::{self, COLORS, Grip, Point, Rect, arrow_head, grip_at, stroke_width},
     raster,
 };
 
 /// What the bar is made of, in pixels: its width is fixed so that it can be placed exactly.
-const BAR_WIDTH: i32 = 570;
+const BAR_WIDTH: i32 = 760;
 const BAR_HEIGHT: i32 = 44;
+/// The row of options under the bar, and the space between them.
+const OPTIONS_HEIGHT: i32 = 38;
+const BAR_GAP: i32 = 6;
 /// How near a side has to be to be grabbed.
 const REACH: i32 = 8;
 
@@ -49,6 +57,12 @@ pub fn main() {
     };
     gpui_platform::application().with_assets(gpui_kit_assets::Assets).with_quit_mode(QuitMode::Explicit).run(move |cx: &mut App| {
         theme::load_fonts(cx);
+        gpui_component::init(cx);
+        // The windows are as big as the monitor: no outline around them.
+        gpui_component::Theme::update(cx, |theme| {
+            theme.window_border = gpui::transparent_black();
+            theme.window_radius = px(0.0);
+        });
         let displays = cx.displays();
         if displays.is_empty() {
             cx.quit();
@@ -138,9 +152,9 @@ fn open_window(cx: &mut App, display: Rc<dyn PlatformDisplay>, index: usize, par
     let size = (f32::from(b.size.width) as i32, f32::from(b.size.height) as i32);
     let registry = all.clone();
     let opening = cx.open_window(options, move |window, cx| {
-        let view = cx.new(|cx| Shot::new(part, scale, size, index, all, cx));
+        let view = cx.new(|cx| Shot::new(part, scale, size, index, all, window, cx));
         window.focus(&view.focus_handle(cx), cx);
-        view
+        cx.new(|cx| gpui_component::Root::new(view, window, cx))
     });
     cx.spawn(async move |cx| {
         let Ok(handle) = opening.await else { return };
@@ -159,6 +173,12 @@ enum Drag {
     Drawing,
 }
 
+/// A mark on the capture, with the picture that pixelates or blurs what is under it, if it is one of those.
+struct Placed {
+    mark: Mark,
+    shade: Option<Arc<RenderImage>>,
+}
+
 struct Shot {
     focus: FocusHandle,
     /// What the window shows: the picture of this monitor, as GPUI wants it (BGRA).
@@ -172,21 +192,86 @@ struct Shot {
     all: Rc<RefCell<Vec<(usize, AnyWindowHandle)>>>,
     area: Option<Rect>,
     drag: Drag,
-    shapes: Vec<Shape>,
-    undone: Vec<Shape>,
-    drawing: Option<Shape>,
-    tool: Option<Tool>,
-    color: usize,
+    marks: Vec<Placed>,
+    undone: Vec<Placed>,
+    drawing: Option<Placed>,
+    tool: Option<Pick>,
+    color: u32,
+    /// A color of one's own, once chosen: it joins the six.
+    custom: Option<u32>,
     width: i32,
+    /// Whether boxes, ellipses and numbered circles come filled.
+    filled: [bool; 3],
+    /// The color of the numbers; without one, what suits the circle.
+    ink: Option<u32>,
+    picker: Entity<ColorPicker>,
 }
 
 impl Shot {
-    fn new(part: RgbaImage, scale: f32, size: (i32, i32), index: usize, all: Rc<RefCell<Vec<(usize, AnyWindowHandle)>>>, cx: &mut Context<Self>) -> Self {
+    fn new(part: RgbaImage, scale: f32, size: (i32, i32), index: usize, all: Rc<RefCell<Vec<(usize, AnyWindowHandle)>>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // GPUI keeps colors as blue, green, red.
         let mut bgra = part.clone();
         bgra.pixels_mut().for_each(|p| p.0.swap(0, 2));
         let shown = Arc::new(RenderImage::new(vec![image::Frame::new(bgra)]));
-        Shot { focus: cx.focus_handle(), shown, part: Arc::new(part), scale, size, index, all, area: None, drag: Drag::None, shapes: Vec::new(), undone: Vec::new(), drawing: None, tool: None, color: 0, width: 3 }
+        let picker = cx.new(|cx| ColorPicker::new(window, cx));
+        cx.subscribe_in(&picker, window, |this, _, Picked(color), _, cx| {
+            this.custom = Some(*color);
+            this.color = *color;
+            cx.notify();
+        })
+        .detach();
+        Shot {
+            focus: cx.focus_handle(),
+            shown,
+            part: Arc::new(part),
+            scale,
+            size,
+            index,
+            all,
+            area: None,
+            drag: Drag::None,
+            marks: Vec::new(),
+            undone: Vec::new(),
+            drawing: None,
+            tool: None,
+            color: COLORS[0],
+            custom: None,
+            width: 3,
+            filled: [false, false, true],
+            ink: None,
+            picker,
+        }
+    }
+
+    /// Does the tool in hand come filled?
+    fn fill(&self, pick: Pick) -> bool {
+        match pick {
+            Pick::Box => self.filled[0],
+            Pick::Ellipse => self.filled[1],
+            Pick::Number => self.filled[2],
+            _ => false,
+        }
+    }
+
+    /// The picture of what a pixelating or blurring mark covers, once done.
+    fn shade(&self, mark: &Mark) -> Option<Arc<RenderImage>> {
+        if !mark.pick.is_effect() {
+            return None;
+        }
+        let (l, t, r, b) = mark.corners()?;
+        let k = self.scale;
+        let (x, y) = ((l.max(0) as f32 * k) as u32, (t.max(0) as f32 * k) as u32);
+        let (w, h) = ((((r - l.max(0)) as f32 * k) as u32).min(self.part.width().saturating_sub(x)), (((b - t.max(0)) as f32 * k) as u32).min(self.part.height().saturating_sub(y)));
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let mut done = raster::effect(&imageops::crop_imm(&*self.part, x, y, w, h).to_image(), mark.pick, mark.level() * k);
+        done.pixels_mut().for_each(|p| p.0.swap(0, 2));
+        Some(Arc::new(RenderImage::new(vec![image::Frame::new(done)])))
+    }
+
+    fn placed(&self, mark: Mark) -> Placed {
+        Placed { shade: self.shade(&mark), mark }
     }
 
     fn screen(&self) -> Rect {
@@ -213,11 +298,19 @@ impl Shot {
         self.alone(cx);
         if let Some(area) = self.area {
             // Marking: with a tool, inside the area.
-            if let (Some(tool), true) = (self.tool, area.contains(p)) {
-                let shape = Shape { tool, color: COLORS[self.color], width: self.width, points: vec![p], text: String::new(), font: 0, angle: 0.0, straight: None };
-                self.drawing = Some(shape);
-                self.drag = Drag::Drawing;
+            if let (Some(pick), true) = (self.tool, area.contains(p)) {
+                self.picker.update(cx, |picker, cx| picker.close(cx));
+                let number = self.marks.iter().filter(|m| m.mark.pick == Pick::Number).count() as u32 + 1;
+                let mark = Mark::new(pick, self.color, self.width, p, self.fill(pick), number, self.ink);
                 self.undone.clear();
+                // A numbered circle is one click; the rest follow the mouse.
+                if pick == Pick::Number {
+                    let placed = self.placed(mark);
+                    self.marks.push(placed);
+                } else {
+                    self.drawing = Some(Placed { mark, shade: None });
+                    self.drag = Drag::Drawing;
+                }
                 cx.notify();
                 return;
             }
@@ -243,8 +336,8 @@ impl Shot {
             }
             Drag::Drawing => {
                 let keep = self.area.unwrap_or(self.screen());
-                if let Some(shape) = &mut self.drawing {
-                    shape.extend(model::point(p.x.clamp(keep.left, keep.right), p.y.clamp(keep.top, keep.bottom)), event.modifiers.shift);
+                if let Some(drawing) = &mut self.drawing {
+                    drawing.mark.extend(model::point(p.x.clamp(keep.left, keep.right), p.y.clamp(keep.top, keep.bottom)), event.modifiers.shift);
                 }
             }
             Drag::None => return,
@@ -257,8 +350,9 @@ impl Shot {
             // A click without dragging takes the whole monitor.
             Drag::Choosing(_) if self.area.is_some_and(|a| a.width() < 4 && a.height() < 4) => self.area = Some(self.screen()),
             Drag::Drawing => {
-                if let Some(shape) = self.drawing.take().filter(|s| !s.empty()) {
-                    self.shapes.push(shape);
+                if let Some(drawing) = self.drawing.take().filter(|d| !d.mark.empty()) {
+                    let placed = self.placed(drawing.mark);
+                    self.marks.push(placed);
                 }
             }
             _ => {}
@@ -267,15 +361,15 @@ impl Shot {
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
-        if let Some(shape) = self.shapes.pop() {
-            self.undone.push(shape);
+        if let Some(placed) = self.marks.pop() {
+            self.undone.push(placed);
             cx.notify();
         }
     }
 
     fn redo(&mut self, cx: &mut Context<Self>) {
-        if let Some(shape) = self.undone.pop() {
-            self.shapes.push(shape);
+        if let Some(placed) = self.undone.pop() {
+            self.marks.push(placed);
             cx.notify();
         }
     }
@@ -287,7 +381,7 @@ impl Shot {
         let (x, y) = ((area.left as f32 * k) as u32, (area.top as f32 * k) as u32);
         let (w, h) = (((area.width() as f32 * k) as u32).max(1), ((area.height() as f32 * k) as u32).max(1));
         let mut picture = imageops::crop_imm(&*self.part, x.min(self.part.width() - 1), y.min(self.part.height() - 1), w, h).to_image();
-        raster::paint(&mut picture, &self.shapes, model::point(area.left, area.top), k);
+        raster::paint(&mut picture, &self.marks.iter().map(|m| m.mark.clone()).collect::<Vec<_>>(), model::point(area.left, area.top), k);
         Some(picture)
     }
 
@@ -367,22 +461,25 @@ impl Shot {
             "z" if m.control => self.undo(cx),
             "y" if m.control => self.redo(cx),
             _ if m.control || m.alt || m.platform => {}
-            "p" => self.pick(Tool::Pencil, cx),
-            "l" => self.pick(Tool::Line, cx),
-            "a" => self.pick(Tool::Arrow, cx),
-            "r" => self.pick(Tool::Box, cx),
-            "m" => self.pick(Tool::Marker, cx),
-            "h" => self.pick(Tool::Cover, cx),
+            "p" => self.pick(Pick::Pencil, cx),
+            "l" => self.pick(Pick::Line, cx),
+            "a" => self.pick(Pick::Arrow, cx),
+            "r" => self.pick(Pick::Box, cx),
+            "e" => self.pick(Pick::Ellipse, cx),
+            "n" => self.pick(Pick::Number, cx),
+            "m" => self.pick(Pick::Marker, cx),
+            "x" => self.pick(Pick::Pixelate, cx),
+            "b" => self.pick(Pick::Blur, cx),
             digit if digit.len() == 1 && ('1'..='6').contains(&digit.chars().next().unwrap_or(' ')) => {
-                self.color = digit.parse::<usize>().map_or(0, |n| n - 1);
+                self.color = COLORS[digit.parse::<usize>().map_or(0, |n| n - 1)];
                 cx.notify();
             }
             _ => {}
         }
     }
 
-    fn pick(&mut self, tool: Tool, cx: &mut Context<Self>) {
-        self.tool = (self.tool != Some(tool)).then_some(tool);
+    fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        self.tool = (self.tool != Some(pick)).then_some(pick);
         cx.notify();
     }
 
@@ -419,8 +516,9 @@ impl Focusable for Shot {
     }
 }
 
-/// Paints one shape of the drawing.
-fn paint_shape(shape: &Shape, origin: gpui::Point<gpui::Pixels>, window: &mut Window) {
+/// Paints one mark of the drawing. Numbered circles and what pixelates are made of elements, not painted here.
+fn paint_mark(mark: &Mark, preview: bool, origin: gpui::Point<gpui::Pixels>, window: &mut Window) {
+    let shape = &mark.shape;
     let at = |p: &Point| origin + point(px(p.x as f32), px(p.y as f32));
     let ink: Hsla = rgb(shape.color).into();
     let thick = px(stroke_width(shape.tool, shape.width) as f32);
@@ -436,11 +534,12 @@ fn paint_shape(shape: &Shape, origin: gpui::Point<gpui::Pixels>, window: &mut Wi
             window.paint_path(path, color);
         }
     };
-    match shape.tool {
-        Tool::Pencil => stroke(&shape.points.iter().map(at).collect::<Vec<_>>(), ink, window),
-        Tool::Marker => stroke(&shape.points.iter().map(at).collect::<Vec<_>>(), ink.opacity(0.4), window),
-        Tool::Line if shape.points.len() > 1 => stroke(&[at(&shape.points[0]), at(&shape.points[1])], ink, window),
-        Tool::Arrow if shape.points.len() > 1 => {
+    let corners = mark.corners();
+    match mark.pick {
+        Pick::Pencil => stroke(&shape.points.iter().map(at).collect::<Vec<_>>(), ink, window),
+        Pick::Marker => stroke(&shape.points.iter().map(at).collect::<Vec<_>>(), ink.opacity(0.4), window),
+        Pick::Line if shape.points.len() > 1 => stroke(&[at(&shape.points[0]), at(&shape.points[1])], ink, window),
+        Pick::Arrow if shape.points.len() > 1 => {
             let (corners, base) = arrow_head(shape.points[0], shape.points[1], shape.width);
             stroke(&[at(&shape.points[0]), at(&base)], ink, window);
             let mut head = PathBuilder::fill();
@@ -452,13 +551,51 @@ fn paint_shape(shape: &Shape, origin: gpui::Point<gpui::Pixels>, window: &mut Wi
                 window.paint_path(head, ink);
             }
         }
-        Tool::Box if shape.points.len() > 1 => {
-            let (a, b) = (shape.points[0], shape.points[1]);
-            stroke(&[at(&a), at(&model::point(b.x, a.y)), at(&b), at(&model::point(a.x, b.y)), at(&a)], ink, window);
+        Pick::Box => {
+            if let Some((l, t, r, b)) = corners {
+                if mark.fill {
+                    window.paint_quad(fill(Bounds::new(at(&model::point(l, t)), size(px((r - l) as f32), px((b - t) as f32))), ink));
+                } else {
+                    let (a, b) = (shape.points[0], shape.points[1]);
+                    stroke(&[at(&a), at(&model::point(b.x, a.y)), at(&b), at(&model::point(a.x, b.y)), at(&a)], ink, window);
+                }
+            }
         }
-        Tool::Cover if shape.points.len() > 1 => {
-            let r = Rect::between(shape.points[0], shape.points[1]);
-            window.paint_quad(fill(Bounds::new(at(&model::point(r.left, r.top)), size(px(r.width() as f32), px(r.height() as f32))), ink));
+        Pick::Ellipse => {
+            if let Some((l, t, r, b)) = corners {
+                let (cx, cy, rx, ry) = ((l + r) as f32 / 2.0, (t + b) as f32 / 2.0, (r - l) as f32 / 2.0, (b - t) as f32 / 2.0);
+                let ring: Vec<_> = (0..=64).map(|i| {
+                    let angle = i as f32 / 64.0 * std::f32::consts::TAU;
+                    origin + point(px(cx + rx * angle.cos()), px(cy + ry * angle.sin()))
+                }).collect();
+                if mark.fill {
+                    let mut path = PathBuilder::fill();
+                    path.move_to(ring[0]);
+                    for p in &ring[1..] {
+                        path.line_to(*p);
+                    }
+                    path.close();
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, ink);
+                    }
+                } else {
+                    stroke(&ring, ink, window);
+                }
+            }
+        }
+        // While it is being drawn, the area it will pixelate or blur is only outlined.
+        Pick::Pixelate | Pick::Blur if preview => {
+            if let Some((l, t, r, b)) = corners {
+                let edge = [model::point(l, t), model::point(r, t), model::point(r, b), model::point(l, b), model::point(l, t)];
+                let mut path = PathBuilder::stroke(px(1.0));
+                path.move_to(at(&edge[0]));
+                for p in &edge[1..] {
+                    path.line_to(at(p));
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, rgb(0xffffff));
+                }
+            }
         }
         _ => {}
     }
@@ -467,7 +604,7 @@ fn paint_shape(shape: &Shape, origin: gpui::Point<gpui::Pixels>, window: &mut Wi
 impl Render for Shot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(true);
-        let (area, shapes, drawing) = (self.area, self.shapes.clone(), self.drawing.clone());
+        let (area, marks, drawing) = (self.area, self.marks.iter().map(|m| m.mark.clone()).collect::<Vec<_>>(), self.drawing.as_ref().map(|d| d.mark.clone()));
         let (width, height) = self.size;
         let screen = self.screen();
         let canvas = canvas(
@@ -489,8 +626,11 @@ impl Render for Shot {
                 quad(Rect { left: a.right, top: a.top, right: width, bottom: a.bottom }, dim, window);
                 let keep = gpui::ContentMask { bounds: Bounds::new(origin + point(px(a.left as f32), px(a.top as f32)), size(px(a.width() as f32), px(a.height() as f32))) };
                 window.with_content_mask(Some(keep), |window| {
-                    for shape in shapes.iter().chain(drawing.iter()) {
-                        paint_shape(shape, origin, window);
+                    for mark in &marks {
+                        paint_mark(mark, false, origin, window);
+                    }
+                    if let Some(mark) = &drawing {
+                        paint_mark(mark, true, origin, window);
                     }
                 });
                 // The border of the area and its handles.
@@ -520,7 +660,33 @@ impl Render for Shot {
             .overflow_hidden()
             .cursor_crosshair()
             .child(img(self.shown.clone()).absolute().size_full())
+            .children(self.marks.iter().filter_map(|placed| {
+                let (l, t, r, b) = placed.mark.corners()?;
+                let shade = placed.shade.clone()?;
+                Some(img(shade).absolute().left(px(l as f32)).top(px(t as f32)).w(px((r - l) as f32)).h(px((b - t) as f32)))
+            }))
             .child(canvas)
+            .children(self.marks.iter().filter(|m| m.mark.pick == Pick::Number).map(|placed| {
+                let mark = &placed.mark;
+                let (diameter, at) = (mark.radius() * 2.0, mark.shape.points[0]);
+                let ink = rgb(mark.shape.color);
+                div()
+                    .absolute()
+                    .left(px(at.x as f32 - mark.radius()))
+                    .top(px(at.y as f32 - mark.radius()))
+                    .size(px(diameter))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_2()
+                    .border_color(ink)
+                    .when(mark.fill, |d| d.bg(ink))
+                    .text_color(rgb(mark.number_color()))
+                    .text_size(px(diameter * if mark.number > 9 { 0.46 } else { 0.58 }))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(mark.number.to_string())
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| this.press(event, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.moved(event, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| this.release(event, cx)))
@@ -530,7 +696,7 @@ impl Render for Shot {
         // The bar shows once there is an area, and not while it is being chosen.
         if let (Some(a), false) = (area, matches!(self.drag, Drag::Choosing(_))) {
             let at = model::place_bar(a, BAR_WIDTH, BAR_HEIGHT, screen, 8);
-            let (tool, color) = (self.tool, self.color);
+            let (tool, color, custom) = (self.tool, self.color, self.custom);
             let button = |id: &'static str, icon: Lucide, on: bool| {
                 div()
                     .id(id)
@@ -546,25 +712,39 @@ impl Render for Shot {
                     .cursor_pointer()
                     .child(lucide(icon, 17.0))
             };
-            let icons = [(Tool::Pencil, Lucide::Pencil), (Tool::Line, Lucide::Minus), (Tool::Arrow, Lucide::MoveUpRight), (Tool::Box, Lucide::Square), (Tool::Marker, Lucide::Highlighter), (Tool::Cover, Lucide::EyeOff)];
-            let tools = TOOLS.into_iter().filter_map(|t| icons.iter().find(|(i, _)| *i == t).copied()).enumerate().map(|(i, (t, icon))| {
-                button(["tool-pencil", "tool-line", "tool-arrow", "tool-box", "tool-marker", "tool-cover"][i], icon, tool == Some(t)).on_click(cx.listener(move |this, _, _, cx| this.pick(t, cx)))
+            let icons = [
+                (Pick::Pencil, Lucide::Pencil, "tool-pencil"),
+                (Pick::Line, Lucide::Minus, "tool-line"),
+                (Pick::Arrow, Lucide::MoveUpRight, "tool-arrow"),
+                (Pick::Box, Lucide::Square, "tool-box"),
+                (Pick::Ellipse, Lucide::Circle, "tool-ellipse"),
+                (Pick::Number, Lucide::Hash, "tool-number"),
+                (Pick::Marker, Lucide::Highlighter, "tool-marker"),
+                (Pick::Pixelate, Lucide::Grid3x3, "tool-pixelate"),
+                (Pick::Blur, Lucide::Droplet, "tool-blur"),
+            ];
+            let tools = PICKS.into_iter().filter_map(|t| icons.iter().find(|(i, _, _)| *i == t).copied()).map(|(t, icon, id)| {
+                button(id, icon, tool == Some(t)).on_click(cx.listener(move |this, _, _, cx| this.pick(t, cx)))
             });
+            let swatch = |id: (&'static str, usize), c: u32, on: bool| {
+                div().id(id).flex_none().size(px(20.0)).rounded_full().bg(rgb(c)).border_2().border_color(if on { rgb(p.accent) } else { rgb(p.line) }).cursor_pointer()
+            };
             let colors = COLORS.into_iter().enumerate().map(|(i, c)| {
-                div()
-                    .id(("color", i))
-                    .flex_none()
-                    .size(px(20.0))
-                    .rounded_full()
-                    .bg(rgb(c))
-                    .border_2()
-                    .border_color(if color == i { rgb(p.accent) } else { rgb(p.line) })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.color = i;
-                        cx.notify();
-                    }))
+                swatch(("color", i), c, color == c).on_click(cx.listener(move |this, _, _, cx| {
+                    this.color = c;
+                    cx.notify();
+                }))
             });
+            // A color of one's own: opens the picker, and what is chosen stays here.
+            let own = swatch(("color", 99), custom.unwrap_or(0x888888), custom == Some(color) && !COLORS.contains(&color))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(lucide(if custom.is_some() { Lucide::Pipette } else { Lucide::Plus }, 11.0).text_color(rgb(0xffffff)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let color = this.custom.unwrap_or(this.color);
+                    this.picker.update(cx, |picker, cx| picker.toggle(color, true, window, cx));
+                }));
             let separator = || div().flex_none().w(px(1.0)).h(px(22.0)).bg(rgb(p.line));
             let actions = [
                 button("undo", Lucide::Undo2, false).on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
@@ -599,9 +779,85 @@ impl Render for Shot {
                     .children(tools)
                     .child(separator())
                     .children(colors)
+                    .child(own)
                     .child(separator())
                     .children(actions),
             );
+            // Under the bar (or over it, with no room): how the mark in hand comes out.
+            let below = at.y + BAR_HEIGHT + BAR_GAP + OPTIONS_HEIGHT <= self.size.1;
+            let row_top = if below { at.y + BAR_HEIGHT + BAR_GAP } else { at.y - BAR_GAP - OPTIONS_HEIGHT };
+            if let Some(pick) = tool.filter(|t| t.fills() || t.is_effect()) {
+                let filled = self.fill(pick);
+                let option = |id: &'static str, label: &'static str, on: bool| {
+                    div()
+                        .id(id)
+                        .flex_none()
+                        .h(px(26.0))
+                        .px(px(10.0))
+                        .flex()
+                        .items_center()
+                        .rounded(px(7.0))
+                        .text_size(px(12.0))
+                        .text_color(rgb(p.text))
+                        .when(on, |d| d.bg(rgb(p.selected)))
+                        .hover(move |s| s.bg(rgb(p.selected)))
+                        .cursor_pointer()
+                        .child(label)
+                };
+                let mut row = div()
+                    .absolute()
+                    .left(px(at.x as f32))
+                    .top(px(row_top as f32))
+                    .h(px(OPTIONS_HEIGHT as f32))
+                    .px(px(6.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .rounded(px(10.0))
+                    .bg(rgb(p.chrome))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                if pick.fills() {
+                    let slot = match pick {
+                        Pick::Box => 0,
+                        Pick::Ellipse => 1,
+                        _ => 2,
+                    };
+                    row = row
+                        .child(option("fill-off", tr("Outline", "Sin relleno"), !filled).on_click(cx.listener(move |this, _, _, cx| {
+                            this.filled[slot] = false;
+                            cx.notify();
+                        })))
+                        .child(option("fill-on", tr("Filled", "Con relleno"), filled).on_click(cx.listener(move |this, _, _, cx| {
+                            this.filled[slot] = true;
+                            cx.notify();
+                        })));
+                }
+                if pick == Pick::Number {
+                    // The color of the number: automatic is white on a filled circle and the ring's color on an empty one.
+                    let ink = self.ink;
+                    row = row.child(div().flex_none().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(rgb(p.line))).child(div().text_size(px(12.0)).text_color(rgb(p.text)).child(tr("Number", "Número")));
+                    row = row.child(option("ink-auto", tr("Auto", "Auto"), ink.is_none()).on_click(cx.listener(|this, _, _, cx| {
+                        this.ink = None;
+                        cx.notify();
+                    })));
+                    for (i, c) in [0xffffffu32, 0x111111, 0xf5c518, 0xe5484d, 0x2f7df6].into_iter().enumerate() {
+                        row = row.child(swatch(("ink", i), c, ink == Some(c)).on_click(cx.listener(move |this, _, _, cx| {
+                            this.ink = Some(c);
+                            cx.notify();
+                        })));
+                    }
+                }
+                if pick.is_effect() {
+                    row = row.child(div().px(px(6.0)).text_size(px(12.0)).text_color(rgb(p.dim)).child(tr("Mouse wheel: strength", "Rueda del mouse: intensidad")));
+                }
+                root = root.child(row);
+            }
+            // The picker of colors, next to the bar.
+            root = root.child(div().absolute().left(px((at.x + BAR_WIDTH / 2 - 108) as f32)).top(px(if below { row_top + OPTIONS_HEIGHT + BAR_GAP } else { (row_top - 230).max(0) } as f32)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(self.picker.clone()));
             // Its size, small, on the corner of the area.
             root = root.child(
                 div()
