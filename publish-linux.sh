@@ -60,9 +60,9 @@ notes="$changes
 
 SHA-256:
 \`\`\`
-$(cd "$dist" && sha256sum --  $setup $portable $stem-linux-x86_64 $stem-$version-linux-x86_64.tar.gz talis-*_amd64.deb)
+$(cd "$dist" && sha256sum --  $setup $portable $stem-linux-x86_64 $stem-$version-linux-x86_64.tar.gz *_amd64.deb)
 \`\`\`"
-(cd "$dist" && for f in $setup $portable $stem-linux-x86_64 $stem-$version-linux-x86_64.tar.gz talis-*_amd64.deb; do sha256sum -- "$f" > "$f.sha256"; done)
+(cd "$dist" && for f in $setup $portable $stem-linux-x86_64 $stem-$version-linux-x86_64.tar.gz *_amd64.deb; do sha256sum -- "$f" > "$f.sha256"; done)
 [ -z "$previous" ] || notes="$notes
 
 **Full Changelog**: https://github.com/juanigarciadev/talis/compare/$previous...$app-v$version"
