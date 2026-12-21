@@ -26,6 +26,13 @@ pub fn is_hidden(path: &Path, _attributes: u32) -> bool {
     path.file_name().is_some_and(|name| name.as_encoded_bytes().first() == Some(&b'.'))
 }
 
+/// What the properties window offers as switches: read only (1) and hidden (2). On Windows both are attributes; elsewhere
+/// only the first is, and a file is hidden by a dot at the start of its name (see `Dialog::Properties`).
+pub fn marks(path: &Path, meta: &Metadata) -> u32 {
+    let attributes = attributes(meta);
+    attributes | if is_hidden(path, attributes) { 0x2 } else { 0 }
+}
+
 /// A program started from here shows no console window of its own (only Windows has the problem).
 pub trait Quiet {
     fn quiet(&mut self) -> &mut Self;

@@ -2009,7 +2009,7 @@ impl App {
             wake.ping();
         });
         let name = title(&path);
-        let marks = fs::metadata(&path).map_or(0, |m| crate::sys::attributes(&m));
+        let marks = fs::metadata(&path).map_or(0, |m| crate::sys::marks(&path, &m));
         self.dialog = Some(Dialog::Properties(path, progress, name, marks));
     }
 
@@ -2727,12 +2727,20 @@ impl App {
             progress.cancel.store(true, Relaxed);
             if let (true, Ok(meta)) = (accept, fs::metadata(path)) {
                 // Attributes first: they go by the old path.
-                if crate::sys::attributes(&meta) != *marks {
+                if crate::sys::marks(path, &meta) != *marks {
                     let result = ops::set_attributes(path, *marks);
                     self.report(result);
                 }
-                if path.file_name().is_some() && *name != title(path) {
-                    self.rename_to(path.clone(), name);
+                // Where hiding is a dot in the name, the switch adds or takes it off (a dot typed by hand stays).
+                let mut name = name.clone();
+                if !cfg!(windows) && (*marks & 0x2 != 0) != crate::sys::is_hidden(path, 0) {
+                    name = match *marks & 0x2 != 0 {
+                        true => format!(".{name}"),
+                        false => name.trim_start_matches('.').to_owned(),
+                    };
+                }
+                if path.file_name().is_some() && name != title(path) {
+                    self.rename_to(path.clone(), &name);
                 }
             }
             return;
