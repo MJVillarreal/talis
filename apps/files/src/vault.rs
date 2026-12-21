@@ -7,7 +7,6 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{self, Read, Write},
-    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::atomic::Ordering::Relaxed,
 };
@@ -39,13 +38,33 @@ pub struct Vault {
 }
 
 fn lock(dir: &Path) -> io::Result<fs::File> {
-    fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .share_mode(0)
+    let mut open = fs::OpenOptions::new();
+    open.write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut open, 0);
+    open
         .open(dir.join(".lock"))
-        .map_err(|_| io::Error::other(tr("the vault is open in another window", "la bóveda está abierta en otra ventana")))
+        .map_err(|_| busy())
+        .and_then(|file| exclusive(file).map_err(|_| busy()))
+}
+
+fn busy() -> io::Error {
+    io::Error::other(tr("the vault is open in another window", "la bóveda está abierta en otra ventana"))
+}
+
+/// Windows opens the file without sharing it. Elsewhere the lock is asked for, and goes with the file.
+#[cfg(windows)]
+fn exclusive(file: fs::File) -> io::Result<fs::File> {
+    Ok(file)
+}
+
+#[cfg(not(windows))]
+fn exclusive(file: fs::File) -> io::Result<fs::File> {
+    use std::os::fd::AsRawFd as _;
+    match unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } {
+        0 => Ok(file),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 fn options(password: &str) -> AesEncoderOptions {

@@ -1,5 +1,6 @@
 //! The interface, drawn with GPUI. The logic is in `main.rs`.
 
+use talis_shared::window::WindowArea as _;
 use crate::i18n::{tr, trf};
 use talis_shared::{
     menu::AnimatedMenu as _,
@@ -411,8 +412,7 @@ struct Explorer {
 }
 
 fn state_file() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
-    base.join(r"Talis Files\state.txt")
+    crate::config::folder().join("state.txt")
 }
 
 /// A window pulled out of another (`--solo`) opens slightly offset, so it does not cover it entirely.
@@ -441,6 +441,10 @@ fn saved_bounds(saved: &str) -> Option<WindowBounds> {
 fn open_explorer(cx: &mut Gpui) {
     let saved = fs::read_to_string(state_file()).unwrap_or_default();
     let options = WindowOptions {
+            window_decorations: talis_shared::window::decorations(),
+            // What the desktop matches with the `.desktop` file to draw the icon.
+            #[cfg(not(windows))]
+            app_id: Some("talis-files".into()),
         window_bounds: Some(saved_bounds(&saved).map(cascaded).unwrap_or_else(|| {
             WindowBounds::Windowed(Bounds::centered(None, size(px(1100.0), px(700.0)), cx))
         })),
@@ -456,7 +460,7 @@ fn open_explorer(cx: &mut Gpui) {
     cx.open_window(options, move |window, cx| {
         let view = cx.new(|cx| Explorer::new(&saved, window, cx));
         let closing = view.downgrade();
-        window.on_window_should_close(cx, move |window, cx| {
+        talis_shared::window::on_should_close(window, cx, move |window, cx| {
             closing.update(cx, |this, _| this.may_close(window)).unwrap_or(true)
         });
         cx.new(|cx| Root::new(view, window, cx))
@@ -2085,7 +2089,7 @@ impl Explorer {
             .pb(px(4.0))
             .child(tabs)
             .child(plus.ml(px(6.0)))
-            .child(div().flex_1().h_full().min_w(px(40.0)).window_control_area(WindowControlArea::Drag))
+            .child(div().flex_1().h_full().min_w(px(40.0)).window_area(WindowControlArea::Drag))
             .child(tray_button)
             .child(workspaces.ml(px(4.0)))
     }
@@ -2123,9 +2127,9 @@ impl Explorer {
                         cx.notify();
                     })),
             )
-            .child(div().w(px(lead)).h_full().window_control_area(WindowControlArea::Drag))
+            .child(div().w(px(lead)).h_full().window_area(WindowControlArea::Drag))
             .child(search)
-            .child(div().flex_1().h_full().min_w(px(40.0)).window_control_area(WindowControlArea::Drag))
+            .child(div().flex_1().h_full().min_w(px(40.0)).window_area(WindowControlArea::Drag))
             .child(talis_shared::window::buttons(window, p))
     }
 
@@ -5038,7 +5042,7 @@ impl Render for Explorer {
             let _ = window.drop_image(image);
         }
 
-        div()
+        let root = div()
             .id("explorer")
             .track_focus(&self.focus)
             .relative()
@@ -5050,7 +5054,7 @@ impl Render for Explorer {
             .text_color(rgb(p.text))
             .bg(bar_color(p.chrome))
             // Without a Windows frame the window blends into the background.
-            .when(!window.is_maximized(), |d| d.border_1().border_color(rgb(p.line)))
+            .when(cfg!(windows) && !window.is_maximized(), |d| d.border_1().border_color(rgb(p.line)))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 if this.sidebar_menu.take().is_some() | this.card_menu.take().is_some() {
                     cx.notify();
@@ -5108,6 +5112,7 @@ impl Render for Explorer {
             .children(quick)
             .children(finder)
             .children(network)
-            .children(dialog)
+            .children(dialog);
+        root
     }
 }

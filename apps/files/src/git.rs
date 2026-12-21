@@ -1,7 +1,9 @@
 //! Git status of what is in a folder, asked to the installed `git`.
 
 use crate::i18n::tr;
-use std::{collections::HashMap, os::windows::process::CommandExt as _, path::Path, process::Command};
+use std::{collections::HashMap, path::Path, process::Command};
+
+use crate::sys::Quiet as _;
 
 /// From least to most urgent: a folder shows the most urgent state of what it holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -24,9 +26,8 @@ impl State {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    const NO_WINDOW: u32 = 0x0800_0000;
     // No optional locks: `status` does not write to the repository (no clashes with others, no spurious reloads).
-    let out = Command::new("git").arg("--no-optional-locks").arg("-C").arg(dir).args(args).creation_flags(NO_WINDOW).output().ok()?;
+    let out = Command::new("git").arg("--no-optional-locks").arg("-C").arg(dir).args(args).quiet().output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 

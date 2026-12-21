@@ -344,7 +344,7 @@ mod tests {
         assert_eq!(names("pro"), [root.join("Projects")]);
         // A known one is not repeated by being inside the current folder too.
         assert_eq!(names("pho"), [root.join("Photos")]);
-        assert_eq!(names(&format!("{}\\pro", root.display())), [root.join("Projects")]);
+        assert_eq!(names(&format!("{}{}pro", root.display(), std::path::MAIN_SEPARATOR)), [root.join("Projects")]);
         fs::remove_dir_all(root).unwrap();
     }
 }

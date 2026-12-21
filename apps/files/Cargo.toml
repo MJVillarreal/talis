@@ -6,7 +6,6 @@ license = "MIT"
 
 [dependencies]
 calamine = "0.40.0"
-clipboard-win = { version = "5", features = ["std"] }
 futures = "0.3"
 gpui.workspace = true
 gpui-component.workspace = true
@@ -30,6 +29,16 @@ toml.workspace = true
 talis-shared = { path = "../../shared" }
 trash = "5.4.2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+clipboard-win = { version = "5", features = ["std"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+# What Wayland names a monitor, as the id GPUI gives it.
+uuid = { version = "1", default-features = false, features = ["v5"] }
+# The portal that gives a program a global shortcut; its connection to D-Bus is already in the window system's.
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "global_shortcuts"] }
 
 [dev-dependencies]
 # A window that is never shown, to test key presses.

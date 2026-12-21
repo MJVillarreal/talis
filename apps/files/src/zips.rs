@@ -5,12 +5,11 @@ use std::{
     collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
-    os::windows::process::CommandExt as _,
     process::{Command, Stdio},
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
 };
 
-use crate::{Entry, ops::Progress};
+use crate::{Entry, ops::Progress, sys::Quiet as _};
 
 /// Splits the path into the real archive and what is inside. `None` if it goes through none.
 pub fn split(path: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -82,7 +81,7 @@ fn unrar() -> io::Result<Command> {
         .ok_or_else(|| io::Error::other(tr("opening a RAR needs WinRAR installed", "para abrir un RAR hace falta WinRAR instalado")))?;
     let mut command = Command::new(exe);
     // No console in sight and never waiting for a password.
-    command.creation_flags(0x0800_0000).stdin(Stdio::null());
+    command.quiet().stdin(Stdio::null());
     Ok(command)
 }
 

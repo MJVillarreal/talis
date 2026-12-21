@@ -13,7 +13,6 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     io::{self, Write as _},
-    os::windows::fs::MetadataExt as _,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, RwLock,
@@ -23,6 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
 use notify::Watcher as _;
 
 use crate::{Entry, extras};
@@ -175,10 +175,10 @@ impl Data {
             at = self.items[at as usize].parent;
         }
         parts.reverse();
-        let mut path = parts.join("\\");
-        // "C:" alone is the current directory of that drive: the root takes its backslash.
+        let mut path = parts.join(std::path::MAIN_SEPARATOR_STR);
+        // "C:" alone is the current directory of that drive: the root takes its separator (a root has no name here: "/").
         if parts.len() == 1 {
-            path.push('\\');
+            path.push(std::path::MAIN_SEPARATOR);
         }
         PathBuf::from(path)
     }
@@ -259,19 +259,21 @@ impl Data {
 
 /// What was typed, lowercased: the words looked up in the name and those (with `\`) in the path.
 fn words(text: &str) -> (Vec<String>, Vec<String>) {
-    text.to_lowercase().split_whitespace().map(|w| w.replace('/', "\\")).partition(|w| !w.contains('\\'))
+    text.to_lowercase().split_whitespace().map(|w| w.replace('/', std::path::MAIN_SEPARATOR_STR)).partition(|w| !w.contains(std::path::MAIN_SEPARATOR))
 }
 
 /// What was created or renamed since the last walk.
 type Fresh = Arc<Mutex<HashSet<PathBuf>>>;
 
 /// Cap on what is remembered between walks, and on what is read from a folder that arrives whole.
+#[cfg(windows)]
 const MAX_FRESH: usize = 100_000;
 
 /// Records in `fresh` what appears under `roots` while the watcher lives.
 ///
 /// shortcut: if the disk changes faster than notices are read, Windows drops some; those
 /// show up in the next walk.
+#[cfg(windows)]
 fn watch_new(roots: &[PathBuf], fresh: &Fresh) -> Option<notify::RecommendedWatcher> {
     let fresh = fresh.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -311,9 +313,16 @@ fn watch_new(roots: &[PathBuf], fresh: &Fresh) -> Option<notify::RecommendedWatc
     Some(watcher)
 }
 
+/// Listening to a whole disk would take one watch for each folder of it (`inotify`, a few thousand at most, shared
+/// with every other program): too much to ask. What is created between two walks shows up in the next one.
+#[cfg(not(windows))]
+fn watch_new(_roots: &[PathBuf], _fresh: &Fresh) -> Option<notify::RecommendedWatcher> {
+    None
+}
+
 /// It or some folder above is hidden (drive roots do not count: Windows marks them so).
 fn hidden_path(path: &Path) -> bool {
-    path.ancestors().filter(|a| a.parent().is_some()).any(|a| fs::symlink_metadata(a).is_ok_and(|m| m.file_attributes() & 0x2 != 0))
+    path.ancestors().filter(|a| a.parent().is_some()).any(|a| fs::symlink_metadata(a).is_ok_and(|m| crate::sys::is_hidden(a, crate::sys::attributes(&m))))
 }
 
 /// The new matches, those starting with the first word ahead.
@@ -367,7 +376,7 @@ pub fn build(roots: &[PathBuf], progress: &AtomicU64, stop: &AtomicBool, backgro
                     for entry in fs::read_dir(&task.dir).into_iter().flatten().flatten() {
                         let Ok(kind) = entry.file_type() else { continue };
                         // The metadata of a Windows listing already comes with it: no extra call.
-                        let hidden = entry.metadata().is_ok_and(|m| m.file_attributes() & 0x2 != 0);
+                        let hidden = entry.metadata().is_ok_and(|m| crate::sys::is_hidden(&entry.path(), crate::sys::attributes(&m)));
                         // Links and junctions are not walked (they could loop forever), but they are indexed.
                         let flags = u8::from(kind.is_dir()) * DIR | u8::from(hidden) * HIDDEN;
                         children.push((entry.file_name().to_string_lossy().into_owned(), flags | u8::from(kind.is_symlink()) * 4));
@@ -380,9 +389,14 @@ pub fn build(roots: &[PathBuf], progress: &AtomicU64, stop: &AtomicBool, backgro
         })
         .collect();
     drop(done_tx);
+    // Other filesystems mounted inside the ones walked: they are not entered from there.
+    #[cfg(not(windows))]
+    let nested: HashSet<PathBuf> = mounts().into_iter().map(|(point, _)| point).filter(|point| !roots.contains(point)).collect();
+    #[cfg(windows)]
+    let nested: HashSet<PathBuf> = HashSet::new();
     let mut pending = 0usize;
     for root in roots {
-        let name = root.to_string_lossy().trim_end_matches('\\').to_owned();
+        let name = root.to_string_lossy().trim_end_matches(std::path::MAIN_SEPARATOR).to_owned();
         let id = data.push(&name, NO_PARENT, DIR);
         if task_tx.send(Task { dir: root.clone(), id }).is_ok() {
             pending += 1;
@@ -394,7 +408,7 @@ pub fn build(roots: &[PathBuf], progress: &AtomicU64, stop: &AtomicBool, backgro
         for (name, flags) in listed.children {
             let id = data.push(&name, listed.id, flags & (DIR | HIDDEN));
             // Bit 4: link. Stored as a folder (to see it as such) but not entered.
-            if flags & DIR != 0 && flags & 4 == 0 && !stop.load(Relaxed) && task_tx.send(Task { dir: listed.dir.join(&name), id }).is_ok() {
+            if flags & DIR != 0 && flags & 4 == 0 && !stop.load(Relaxed) && !nested.contains(&listed.dir.join(&name)) && task_tx.send(Task { dir: listed.dir.join(&name), id }).is_ok() {
                 pending += 1;
             }
         }
@@ -412,14 +426,34 @@ pub fn build(roots: &[PathBuf], progress: &AtomicU64, stop: &AtomicBool, backgro
 }
 
 /// Where the index is kept between runs.
+#[cfg(windows)]
 pub fn cache_file() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join(r"Talis Files\index.bin"))
+}
+
+/// Where the index is kept between runs: `~/.cache/talis-files/index.bin`.
+#[cfg(not(windows))]
+pub fn cache_file() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
+    Some(base.join("talis-files").join("index.bin"))
 }
 
 /// How often, at most, it is written to disk again.
 const SAVE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// So walking the whole disk does not bother anything else: low CPU and disk priority for this thread.
+#[cfg(not(windows))]
+fn low_priority() {
+    // Nice 19 for the CPU and the idle class for the disk: it only gets what nobody else wants.
+    const IOPRIO_WHO_PROCESS: libc::c_long = 1;
+    const IDLE_CLASS: libc::c_long = 3 << 13;
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+        libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0 as libc::c_long, IDLE_CLASS);
+    }
+}
+
+#[cfg(windows)]
 fn low_priority() {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -430,7 +464,36 @@ fn low_priority() {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
 }
 
+/// Where each mounted filesystem is (`/proc/self/mountinfo`), with its type.
+#[cfg(not(windows))]
+fn mounts() -> Vec<(PathBuf, String)> {
+    let text = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    text.lines()
+        .filter_map(|line| {
+            let (before, after) = line.split_once(" - ")?;
+            let point = before.split(' ').nth(4)?.replace("\\040", " ");
+            Some((PathBuf::from(point), after.split(' ').next()?.to_owned()))
+        })
+        .collect()
+}
+
+/// What is not a place of files: the kernel's views of itself, the devices and the volatile.
+#[cfg(not(windows))]
+pub(crate) fn is_real(kind: &str, point: &Path) -> bool {
+    const SKIP: [&str; 4] = ["/proc", "/sys", "/dev", "/run"];
+    const REAL: [&str; 14] = ["ext4", "ext3", "ext2", "btrfs", "xfs", "f2fs", "zfs", "jfs", "reiserfs", "vfat", "exfat", "ntfs", "ntfs3", "fuseblk"];
+    REAL.contains(&kind) && !SKIP.iter().any(|skip| point.starts_with(skip))
+}
+
+/// The computer's local disks: the mounts of real filesystems (not the system's own, nor network ones).
+/// Mounts inside others are walked from their own root and skipped in the walk of the one that holds them.
+#[cfg(not(windows))]
+pub fn fixed_drives() -> Vec<PathBuf> {
+    mounts().into_iter().filter(|(point, kind)| is_real(kind, point)).map(|(point, _)| point).collect()
+}
+
 /// The computer's fixed drives (not USB nor network).
+#[cfg(windows)]
 pub fn fixed_drives() -> Vec<PathBuf> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -586,10 +649,10 @@ pub(crate) fn entry_for(path: PathBuf) -> Option<Entry> {
     Some(Entry {
         name: path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned()),
         is_dir: meta.is_dir(),
-        hidden: meta.file_attributes() & 0x2 != 0,
+        hidden: crate::sys::is_hidden(&path, crate::sys::attributes(&meta)),
         size: if meta.is_dir() { 0 } else { meta.len() },
         modified: meta.modified().ok(),
-        cloud: crate::cloud::state(&path, meta.file_attributes(), meta.is_dir()),
+        cloud: crate::cloud::state(&path, crate::sys::attributes(&meta), meta.is_dir()),
         path,
     })
 }
@@ -600,14 +663,17 @@ mod tests {
 
     fn tree() -> (PathBuf, Data) {
         let root = std::env::temp_dir().join(format!("talis-index-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
-        for dir in ["reports\\2026", "photos\\Holidays", "Año Nuevo", "hidden"] {
+        // A hidden folder: Windows marks it, elsewhere its name starts with a dot.
+        let hidden = if cfg!(windows) { "hidden" } else { ".hidden" };
+        for dir in ["reports/2026", "photos/Holidays", "Año Nuevo", hidden] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
-        for file in ["reports\\2026\\Report Annual.docx", "reports\\summary.txt", "photos\\Holidays\\beach.JPG", "Año Nuevo\\dinner.txt", "hidden\\secret.txt", "README.txt"] {
+        for file in ["reports/2026/Report Annual.docx", "reports/summary.txt", "photos/Holidays/beach.JPG", "Año Nuevo/dinner.txt", &format!("{hidden}/secret.txt"), "README.txt"] {
             fs::write(root.join(file), "x").unwrap();
         }
-        // A hidden folder: what is inside is not seen either unless hidden files are asked for.
-        std::process::Command::new("attrib").arg("+h").arg(root.join("hidden")).status().unwrap();
+        // What is inside a hidden folder is not seen either unless hidden files are asked for.
+        #[cfg(windows)]
+        std::process::Command::new("attrib").arg("+h").arg(root.join(hidden)).status().unwrap();
         let data = build(std::slice::from_ref(&root), &AtomicU64::new(0), &AtomicBool::new(false), false);
         (root, data)
     }
@@ -630,7 +696,7 @@ mod tests {
         assert_eq!(q("año", false), ["Año Nuevo"]);
         assert_eq!(q("AÑO nuevo", false), ["Año Nuevo"]);
         // A word with a backslash is looked up in the path: what is inside "reports".
-        assert_eq!(q("reports\\summary", false), ["summary.txt"]);
+        assert_eq!(q(&format!("reports{}summary", std::path::MAIN_SEPARATOR), false), ["summary.txt"]);
         assert_eq!(q("reports/2026 annual", false), ["Report Annual.docx"]);
         // Nothing to search, nothing to return.
         assert!(q("   ", false).is_empty() && q("zzzz", false).is_empty());
@@ -644,11 +710,11 @@ mod tests {
         assert!(data.query("secret", false, 10, &stop).is_empty());
         let hits = data.query("secret", true, 10, &stop);
         assert_eq!(hits.len(), 1);
-        assert_eq!(data.path(hits[0]), root.join("hidden").join("secret.txt"));
+        assert_eq!(data.path(hits[0]), root.join(if cfg!(windows) { "hidden" } else { ".hidden" }).join("secret.txt"));
         // A drive root keeps its backslash.
         let mut drive = Data::default();
         let id = drive.push("C:", NO_PARENT, DIR);
-        assert_eq!(drive.path(id), PathBuf::from("C:\\"));
+        assert_eq!(drive.path(id), PathBuf::from(format!("C:{}", std::path::MAIN_SEPARATOR)));
         let _ = fs::remove_dir_all(root);
     }
 
@@ -669,7 +735,7 @@ mod tests {
         let first = data.push("Index.js", root, 0);
         let again = data.push("Index.js", first, 0);
         assert_eq!((data.names.as_str(), data.lower.as_str()), ("C:Index.js", "c:index.js"));
-        assert_eq!(data.path(again), PathBuf::from("C:\\Index.js\\Index.js"));
+        assert_eq!(data.path(again), PathBuf::from(["C:", "Index.js", "Index.js"].join(std::path::MAIN_SEPARATOR_STR)));
     }
 
     #[test]
@@ -694,6 +760,7 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    #[cfg(windows)]
     #[test]
     fn new_items_are_found_without_walking_again() {
         let root = std::env::temp_dir().join(format!("talis-new-{}", std::process::id()));

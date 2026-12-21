@@ -1,10 +1,12 @@
 //! Network locations: a shared folder (`\\server\share`) or a WebDAV server, given a drive letter so that every
 //! program sees it. Windows does the connecting (and, if asked, remembers the password).
 
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 
 use crate::i18n::tr;
 
+#[cfg(windows)]
 #[repr(C)]
 struct NetResource {
     scope: u32,
@@ -17,21 +19,34 @@ struct NetResource {
     provider: *const u16,
 }
 
+#[cfg(windows)]
 #[link(name = "mpr")]
 unsafe extern "system" {
     fn WNetAddConnection2W(resource: *const NetResource, password: *const u16, user: *const u16, flags: u32) -> u32;
 }
 
+#[cfg(windows)]
 unsafe extern "system" {
     fn GetLogicalDrives() -> u32;
 }
 
+#[cfg(windows)]
 const DISK: u32 = 1;
+#[cfg(windows)]
 const UPDATE_PROFILE: u32 = 0x1;
+#[cfg(windows)]
 const COMMAND_LINE: u32 = 0x800;
+#[cfg(windows)]
 const SAVE_CREDENTIALS: u32 = 0x1000;
 
+/// Letters nobody uses, from E on, in order. Linux has no drive letters: its mounts are folders.
+#[cfg(not(windows))]
+pub fn free_letters() -> Vec<char> {
+    Vec::new()
+}
+
 /// Letters nobody uses, from E on, in order.
+#[cfg(windows)]
 pub fn free_letters() -> Vec<char> {
     let used = unsafe { GetLogicalDrives() };
     ('E'..='Z').filter(|c| used & (1 << (*c as u8 - b'A')) == 0).collect()
@@ -95,12 +110,20 @@ pub fn share_path(typed: &str) -> String {
     format!(r"\\{}", typed.trim().replace('/', r"\").trim_start_matches('\\'))
 }
 
+#[cfg(windows)]
 fn wide(text: &str) -> Vec<u16> {
     std::ffi::OsStr::new(text).encode_wide().chain(Some(0)).collect()
 }
 
+/// Network locations are mounted by the desktop (GVfs, `mount`), not by a program on its own.
+#[cfg(not(windows))]
+pub fn connect(_remote: &str, _letter: char, _user: &str, _password: &str, _remember: bool) -> Result<(), (String, bool)> {
+    Err((tr("Network locations are not available on Linux yet.", "Las ubicaciones de red todavía no están disponibles en Linux.").to_owned(), false))
+}
+
 /// Connects `remote` as drive `letter`. The error is already written for people; with it comes whether the
 /// account is what failed (so the user and password can be asked for).
+#[cfg(windows)]
 pub fn connect(remote: &str, letter: char, user: &str, password: &str, remember: bool) -> Result<(), (String, bool)> {
     let (local, remote) = (wide(&format!("{letter}:")), wide(remote));
     let resource = NetResource { scope: 0, kind: DISK, display: 0, usage: 0, local: local.as_ptr(), remote: remote.as_ptr(), comment: std::ptr::null(), provider: std::ptr::null() };
@@ -118,6 +141,7 @@ pub fn connect(remote: &str, letter: char, user: &str, password: &str, remember:
     }
 }
 
+#[cfg(windows)]
 fn explain(code: u32) -> String {
     match code {
         53 | 67 | 1203 | 1222 => tr("That address was not found. Check the name and that the device is on.", "No se encontró esa dirección. Puede que el nombre esté mal o que el equipo esté apagado.").to_owned(),

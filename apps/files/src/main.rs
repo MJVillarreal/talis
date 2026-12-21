@@ -5,17 +5,41 @@ mod config;
 mod dupes;
 mod extras;
 mod filter;
+#[cfg(windows)]
+mod frame;
+#[cfg(not(windows))]
+#[path = "frame_linux.rs"]
 mod frame;
 mod git;
+mod sys;
 mod index;
 mod launcher;
+#[cfg(not(windows))]
+mod desktop_linux;
 mod network;
 mod ops;
+#[cfg(windows)]
+mod recent;
+#[cfg(not(windows))]
+#[path = "recent_linux.rs"]
 mod recent;
 mod recycle;
+mod screens;
+#[cfg(windows)]
 mod shellmenu;
+#[cfg(not(windows))]
+#[path = "shellmenu_linux.rs"]
+mod shellmenu;
+#[cfg(windows)]
+mod system;
+#[cfg(not(windows))]
+#[path = "system_linux.rs"]
 mod system;
 mod tags;
+#[cfg(windows)]
+mod tray;
+#[cfg(not(windows))]
+#[path = "tray_linux.rs"]
 mod tray;
 mod ui;
 mod usage;
@@ -29,7 +53,6 @@ use talis_shared::{i18n, qr, setup, share, theme, update};
 use i18n::{tr, trf};
 use std::{
     collections::{HashMap, HashSet},
-    os::windows::process::CommandExt,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering::Relaxed}, mpsc},
@@ -41,7 +64,7 @@ use gpui::{Modifiers, RenderImage};
 use theme::{Icon, Lucide};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const RELEASES: update::Source = update::Source { app: "files", asset: "TalisFiles-Setup.exe", version: VERSION };
+const RELEASES: update::Source = update::Source { app: "files", asset: if cfg!(windows) { "TalisFiles-Setup.exe" } else { "TalisFiles-linux-x86_64" }, version: VERSION };
 
 struct Entry {
     path: PathBuf,
@@ -98,7 +121,6 @@ impl Entry {
 
 impl From<fs::DirEntry> for Entry {
     fn from(e: fs::DirEntry) -> Self {
-        use std::os::windows::fs::MetadataExt;
         let path = e.path();
         let meta = e.metadata().ok();
         Entry {
@@ -108,9 +130,9 @@ impl From<fs::DirEntry> for Entry {
                 Some(m) if !m.file_type().is_symlink() => m.is_dir(),
                 _ => path.is_dir(),
             },
-            hidden: meta.as_ref().is_some_and(|m| m.file_attributes() & 0x2 != 0),
+            hidden: meta.as_ref().is_some_and(|m| crate::sys::is_hidden(&path, crate::sys::attributes(m))),
             size: meta.as_ref().map_or(0, |m| m.len()),
-            cloud: meta.as_ref().and_then(|m| cloud::state(&path, m.file_attributes(), m.is_dir())),
+            cloud: meta.as_ref().and_then(|m| cloud::state(&path, crate::sys::attributes(&m), m.is_dir())),
             modified: meta.and_then(|m| m.modified().ok()),
             path,
         }
@@ -837,6 +859,7 @@ struct Volume {
 }
 
 /// Drives with their space. May take long on disconnected network drives: call from another thread.
+#[cfg(windows)]
 fn volumes() -> Vec<Volume> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -869,6 +892,7 @@ fn volumes() -> Vec<Volume> {
 }
 
 /// Total and free bytes of a drive; 0 without a medium (empty reader).
+#[cfg(windows)]
 fn space(root: &Path) -> (u64, u64) {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
@@ -879,6 +903,53 @@ fn space(root: &Path) -> (u64, u64) {
     let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
     unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
     (total, avail)
+}
+
+/// What is mounted and worth a row in the sidebar: local filesystems, each device once (a Btrfs disk with
+/// subvolumes is mounted several times; the shortest path stands for all). May take long on a disconnected drive:
+/// call from another thread.
+#[cfg(not(windows))]
+fn volumes() -> Vec<Volume> {
+    let text = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let mut found: Vec<(String, PathBuf, String)> = text
+        .lines()
+        .filter_map(|line| {
+            let (before, after) = line.split_once(" - ")?;
+            let fields: Vec<&str> = before.split(' ').collect();
+            let (device, point) = (fields.get(2)?, fields.get(4)?.replace("\\040", " "));
+            Some(((*device).to_owned(), PathBuf::from(point), after.split(' ').next()?.to_owned()))
+        })
+        .filter(|(_, point, kind)| index::is_real(kind, point))
+        .collect();
+    found.sort_by_key(|(_, point, _)| point.as_os_str().len());
+    let mut seen = HashSet::new();
+    found.retain(|(device, ..)| seen.insert(device.clone()));
+    found.sort_by(|a, b| a.1.cmp(&b.1));
+    found
+        .into_iter()
+        .map(|(_, root, _)| {
+            let removable = root.starts_with("/run/media") || root.starts_with("/media");
+            let label = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = match removable {
+                true => format!("{label} ({})", tr("Removable drive", "Unidad extraíble")),
+                false => format!("{} ({})", tr("Local disk", "Disco local"), root.display()),
+            };
+            let (total, free) = space(&root);
+            Volume { root, name, total, free }
+        })
+        .collect()
+}
+
+/// Total and free bytes of a filesystem; 0 if it cannot be asked.
+#[cfg(not(windows))]
+fn space(root: &Path) -> (u64, u64) {
+    use std::os::unix::ffi::OsStrExt as _;
+    let Ok(path) = std::ffi::CString::new(root.as_os_str().as_bytes()) else { return (0, 0) };
+    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+    match unsafe { libc::statvfs(path.as_ptr(), &mut stats) } {
+        0 => (u64::from(stats.f_blocks) * u64::from(stats.f_frsize), u64::from(stats.f_bavail) * u64::from(stats.f_frsize)),
+        _ => (0, 0),
+    }
 }
 
 /// User folders shown in Favorites by default: symbol, name (English, Spanish) and subfolder of the home.
@@ -1233,9 +1304,13 @@ impl App {
         let mut process = std::process::Command::new(&launch.program);
         process.args(&launch.args).current_dir(&launch.dir);
         // A console opens its own (otherwise a console program would have nowhere to show); or none.
-        const CREATE_NEW_CONSOLE: u32 = 0x10;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        process.creation_flags(if launch.show_window { CREATE_NEW_CONSOLE } else { CREATE_NO_WINDOW });
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            const CREATE_NEW_CONSOLE: u32 = 0x10;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            process.creation_flags(if launch.show_window { CREATE_NEW_CONSOLE } else { CREATE_NO_WINDOW });
+        }
         if let Err(e) = process.spawn() {
             self.dialog = Some(Dialog::Message(trf!("Could not run \"{}\": {e}", "No se pudo ejecutar «{}»: {e}", command.name)));
         }
@@ -1885,7 +1960,14 @@ impl App {
 
     fn open_with(&mut self, path: &Path) {
         // rundll32 takes the rest of the line as a path; it goes through no console.
-        let spawned = std::process::Command::new("rundll32.exe").raw_arg(format!("shell32.dll,OpenAs_RunDLL {}", path.display())).spawn();
+        #[cfg(windows)]
+        let spawned = {
+            use std::os::windows::process::CommandExt as _;
+            std::process::Command::new("rundll32.exe").raw_arg(format!("shell32.dll,OpenAs_RunDLL {}", path.display())).spawn()
+        };
+        // No desktop has a chooser a program can call: the default one opens it.
+        #[cfg(not(windows))]
+        let spawned = opener::open(path).map_err(std::io::Error::other);
         if let Err(e) = spawned {
             self.dialog = Some(Dialog::Message(trf!("Could not open: {e}", "No se pudo abrir: {e}")));
         }
@@ -1927,7 +2009,7 @@ impl App {
             wake.ping();
         });
         let name = title(&path);
-        let marks = fs::metadata(&path).map_or(0, |m| std::os::windows::fs::MetadataExt::file_attributes(&m));
+        let marks = fs::metadata(&path).map_or(0, |m| crate::sys::attributes(&m));
         self.dialog = Some(Dialog::Properties(path, progress, name, marks));
     }
 
@@ -1939,7 +2021,7 @@ impl App {
             wake.ping();
         });
         // A hash already on the clipboard is compared without pasting it.
-        let copied = clipboard_win::get_clipboard_string().ok().and_then(|t| ops::find_sha256(&t)).unwrap_or_default();
+        let copied = extras::clipboard_text().and_then(|t| ops::find_sha256(&t)).unwrap_or_default();
         self.dialog = Some(Dialog::Hash(path, hashing, copied));
     }
 
@@ -2645,7 +2727,7 @@ impl App {
             progress.cancel.store(true, Relaxed);
             if let (true, Ok(meta)) = (accept, fs::metadata(path)) {
                 // Attributes first: they go by the old path.
-                if std::os::windows::fs::MetadataExt::file_attributes(&meta) != *marks {
+                if crate::sys::attributes(&meta) != *marks {
                     let result = ops::set_attributes(path, *marks);
                     self.report(result);
                 }
@@ -2913,8 +2995,10 @@ impl App {
 }
 
 fn main() {
+    talis_shared::gpu::lean_vulkan();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Add or remove "Open in Explorer" on folders: only on request, in the user's registry.
+    #[cfg(windows)]
     let register = |commands, tolerant| {
         let result = system::run_registry(commands, tolerant);
         match &result {
@@ -2923,11 +3007,29 @@ fn main() {
         }
         std::process::exit(i32::from(result.is_err()));
     };
+    #[cfg(windows)]
     let exe = std::env::current_exe().unwrap_or_default().display().to_string();
+    #[cfg(windows)]
+    let exe_name = exe.to_lowercase();
     match args.first().map(String::as_str) {
+        #[cfg(windows)]
         Some("--register") => register(system::register_commands(&exe, false), false),
+        #[cfg(windows)]
         Some("--set-default") => register(system::register_commands(&exe, true), false),
+        #[cfg(windows)]
         Some("--unregister") => register(system::unregister_commands(), true),
+        // Make this the program that opens folders, or give that back.
+        #[cfg(not(windows))]
+        Some(option @ ("--set-default" | "--unset-default")) => {
+            let result = system::set_default_explorer(option == "--set-default");
+            match &result {
+                Ok(()) => println!("Done."),
+                Err(e) => eprintln!("Failed: {e}"),
+            }
+            std::process::exit(i32::from(result.is_err()));
+        }
+        #[cfg(not(windows))]
+        Some("--setup") => return setup::run(system::product()),
         Some(option @ ("--install" | "--update" | "--uninstall")) => {
             let result = match option {
                 "--install" => system::install(system::proposed()),
@@ -2941,6 +3043,9 @@ fn main() {
             std::process::exit(i32::from(result.is_err()));
         }
         Some("--launcher") => return launcher::run(),
+        // For a shortcut set by hand in a desktop without the portal.
+        #[cfg(not(windows))]
+        Some("--toggle-launcher") => return if !tray::send("open") { launcher::run() },
         // Resident without a window: if the program is already running there is nothing to do.
         Some("--background") => {
             if system::first_instance() {
@@ -2949,7 +3054,8 @@ fn main() {
             return;
         }
         // Opened by hand as TalisFiles-Setup.exe: it is the installer.
-        None if exe.to_lowercase().ends_with("setup.exe") => return setup::run(system::product()),
+        #[cfg(windows)]
+        None if exe_name.ends_with("setup.exe") => return setup::run(system::product()),
         _ => {}
     }
     // Reopened after updating: the previous one must save its state and close first.

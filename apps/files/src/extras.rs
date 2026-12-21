@@ -1,6 +1,8 @@
 //! Windows clipboard, previews, thumbnails, subfolder search and watching.
 
-use crate::i18n::{tr, trf};
+use crate::i18n::tr;
+#[cfg(windows)]
+use crate::i18n::trf;
 use std::{
     collections::HashMap,
     fs,
@@ -12,6 +14,7 @@ use std::{
     },
 };
 
+#[cfg(windows)]
 use clipboard_win::{Clipboard, Getter, formats, raw, register_format};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::RenderImage;
@@ -30,142 +33,309 @@ impl Wake {
     }
 }
 
-const EFFECT_FORMAT: &str = "Preferred DropEffect";
+#[cfg(windows)]
+mod clipboard_windows {
+    use super::*;
+    const EFFECT_FORMAT: &str = "Preferred DropEffect";
 
-/// Puts the files on the clipboard the way Explorer does.
-#[repr(C)]
-struct Point {
-    x: i32,
-    y: i32,
-}
-
-fn cursor() -> Option<Point> {
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn GetCursorPos(point: *mut Point) -> i32;
-    }
-    let mut at = Point { x: 0, y: 0 };
-    (unsafe { GetCursorPos(&mut at) } != 0).then_some(at)
-}
-
-/// The handle of the screen the mouse pointer is on.
-pub fn cursor_monitor() -> Option<isize> {
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn MonitorFromPoint(point: Point, flags: u32) -> isize;
-    }
-    const NEAREST: u32 = 2;
-    cursor().map(|at| unsafe { MonitorFromPoint(at, NEAREST) })
-}
-
-/// Is there another window (or nothing of this application) under the cursor? Used to know when a
-/// drag leaves towards another program, also if that window overlaps ours.
-pub fn cursor_outside(hwnd: isize) -> bool {
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn WindowFromPoint(point: Point) -> isize;
-        fn GetAncestor(hwnd: isize, flags: u32) -> isize;
-    }
-    const GA_ROOT: u32 = 2;
-    let Some(at) = cursor() else {
-        return false;
-    };
-    unsafe {
-        // The video window is a child of ours: its root is still `hwnd`.
-        GetAncestor(WindowFromPoint(at), GA_ROOT) != hwnd
-    }
-}
-
-/// Native Windows drag with these files (like Explorer's): they can be dropped on any
-/// program. Blocks until dropped: Windows requires doing it on the thread that got the
-/// click. If something moves, the folder watcher refreshes the list.
-pub fn drag_out(paths: &[PathBuf]) {
-    use std::{ffi::c_void, os::windows::ffi::OsStrExt as _};
+    /// Puts the files on the clipboard the way Explorer does.
     #[repr(C)]
-    struct Guid(u32, u16, u16, [u8; 8]);
-    const IID_IDATAOBJECT: Guid = Guid(0x0000_010e, 0, 0, [0xc0, 0, 0, 0, 0, 0, 0, 0x46]);
-    #[link(name = "shell32")]
-    unsafe extern "system" {
-        fn ILCreateFromPathW(path: *const u16) -> *mut c_void;
-        fn ILFree(pidl: *mut c_void);
-        fn ILFindLastID(pidl: *const c_void) -> *const c_void;
-        fn SHCreateDataObject(parent: *const c_void, count: u32, children: *const *const c_void, inner: *mut c_void, iid: *const Guid, out: *mut *mut c_void) -> i32;
-        fn SHDoDragDrop(hwnd: isize, data: *mut c_void, source: *mut c_void, ok: u32, effect: *mut u32) -> i32;
+    struct Point {
+        x: i32,
+        y: i32,
     }
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn ReleaseCapture() -> i32;
+
+    fn cursor() -> Option<Point> {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetCursorPos(point: *mut Point) -> i32;
+        }
+        let mut at = Point { x: 0, y: 0 };
+        (unsafe { GetCursorPos(&mut at) } != 0).then_some(at)
     }
-    unsafe {
-        // GPUI keeps the mouse captured while the button is down; the Windows drag needs it free.
-        ReleaseCapture();
-        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
-        // Parent folder and items relative to it, as Explorer does: that way the object also offers
-        // the files as an HDROP list, which is what most programs read.
-        let parent_path = paths.first().and_then(|p| p.parent());
-        let parent = parent_path.map_or(std::ptr::null_mut(), |p| ILCreateFromPathW(wide(p).as_ptr()));
-        let pidls: Vec<*mut c_void> = paths
-            .iter()
-            .filter(|p| p.parent() == parent_path)
-            .map(|p| ILCreateFromPathW(wide(p).as_ptr()))
-            .filter(|p| !p.is_null())
-            .collect();
-        let mut object: *mut c_void = std::ptr::null_mut();
-        if !pidls.is_empty() && !parent.is_null() {
-            let children: Vec<*const c_void> = pidls.iter().map(|p| ILFindLastID(*p)).collect();
-            SHCreateDataObject(parent, children.len() as u32, children.as_ptr(), std::ptr::null_mut(), &IID_IDATAOBJECT, &mut object);
+
+    /// The handle of the screen the mouse pointer is on.
+    pub fn cursor_monitor() -> Option<isize> {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MonitorFromPoint(point: Point, flags: u32) -> isize;
         }
-        if !object.is_null() {
-            let mut effect = 0u32;
-            // COPY | MOVE | LINK. No drag source of our own: Windows uses Explorer's.
-            SHDoDragDrop(0, object, std::ptr::null_mut(), 7, &mut effect);
-            // Release: third entry of the method table of every COM object.
-            let table = *object.cast::<*const usize>();
-            let release: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*table.add(2));
-            release(object);
+        const NEAREST: u32 = 2;
+        cursor().map(|at| unsafe { MonitorFromPoint(at, NEAREST) })
+    }
+
+    /// Is there another window (or nothing of this application) under the cursor? Used to know when a
+    /// drag leaves towards another program, also if that window overlaps ours.
+    pub fn cursor_outside(hwnd: isize) -> bool {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn WindowFromPoint(point: Point) -> isize;
+            fn GetAncestor(hwnd: isize, flags: u32) -> isize;
         }
-        for pidl in pidls.into_iter().chain([parent]).filter(|p| !p.is_null()) {
-            ILFree(pidl);
+        const GA_ROOT: u32 = 2;
+        let Some(at) = cursor() else {
+            return false;
+        };
+        unsafe {
+            // The video window is a child of ours: its root is still `hwnd`.
+            GetAncestor(WindowFromPoint(at), GA_ROOT) != hwnd
         }
     }
-}
 
-pub fn clipboard_set(paths: &[PathBuf], cut: bool) -> Result<(), String> {
-    let text = |e: clipboard_win::ErrorCode| trf!("Clipboard: {e}", "Portapapeles: {e}");
-    let _open = Clipboard::new_attempts(10).map_err(text)?;
-    raw::empty().map_err(text)?;
-    let list: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-    raw::set_file_list_with(&list, clipboard_win::options::NoClear).map_err(text)?;
-    if let Some(format) = register_format(EFFECT_FORMAT) {
-        let effect: u32 = if cut { 2 } else { 5 };
-        raw::set_without_clear(format.get(), &effect.to_le_bytes()).map_err(text)?;
+    /// Native Windows drag with these files (like Explorer's): they can be dropped on any
+    /// program. Blocks until dropped: Windows requires doing it on the thread that got the
+    /// click. If something moves, the folder watcher refreshes the list.
+    pub fn drag_out(paths: &[PathBuf]) {
+        use std::{ffi::c_void, os::windows::ffi::OsStrExt as _};
+        #[repr(C)]
+        struct Guid(u32, u16, u16, [u8; 8]);
+        const IID_IDATAOBJECT: Guid = Guid(0x0000_010e, 0, 0, [0xc0, 0, 0, 0, 0, 0, 0, 0x46]);
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn ILCreateFromPathW(path: *const u16) -> *mut c_void;
+            fn ILFree(pidl: *mut c_void);
+            fn ILFindLastID(pidl: *const c_void) -> *const c_void;
+            fn SHCreateDataObject(parent: *const c_void, count: u32, children: *const *const c_void, inner: *mut c_void, iid: *const Guid, out: *mut *mut c_void) -> i32;
+            fn SHDoDragDrop(hwnd: isize, data: *mut c_void, source: *mut c_void, ok: u32, effect: *mut u32) -> i32;
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn ReleaseCapture() -> i32;
+        }
+        unsafe {
+            // GPUI keeps the mouse captured while the button is down; the Windows drag needs it free.
+            ReleaseCapture();
+            let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+            // Parent folder and items relative to it, as Explorer does: that way the object also offers
+            // the files as an HDROP list, which is what most programs read.
+            let parent_path = paths.first().and_then(|p| p.parent());
+            let parent = parent_path.map_or(std::ptr::null_mut(), |p| ILCreateFromPathW(wide(p).as_ptr()));
+            let pidls: Vec<*mut c_void> = paths
+                .iter()
+                .filter(|p| p.parent() == parent_path)
+                .map(|p| ILCreateFromPathW(wide(p).as_ptr()))
+                .filter(|p| !p.is_null())
+                .collect();
+            let mut object: *mut c_void = std::ptr::null_mut();
+            if !pidls.is_empty() && !parent.is_null() {
+                let children: Vec<*const c_void> = pidls.iter().map(|p| ILFindLastID(*p)).collect();
+                SHCreateDataObject(parent, children.len() as u32, children.as_ptr(), std::ptr::null_mut(), &IID_IDATAOBJECT, &mut object);
+            }
+            if !object.is_null() {
+                let mut effect = 0u32;
+                // COPY | MOVE | LINK. No drag source of our own: Windows uses Explorer's.
+                SHDoDragDrop(0, object, std::ptr::null_mut(), 7, &mut effect);
+                // Release: third entry of the method table of every COM object.
+                let table = *object.cast::<*const usize>();
+                let release: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*table.add(2));
+                release(object);
+            }
+            for pidl in pidls.into_iter().chain([parent]).filter(|p| !p.is_null()) {
+                ILFree(pidl);
+            }
+        }
     }
-    Ok(())
-}
 
-/// Files on the clipboard and whether they must be moved.
-pub fn clipboard_get() -> Option<(Vec<PathBuf>, bool)> {
-    let _open = Clipboard::new_attempts(10).ok()?;
-    let mut paths: Vec<PathBuf> = Vec::new();
-    formats::FileList.read_clipboard(&mut paths).ok()?;
-    let mut effect = Vec::new();
-    if let Some(format) = register_format(EFFECT_FORMAT) {
-        let _ = raw::get_vec(format.get(), &mut effect);
+    pub fn clipboard_set(paths: &[PathBuf], cut: bool) -> Result<(), String> {
+        let text = |e: clipboard_win::ErrorCode| trf!("Clipboard: {e}", "Portapapeles: {e}");
+        let _open = Clipboard::new_attempts(10).map_err(text)?;
+        raw::empty().map_err(text)?;
+        let list: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        raw::set_file_list_with(&list, clipboard_win::options::NoClear).map_err(text)?;
+        if let Some(format) = register_format(EFFECT_FORMAT) {
+            let effect: u32 = if cut { 2 } else { 5 };
+            raw::set_without_clear(format.get(), &effect.to_le_bytes()).map_err(text)?;
+        }
+        Ok(())
     }
-    let cut = effect.first().is_some_and(|e| e & 2 != 0 && e & 1 == 0);
-    (!paths.is_empty()).then_some((paths, cut))
-}
 
-pub fn clipboard_has_files() -> bool {
-    raw::is_format_avail(formats::CF_HDROP)
-}
+    /// Files on the clipboard and whether they must be moved.
+    pub fn clipboard_get() -> Option<(Vec<PathBuf>, bool)> {
+        let _open = Clipboard::new_attempts(10).ok()?;
+        let mut paths: Vec<PathBuf> = Vec::new();
+        formats::FileList.read_clipboard(&mut paths).ok()?;
+        let mut effect = Vec::new();
+        if let Some(format) = register_format(EFFECT_FORMAT) {
+            let _ = raw::get_vec(format.get(), &mut effect);
+        }
+        let cut = effect.first().is_some_and(|e| e & 2 != 0 && e & 1 == 0);
+        (!paths.is_empty()).then_some((paths, cut))
+    }
 
-/// After moving what was cut, the clipboard points to paths that no longer exist.
-pub fn clipboard_clear() {
-    if let Ok(_open) = Clipboard::new_attempts(10) {
-        let _ = raw::empty();
+    pub fn clipboard_text() -> Option<String> {
+        clipboard_win::get_clipboard_string().ok()
+    }
+
+    pub fn clipboard_has_files() -> bool {
+        raw::is_format_avail(formats::CF_HDROP)
+    }
+
+    /// After moving what was cut, the clipboard points to paths that no longer exist.
+    pub fn clipboard_clear() {
+        if let Ok(_open) = Clipboard::new_attempts(10) {
+            let _ = raw::empty();
+        }
+    }
+
+
+}
+#[cfg(windows)]
+pub use clipboard_windows::*;
+
+/// Files on the clipboard, Linux way: the type `x-special/gnome-copied-files` ("copy" or "cut", then one `file://`
+/// address per line), which GNOME, KDE and the rest of the file managers read and write. Wayland and X11 have no
+/// call for it in std or GPUI, so `wl-copy` and `xclip` do the talking when they are installed; whatever happens,
+/// what was copied here can be pasted here.
+#[cfg(not(windows))]
+mod clipboard_linux {
+    use std::{
+        io::Write as _,
+        path::PathBuf,
+        process::{Command, Stdio},
+        sync::Mutex,
+        time::{Duration, Instant},
+    };
+
+    use crate::i18n::tr;
+
+    const KIND: &str = "x-special/gnome-copied-files";
+    static LOCAL: Mutex<Option<(Vec<PathBuf>, bool)>> = Mutex::new(None);
+    /// When the system's clipboard was last asked whether it holds files, and what it said.
+    static ASKED: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+
+    fn wayland() -> bool {
+        std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+    }
+
+    /// The program that reads the clipboard, with what it needs to be asked for `kind`.
+    fn reader(kind: &str) -> Command {
+        let mut command = if wayland() { Command::new("wl-paste") } else { Command::new("xclip") };
+        match wayland() {
+            true => command.args(["--no-newline", "--type", kind]),
+            false => command.args(["-selection", "clipboard", "-o", "-t", kind]),
+        };
+        command.stdin(Stdio::null()).stderr(Stdio::null());
+        command
+    }
+
+    /// Gives `data` to the clipboard as `kind`; it stays served by the tool after this returns.
+    fn offer(kind: &str, data: &[u8]) -> bool {
+        let mut command = if wayland() { Command::new("wl-copy") } else { Command::new("xclip") };
+        match wayland() {
+            true => command.args(["--type", kind]),
+            false => command.args(["-selection", "clipboard", "-t", kind]),
+        };
+        let Ok(mut child) = command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+        let sent = child.stdin.take().is_some_and(|mut stdin| stdin.write_all(data).is_ok());
+        // The tool stays alive serving the clipboard: it is not waited for.
+        std::thread::spawn(move || drop(child.wait()));
+        sent
+    }
+
+    fn encode(path: &std::path::Path) -> String {
+        let mut out = String::from("file://");
+        for byte in path.as_os_str().as_encoded_bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => out.push(char::from(*byte)),
+                other => out.push_str(&format!("%{other:02X}")),
+            }
+        }
+        out
+    }
+
+    fn decode(address: &str) -> Option<PathBuf> {
+        let text = address.trim().strip_prefix("file://")?;
+        let bytes = text.as_bytes();
+        let (mut out, mut at) = (Vec::with_capacity(bytes.len()), 0);
+        while at < bytes.len() {
+            let escaped = (bytes[at] == b'%').then(|| bytes.get(at + 1..at + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok())).flatten();
+            match escaped {
+                Some(byte) => (out.push(byte), at += 3).1,
+                None => (out.push(bytes[at]), at += 1).1,
+            }
+        }
+        Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
+    }
+
+    fn parse(text: &str) -> Option<(Vec<PathBuf>, bool)> {
+        let mut lines = text.lines();
+        let cut = lines.next()? == "cut";
+        let paths: Vec<PathBuf> = lines.filter_map(decode).collect();
+        (!paths.is_empty()).then_some((paths, cut))
+    }
+
+    pub fn clipboard_set(paths: &[PathBuf], cut: bool) -> Result<(), String> {
+        if let Ok(mut local) = LOCAL.lock() {
+            *local = Some((paths.to_vec(), cut));
+        }
+        let text = std::iter::once((if cut { "cut" } else { "copy" }).to_owned()).chain(paths.iter().map(|p| encode(p))).collect::<Vec<_>>().join("\n");
+        // Without wl-copy or xclip the files can still be pasted inside Talis Files.
+        let _ = offer(KIND, text.as_bytes());
+        Ok(())
+    }
+
+    /// Files on the clipboard and whether they must be moved.
+    pub fn clipboard_get() -> Option<(Vec<PathBuf>, bool)> {
+        let system = reader(KIND).output().ok().filter(|out| out.status.success()).and_then(|out| parse(&String::from_utf8_lossy(&out.stdout)));
+        system.or_else(|| LOCAL.lock().ok().and_then(|local| local.clone()))
+    }
+
+    pub fn clipboard_has_files() -> bool {
+        if LOCAL.lock().is_ok_and(|local| local.is_some()) {
+            return true;
+        }
+        // A menu asks every time it is drawn: the tool is only run once in a while.
+        let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((when, answer)) = *asked {
+            if when.elapsed() < Duration::from_secs(2) {
+                return answer;
+            }
+        }
+        let list = if wayland() { Command::new("wl-paste").arg("--list-types").stdin(Stdio::null()).stderr(Stdio::null()).output() } else { Command::new("xclip").args(["-selection", "clipboard", "-o", "-t", "TARGETS"]).stdin(Stdio::null()).stderr(Stdio::null()).output() };
+        let answer = list.is_ok_and(|out| String::from_utf8_lossy(&out.stdout).lines().any(|line| line.trim() == KIND || line.trim() == "text/uri-list"));
+        *asked = Some((Instant::now(), answer));
+        answer
+    }
+
+    /// After moving what was cut, the clipboard points to paths that no longer exist.
+    pub fn clipboard_clear() {
+        if let Ok(mut local) = LOCAL.lock() {
+            *local = None;
+        }
+        if let Ok(mut asked) = ASKED.lock() {
+            *asked = None;
+        }
+        let _ = if wayland() { Command::new("wl-copy").arg("--clear").status() } else { offer("text/plain", b"").then(|| std::process::ExitStatus::default()).ok_or_else(|| std::io::Error::other(tr("no clipboard", "sin portapapeles"))) };
+    }
+
+    pub fn clipboard_text() -> Option<String> {
+        let out = if wayland() { Command::new("wl-paste").arg("--no-newline").stdin(Stdio::null()).stderr(Stdio::null()).output() } else { Command::new("xclip").args(["-selection", "clipboard", "-o"]).stdin(Stdio::null()).stderr(Stdio::null()).output() }.ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// Nothing starts a drag towards other programs here yet (GPUI's own drag works inside the window).
+    pub fn drag_out(_paths: &[PathBuf]) {}
+
+    pub fn cursor_outside(_window: isize) -> bool {
+        false
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn files_go_through_the_clipboard_format_and_back() {
+            let paths = [PathBuf::from("/home/a/My file é.txt"), PathBuf::from("/tmp/b")];
+            let text = std::iter::once("cut".to_owned()).chain(paths.iter().map(|p| encode(p))).collect::<Vec<_>>().join("\n");
+            assert!(text.contains("My%20file%20%C3%A9.txt"));
+            assert_eq!(parse(&text), Some((paths.to_vec(), true)));
+            assert_eq!(parse("copy"), None);
+        }
     }
 }
+#[cfg(not(windows))]
+pub use clipboard_linux::*;
 
 fn kind(path: &Path) -> String {
     path.extension()
@@ -182,7 +352,7 @@ pub fn is_image(path: &Path) -> bool {
 
 /// Programs and shortcuts: their thumbnail is the icon Windows gives them.
 fn has_own_icon(path: &Path) -> bool {
-    matches!(kind(path).as_str(), "exe" | "lnk" | "msi") || path.starts_with("shell:AppsFolder")
+    matches!(kind(path).as_str(), "exe" | "lnk" | "msi" | "desktop") || path.starts_with("shell:AppsFolder")
 }
 
 /// What shows with its own drawing in the list and in the grid.
@@ -190,7 +360,25 @@ pub fn has_thumbnail(path: &Path) -> bool {
     is_image(path) || has_own_icon(path)
 }
 
+/// The icon of a program: the one its `.desktop` file names, looked for in the icon themes.
+#[cfg(not(windows))]
+pub fn shell_icon(path: &Path) -> Option<Arc<RenderImage>> {
+    if kind(path) != "desktop" {
+        return None;
+    }
+    let icon = crate::desktop_linux::icon_of(path)?;
+    if kind(&icon) == "svg" {
+        return vector(&icon, 128);
+    }
+    let mut reader = image::ImageReader::open(icon).ok()?.with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(64 << 20);
+    reader.limits(limits);
+    Some(render(shrunk(reader.decode().ok()?, 128), false))
+}
+
 /// The icon Windows shows for this file (`IShellItemImageFactory`). The thread must have COM.
+#[cfg(windows)]
 pub fn shell_icon(path: &Path) -> Option<Arc<RenderImage>> {
     use std::{ffi::c_void, os::windows::ffi::OsStrExt as _};
     #[repr(C)]
@@ -743,23 +931,25 @@ impl Thumbs {
         let (ask, asked) = mpsc::channel::<PathBuf>();
         let (send, done) = mpsc::channel();
         std::thread::spawn(move || {
+            #[cfg(windows)]
             #[link(name = "ole32")]
             unsafe extern "system" {
                 fn OleInitialize(reserved: *mut std::ffi::c_void) -> i32;
                 fn OleUninitialize();
             }
+            #[cfg(windows)]
             unsafe { OleInitialize(std::ptr::null_mut()) };
             // Ends by itself when `Thumbs` is dropped.
             for path in asked {
                 // Nothing is read of what is only in the cloud: doing it would download it.
-                use std::os::windows::fs::MetadataExt as _;
-                let away = fs::symlink_metadata(&path).is_ok_and(|m| crate::cloud::online_only(m.file_attributes()));
+                let away = fs::symlink_metadata(&path).is_ok_and(|m| crate::cloud::online_only(crate::sys::attributes(&m)));
                 let image = if away { None } else { thumbnail(&path, 256) };
                 if send.send((path, image)).is_err() {
                     break;
                 }
                 wake.ping();
             }
+            #[cfg(windows)]
             unsafe { OleUninitialize() };
         });
         Self { ask, done, cache: HashMap::new() }
@@ -868,10 +1058,9 @@ fn plain_text(path: &Path) -> Option<String> {
 
 /// Is `needle` (already lowercase) written inside the file? Office documents and plain text (UTF-8 or UTF-16).
 fn contains_text(path: &Path, needle: &str) -> bool {
-    use std::os::windows::fs::MetadataExt as _;
     let Ok(meta) = fs::metadata(path) else { return false };
     // Reading what is only in the cloud would download it.
-    if meta.len() > CONTENT_LIMIT || crate::cloud::online_only(meta.file_attributes()) {
+    if meta.len() > CONTENT_LIMIT || crate::cloud::online_only(crate::sys::attributes(&meta)) {
         return false;
     }
     let text = match kind(path).as_str() {
@@ -972,6 +1161,7 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_program_has_its_icon() {
         #[link(name = "ole32")]

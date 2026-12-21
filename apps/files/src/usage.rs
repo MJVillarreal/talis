@@ -2,7 +2,6 @@
 
 use std::{
     fs,
-    os::windows::fs::MetadataExt as _,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
@@ -261,7 +260,7 @@ fn list(id: u32, dir: PathBuf) -> Listed {
             listed.folders.push(name);
         } else {
             // The metadata of a Windows listing already comes with it: no extra call.
-            let size = entry.metadata().map_or(0, |m| if m.file_attributes() & NOT_ON_DISK != 0 { 0 } else { m.len() });
+            let size = entry.metadata().map_or(0, |m| if crate::sys::attributes(&m) & NOT_ON_DISK != 0 { 0 } else { m.len() });
             listed.size += size;
             listed.count += 1;
             listed.files.push((name.into_boxed_str(), size));

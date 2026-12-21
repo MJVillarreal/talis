@@ -96,18 +96,20 @@ mod tests {
     fn tags_persist_and_follow_moves() {
         let root = std::env::temp_dir().join(format!("talis-tags-{}", std::process::id()));
         let file = root.join("tags.txt");
-        let paths = [r"C:\photos", r"C:\photos\a.jpg", r"C:\photos2\b.jpg"].map(PathBuf::from);
+        // Written as on Windows and read with the separator of the system the test runs on.
+        let p = |text: &str| PathBuf::from(text.replace('\\', std::path::MAIN_SEPARATOR_STR));
+        let paths = [r"C:\photos", r"C:\photos\a.jpg", r"C:\photos2\b.jpg"].map(p);
         let mut tags = Tags::load(file.clone());
         tags.set(&paths, Some(3)).unwrap();
         tags.set(&paths[..1], Some(0)).unwrap();
         // Renaming the folder moves what is inside, but not what merely starts the same.
-        tags.moved(Path::new(r"C:\photos"), Path::new(r"D:\old"));
+        tags.moved(&p(r"C:\photos"), &p(r"D:\old"));
         let back = Tags::load(file);
-        assert_eq!(back.get(Path::new(r"D:\old")), Some(0));
-        assert_eq!(back.paths(3), [r"C:\photos2\b.jpg", r"D:\old\a.jpg"].map(PathBuf::from));
+        assert_eq!(back.get(&p(r"D:\old")), Some(0));
+        assert_eq!(back.paths(3), [r"C:\photos2\b.jpg", r"D:\old\a.jpg"].map(p));
         assert_eq!(back.used(), [0, 3]);
         let mut back = back;
-        back.set(&[PathBuf::from(r"D:\old")], None).unwrap();
+        back.set(&[p(r"D:\old")], None).unwrap();
         assert_eq!(back.used(), [3]);
         let _ = fs::remove_dir_all(root);
     }

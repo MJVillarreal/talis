@@ -14,6 +14,7 @@ use std::{
 };
 
 use crate::extras::Wake;
+use crate::sys::Quiet as _;
 use talis_shared::install::{env_dir, install_dir, log_failure, replace_exe, roll_back, start_menu_link, start_menu_shortcut, start_staying, words};
 pub use talis_shared::install::run_registry;
 
@@ -249,7 +250,7 @@ const UNINSTALL: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninsta
 /// Closes the running launcher (and nothing else), so the executable can be replaced.
 fn stop_launcher(exe: &str) {
     let script = format!("Get-CimInstance Win32_Process -Filter \"name='{exe}'\" | Where-Object CommandLine -like '*--launcher*' | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; Wait-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }}");
-    let _ = Command::new("powershell.exe").args(["-NoProfile", "-Command", &script]).creation_flags(0x0800_0000).status();
+    let _ = Command::new("powershell.exe").args(["-NoProfile", "-Command", &script]).quiet().status();
 }
 
 /// The data (settings, tabs, tags and index) moves from the folder with the previous name to the new one.
@@ -344,7 +345,7 @@ pub struct Options {
 }
 
 fn reg_query(key: &str, value: &[&str]) -> Option<String> {
-    let out = Command::new("reg.exe").args(["query", key]).args(value).creation_flags(0x0800_0000).output().ok()?;
+    let out = Command::new("reg.exe").args(["query", key]).args(value).quiet().output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -504,7 +505,7 @@ pub fn uninstall() -> io::Result<()> {
         Command::new("cmd.exe")
             .raw_arg(format!("/c ping -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display()))
             .current_dir(std::env::temp_dir())
-            .creation_flags(0x0800_0000)
+            .quiet()
             .spawn()?;
     } else if dir.exists() {
         fs::remove_dir_all(dir)?;

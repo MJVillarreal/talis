@@ -3,9 +3,7 @@
 use crate::i18n::{tr, trf};
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::c_void,
     fs, io,
-    os::windows::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
 };
@@ -136,28 +134,41 @@ impl Progress {
     }
 }
 
+#[cfg(windows)]
 type ProgressRoutine =
-    unsafe extern "system" fn(i64, i64, i64, i64, u32, u32, isize, isize, *mut c_void) -> u32;
+    unsafe extern "system" fn(i64, i64, i64, i64, u32, u32, isize, isize, *mut std::ffi::c_void) -> u32;
 
 // std does not expose copy with progress nor lets you mark a folder as hidden.
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn CopyFileExW(
         from: *const u16,
         to: *const u16,
         routine: Option<ProgressRoutine>,
-        data: *mut c_void,
+        data: *mut std::ffi::c_void,
         cancel: *mut i32,
         flags: u32,
     ) -> i32;
     fn SetFileAttributesW(path: *const u16, attributes: u32) -> i32;
 }
 
+#[cfg(windows)]
 fn wide(p: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt as _;
     p.as_os_str().encode_wide().chain([0]).collect()
 }
 
+/// Read only (the only one a file has here: a hidden file is one whose name starts with a dot).
+#[cfg(not(windows))]
+pub fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
+    let mut permissions = fs::metadata(path)?.permissions();
+    permissions.set_readonly(attributes & 0x1 != 0);
+    fs::set_permissions(path, permissions)
+}
+
 /// Read only, hidden and the rest, as Windows numbers them.
+#[cfg(windows)]
 pub fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
     // 0x80 is "normal": zero is not accepted.
     match unsafe { SetFileAttributesW(wide(path).as_ptr(), if attributes == 0 { 0x80 } else { attributes }) } {
@@ -166,11 +177,13 @@ pub fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
     }
 }
 
+#[cfg(windows)]
 struct FileCopy<'a> {
     progress: &'a Progress,
     seen: u64,
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn on_progress(
     _: i64,
     copied: i64,
@@ -180,7 +193,7 @@ unsafe extern "system" fn on_progress(
     _: u32,
     _: isize,
     _: isize,
-    data: *mut c_void,
+    data: *mut std::ffi::c_void,
 ) -> u32 {
     // `data` is the FileCopy of `copy_file`, alive as long as the call lasts.
     let file = unsafe { &mut *data.cast::<FileCopy>() };
@@ -194,7 +207,45 @@ unsafe extern "system" fn on_progress(
     u32::from(file.progress.cancel.load(Relaxed)) // 0 continues, 1 cancels and deletes the partial file
 }
 
+/// How much goes in each step: between steps a copy can be paused or cancelled.
+#[cfg(not(windows))]
+const STEP: u64 = 16 << 20;
+
+/// Copies content, date and permissions; fails if the destination exists. The kernel moves the bytes
+/// (`copy_file_range`, which on a copy-on-write disk shares them instead of writing them again).
+#[cfg(not(windows))]
+fn copy_file(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
+    use io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    progress.copying.store(true, Relaxed);
+    let mut from = fs::File::open(src)?;
+    let meta = from.metadata()?;
+    let mut to = fs::OpenOptions::new().write(true).create_new(true).mode(meta.permissions().mode() & 0o7777).open(dst)?;
+    loop {
+        // Holding here holds the copy.
+        while progress.paused.load(Relaxed) && !progress.cancel.load(Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if progress.cancel.load(Relaxed) {
+            drop(to);
+            let _ = fs::remove_file(dst);
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let copied = io::copy(&mut (&mut from).take(STEP), &mut to)?;
+        progress.bytes.fetch_add(copied, Relaxed);
+        if copied < STEP {
+            break;
+        }
+    }
+    if let Ok(modified) = meta.modified() {
+        let _ = to.set_modified(modified);
+    }
+    Ok(())
+}
+
 /// Copies content, date and attributes; fails if the destination exists.
+#[cfg(windows)]
 fn copy_file(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
     const FAIL_IF_EXISTS: u32 = 1;
     let (from, to) = (wide(src), wide(dst));
@@ -361,9 +412,12 @@ fn walk(src: &Path, dst: &Path, progress: &Progress, errors: &mut Vec<String>, f
         }
     }
     // Read only, hidden and system.
-    let marks = meta.file_attributes() & 0x7;
-    if marks != 0 && unsafe { SetFileAttributesW(wide(dst).as_ptr(), marks) } == 0 {
-        errors.push(fail(io::Error::last_os_error()));
+    #[cfg(windows)]
+    {
+        let marks = crate::sys::attributes(&meta) & 0x7;
+        if marks != 0 && unsafe { SetFileAttributesW(wide(dst).as_ptr(), marks) } == 0 {
+            errors.push(fail(io::Error::last_os_error()));
+        }
     }
 }
 
@@ -570,6 +624,7 @@ mod tests {
         times.sort_by(f64::total_cmp);
         eprintln!("TALIS copy {}: median {:.2} s (runs {:.2} {:.2} {:.2})", src.display(), times[1], times[0], times[1], times[2]);
     }
+    #[cfg(windows)]
     #[test]
     fn attributes_are_set_and_cleared() {
         use std::os::windows::fs::MetadataExt;
@@ -659,8 +714,10 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn keeps_attributes_and_moves_across_drives() {
+        use std::os::windows::fs::MetadataExt as _;
         let root = scratch("marks");
         let src = root.join("source");
         fs::create_dir_all(src.join("hidden")).unwrap();
@@ -685,6 +742,7 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_failure_neither_stops_the_copy_nor_deletes_the_source() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -699,6 +757,33 @@ mod tests {
         let mut errors = Vec::new();
         move_across(&src, &root.join("target"), &Progress::default(), &mut errors);
         drop(lock);
+
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(root.join("target/a").exists() && root.join("target/c").exists());
+        assert!(src.join("a").exists() && src.join("b").exists() && src.join("c").exists());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn on_linux_a_failure_neither_stops_the_copy_nor_deletes_the_source() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = scratch("failure");
+        let src = root.join("source");
+        fs::create_dir_all(&src).unwrap();
+        for name in ["a", "b", "c"] {
+            fs::write(src.join(name), name).unwrap();
+        }
+        // A file nobody can read, as a locked one is on Windows (root reads anything: the test is only meaningful without it).
+        fs::set_permissions(src.join("b"), fs::Permissions::from_mode(0)).unwrap();
+        if fs::File::open(src.join("b")).is_ok() {
+            return;
+        }
+
+        let mut errors = Vec::new();
+        move_across(&src, &root.join("target"), &Progress::default(), &mut errors);
+        fs::set_permissions(src.join("b"), fs::Permissions::from_mode(0o644)).unwrap();
 
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert!(root.join("target/a").exists() && root.join("target/c").exists());

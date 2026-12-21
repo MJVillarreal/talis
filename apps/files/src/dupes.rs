@@ -5,7 +5,6 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs, io,
     io::Read as _,
-    os::windows::fs::MetadataExt as _,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
@@ -71,14 +70,14 @@ pub fn scan(root: &Path, hidden: bool, stop: &AtomicBool, mut found: impl FnMut(
                 continue;
             };
             // Links point somewhere else; what is only in the cloud would have to be downloaded.
-            if kind.is_symlink() || (!hidden && meta.file_attributes() & 0x2 != 0) {
+            if kind.is_symlink() || (!hidden && crate::sys::is_hidden(&entry.path(), crate::sys::attributes(&meta))) {
                 continue;
             }
             if kind.is_dir() {
                 if !kept_out(&entry.path()) {
                     pending.push(entry.path());
                 }
-            } else if meta.len() > 0 && !crate::cloud::online_only(meta.file_attributes()) {
+            } else if meta.len() > 0 && !crate::cloud::online_only(crate::sys::attributes(&meta)) {
                 sizes.entry(meta.len()).or_default().push(Entry::from(entry));
             }
         }
