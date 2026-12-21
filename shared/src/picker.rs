@@ -117,7 +117,7 @@ impl ColorPicker {
         cx.notify();
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
+    pub fn close(&mut self, cx: &mut Context<Self>) {
         if self.open {
             (self.open, self.moved) = (false, Some(Instant::now()));
             cx.notify();
