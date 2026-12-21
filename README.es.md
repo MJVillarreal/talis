@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/juanigarciadev/talis/releases/download/hub-v0.2.1/Talis.exe"><img alt="Descargar Talis, el centro portátil" src="https://img.shields.io/badge/Descargar_Talis-0A64C8?style=for-the-badge&logo=windows11&logoColor=white"></a>
+  <a href="https://github.com/juanigarciadev/talis/releases/download/hub-v0.3.0/Talis.exe"><img alt="Descargar Talis, el centro portátil" src="https://img.shields.io/badge/Descargar_Talis-0A64C8?style=for-the-badge&logo=windows11&logoColor=white"></a>
   <a href="https://github.com/juanigarciadev/talis/releases/download/files-v0.4.0/TalisFiles-Setup.exe"><img alt="Descargar Talis Files" src="https://img.shields.io/badge/Talis_Files-232326?style=for-the-badge"></a>
   <a href="https://github.com/juanigarciadev/talis/releases/download/shot-v0.2.0/TalisShot-Setup.exe"><img alt="Descargar Talis Shot" src="https://img.shields.io/badge/Talis_Shot-232326?style=for-the-badge"></a>
   <a href="https://github.com/juanigarciadev/talis/releases/download/replay-v0.1.5/TalisReplay-Setup.exe"><img alt="Descargar Talis Replay" src="https://img.shields.io/badge/Talis_Replay-232326?style=for-the-badge"></a>
