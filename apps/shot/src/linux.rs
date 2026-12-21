@@ -33,6 +33,8 @@ const OPTIONS_HEIGHT: i32 = 38;
 const BAR_GAP: i32 = 6;
 /// How near a side has to be to be grabbed.
 const REACH: i32 = 8;
+/// The cross of the cursor is drawn this far up and left of the point the compositor reports, in pixels.
+const CROSS: f32 = 1.0;
 
 pub fn main() {
     let done = |result: std::io::Result<()>| {
@@ -237,6 +239,10 @@ struct Shot {
     /// The color of the numbers; without one, what suits the circle.
     ink: Option<u32>,
     picker: Entity<ColorPicker>,
+    /// Where the mouse is, in the units of the window.
+    mouse: Option<Point>,
+    /// The same, without rounding, to center what follows it.
+    exact: (f32, f32),
 }
 
 impl Shot {
@@ -252,7 +258,7 @@ impl Shot {
             cx.notify();
         })
         .detach();
-        Shot {
+        let mut shot = Shot {
             focus: cx.focus_handle(),
             shown,
             part: Arc::new(part),
@@ -272,7 +278,21 @@ impl Shot {
             filled: [false, false, true],
             ink: None,
             picker,
+            mouse: None,
+            exact: (0.0, 0.0),
+        };
+        // To look at the bar without a mouse: TALIS_DEBUG_TOOL=number (or box, ellipse, blur…) starts with an area chosen.
+        if let Ok(name) = std::env::var("TALIS_DEBUG_TOOL") {
+            let (w, h) = size;
+            shot.area = Some(Rect { left: w / 4, top: h / 4, right: w * 3 / 4, bottom: h * 3 / 4 });
+            shot.tool = [("pencil", Pick::Pencil), ("line", Pick::Line), ("arrow", Pick::Arrow), ("box", Pick::Box), ("ellipse", Pick::Ellipse), ("number", Pick::Number), ("marker", Pick::Marker), ("pixelate", Pick::Pixelate), ("blur", Pick::Blur)].into_iter().find(|(n, _)| *n == name).map(|(_, t)| t);
+            shot.mouse = Some(model::point(w / 2, h / 2));
+            shot.exact = (w as f32 / 2.0, h as f32 / 2.0);
+            let mark = Mark::new(Pick::Number, shot.color, shot.width, model::point(w / 2 + 200, h / 2), true, 1, None);
+            let placed = shot.placed(mark);
+            shot.marks.push(placed);
         }
+        shot
     }
 
     /// Does the tool in hand come filled?
@@ -333,7 +353,9 @@ impl Shot {
             if let (Some(pick), true) = (self.tool, area.contains(p)) {
                 self.picker.update(cx, |picker, cx| picker.close(cx));
                 let number = self.marks.iter().filter(|m| m.mark.pick == Pick::Number).count() as u32 + 1;
-                let mark = Mark::new(pick, self.color, self.width, p, self.fill(pick), number, self.ink);
+                // What is drawn is centered on the cross that is seen, not on the point under its corner.
+                let seen = model::point((f32::from(event.position.x) - CROSS).floor() as i32, (f32::from(event.position.y) - CROSS).floor() as i32);
+                let mark = Mark::new(pick, self.color, self.width, seen, self.fill(pick), number, self.ink);
                 self.undone.clear();
                 // A numbered circle is one click; the rest follow the mouse.
                 if pick == Pick::Number {
@@ -358,6 +380,11 @@ impl Shot {
 
     fn moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         let p = self.at(event.position);
+        if self.tool.is_some() {
+            self.mouse = Some(p);
+            self.exact = (f32::from(event.position.x), f32::from(event.position.y));
+            cx.notify();
+        }
         match self.drag {
             Drag::Choosing(from) => self.area = Some(Rect::between(from, p).within(self.screen())),
             Drag::Pulling(grip, last) => {
@@ -704,8 +731,8 @@ impl Render for Shot {
                 let ink = rgb(mark.shape.color);
                 div()
                     .absolute()
-                    .left(px(at.x as f32 - mark.radius()))
-                    .top(px(at.y as f32 - mark.radius()))
+                    .left(px(at.x as f32 + 0.5 - mark.radius()))
+                    .top(px(at.y as f32 + 0.5 - mark.radius()))
                     .size(px(diameter))
                     .flex()
                     .items_center()
@@ -758,8 +785,18 @@ impl Render for Shot {
             let tools = PICKS.into_iter().filter_map(|t| icons.iter().find(|(i, _, _)| *i == t).copied()).map(|(t, icon, id)| {
                 button(id, icon, tool == Some(t)).on_click(cx.listener(move |this, _, _, cx| this.pick(t, cx)))
             });
+            // The ring and the color are apart (a gap of a pixel): with the color under the ring its edge shows jagged.
             let swatch = |id: (&'static str, usize), c: u32, on: bool| {
-                div().id(id).flex_none().size(px(20.0)).rounded_full().bg(rgb(c)).border_2().border_color(if on { rgb(p.accent) } else { rgb(p.line) }).cursor_pointer()
+                div()
+                    .id(id)
+                    .relative()
+                    .flex_none()
+                    .size(px(22.0))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(if on { rgb(p.accent) } else { rgb(p.line) })
+                    .cursor_pointer()
+                    .child(div().absolute().inset(px(1.5)).rounded_full().bg(rgb(c)))
             };
             let colors = COLORS.into_iter().enumerate().map(|(i, c)| {
                 swatch(("color", i), c, color == c).on_click(cx.listener(move |this, _, _, cx| {
@@ -769,10 +806,7 @@ impl Render for Shot {
             });
             // A color of one's own: opens the picker, and what is chosen stays here.
             let own = swatch(("color", 99), custom.unwrap_or(0x888888), custom == Some(color) && !COLORS.contains(&color))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(lucide(if custom.is_some() { Lucide::Pipette } else { Lucide::Plus }, 11.0).text_color(rgb(0xffffff)))
+                .child(div().absolute().inset(px(0.0)).flex().items_center().justify_center().child(lucide(if custom.is_some() { Lucide::Pipette } else { Lucide::Plus }, 11.0).text_color(rgb(0xffffff))))
                 .on_click(cx.listener(|this, _, window, cx| {
                     let color = this.custom.unwrap_or(this.color);
                     this.picker.update(cx, |picker, cx| picker.toggle(color, true, window, cx));
@@ -818,14 +852,14 @@ impl Render for Shot {
             // Under the bar (or over it, with no room): how the mark in hand comes out.
             let below = at.y + BAR_HEIGHT + BAR_GAP + OPTIONS_HEIGHT <= self.size.1;
             let row_top = if below { at.y + BAR_HEIGHT + BAR_GAP } else { at.y - BAR_GAP - OPTIONS_HEIGHT };
-            if let Some(pick) = tool.filter(|t| t.fills() || t.is_effect()) {
+            if let Some(pick) = tool {
                 let filled = self.fill(pick);
                 let option = |id: &'static str, label: &'static str, on: bool| {
                     div()
                         .id(id)
                         .flex_none()
                         .h(px(26.0))
-                        .px(px(10.0))
+                        .px(px(8.0))
                         .flex()
                         .items_center()
                         .rounded(px(7.0))
@@ -841,10 +875,10 @@ impl Render for Shot {
                     .left(px(at.x as f32))
                     .top(px(row_top as f32))
                     .h(px(OPTIONS_HEIGHT as f32))
-                    .px(px(6.0))
+                    .px(px(4.0))
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(3.0))
                     .rounded(px(10.0))
                     .bg(rgb(p.chrome))
                     .border_1()
@@ -871,7 +905,7 @@ impl Render for Shot {
                 if pick == Pick::Number {
                     // The color of the number: automatic is white on a filled circle and the ring's color on an empty one.
                     let ink = self.ink;
-                    row = row.child(div().flex_none().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(rgb(p.line))).child(div().text_size(px(12.0)).text_color(rgb(p.text)).child(tr("Number", "Número")));
+                    row = row.child(div().flex_none().w(px(1.0)).h(px(18.0)).mx(px(2.0)).bg(rgb(p.line)));
                     row = row.child(option("ink-auto", tr("Auto", "Auto"), ink.is_none()).on_click(cx.listener(|this, _, _, cx| {
                         this.ink = None;
                         cx.notify();
@@ -883,10 +917,51 @@ impl Render for Shot {
                         })));
                     }
                 }
-                if pick.is_effect() {
-                    row = row.child(div().px(px(6.0)).text_size(px(12.0)).text_color(rgb(p.dim)).child(tr("Mouse wheel: strength", "Rueda del mouse: intensidad")));
-                }
+                // The wheel changes the thickness of lines, the size of circles and the strength of pixelating and blurring.
+                row = row.child(
+                    div().px(px(6.0)).flex().items_center().gap(px(6.0)).text_size(px(12.0)).text_color(rgb(p.text)).child(
+                        // A mouse of its own, drawn with its wheel filled: the one of the icon set is thin and crooked.
+                        div()
+                            .relative()
+                            .flex_none()
+                            .w(px(14.0))
+                            .h(px(20.0))
+                            .rounded(px(7.0))
+                            .border_2()
+                            .border_color(rgb(p.text))
+                            .child(div().absolute().left(px(4.0)).top(px(2.0)).w(px(2.0)).h(px(5.0)).rounded_full().bg(rgb(p.accent))),
+                    )
+                    .child(if pick.is_effect() { format!("{} {}%", tr("Strength", "Intensidad"), (self.width * 100 + 12) / 24) } else { tr("Size", "Tamaño").to_owned() }),
+                );
                 root = root.child(row);
+            }
+            // The mouse with a tool in hand: the tip of the stroke as big as it will be, and the tool beside it.
+            if let (Some(pick), Some(m)) = (tool, self.mouse) {
+                let over_bar = (m.x >= at.x && m.x <= at.x + BAR_WIDTH && m.y >= at.y && m.y <= at.y + BAR_HEIGHT) || (m.y >= row_top && m.y <= row_top + OPTIONS_HEIGHT && m.x >= at.x && m.x <= at.x + BAR_WIDTH);
+                if a.contains(m) && !over_bar && !matches!(self.drag, Drag::Pulling(..)) {
+                    let radius = match pick {
+                        Pick::Number => Mark::new(pick, color, self.width, m, false, 0, None).radius(),
+                        Pick::Pixelate | Pick::Blur => 2.0,
+                        _ => (stroke_width(model::Tool::Box, self.width) as f32 / 2.0).max(2.0),
+                    };
+                    let icon = icons.iter().find(|(i, _, _)| *i == pick).map_or(Lucide::Pencil, |(_, icon, _)| *icon);
+                    let ink = rgb(color);
+                    let hollow = pick == Pick::Number && !self.fill(pick);
+                    let see = if pick == Pick::Marker { 0.4 } else { 1.0 };
+                    let tip = div()
+                        .absolute()
+                        .left(px((self.exact.0 - CROSS).floor() - 0.5 - radius))
+                        .top(px((self.exact.1 - CROSS).floor() + 0.5 - radius))
+                        .size(px(radius * 2.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(0xffffff))
+                        .when(!hollow && !pick.is_effect(), |d| d.bg(Hsla::from(ink).opacity(see)))
+                        .child(div().absolute().inset(px(-2.0)).rounded_full().border_1().border_color(rgba(0x000000c8)));
+                    let (bx, by) = ((self.exact.0 - CROSS).floor() + radius + 10.0, (self.exact.1 - CROSS).floor() + radius + 10.0);
+                    let mark = |dx: f32, color: u32| div().absolute().left(px(bx + dx)).top(px(by + dx)).text_color(rgb(color)).child(lucide(icon, 16.0));
+                    root = root.child(tip).child(mark(1.0, 0x000000)).child(mark(0.0, 0xffffff));
+                }
             }
             // The picker of colors, next to the bar.
             root = root.child(div().absolute().left(px((at.x + BAR_WIDTH / 2 - 108) as f32)).top(px(if below { row_top + OPTIONS_HEIGHT + BAR_GAP } else { (row_top - 230).max(0) } as f32)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(self.picker.clone()));
