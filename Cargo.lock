@@ -6876,6 +6876,7 @@ dependencies = [
  "toml 0.8.23",
  "trash",
  "uuid",
+ "zbus 5.19.0",
  "zip",
 ]
 

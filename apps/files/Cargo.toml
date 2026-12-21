@@ -38,6 +38,8 @@ libc = "0.2"
 # What Wayland names a monitor, as the id GPUI gives it.
 uuid = { version = "1", default-features = false, features = ["v5"] }
 # The portal that gives a program a global shortcut; its connection to D-Bus is already in the window system's.
+# The icon next to the clock (StatusNotifierItem), served on the same D-Bus connection ashpd uses.
+zbus = { version = "5", default-features = false, features = ["async-io"] }
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "global_shortcuts"] }
 
 [dev-dependencies]

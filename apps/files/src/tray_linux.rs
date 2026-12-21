@@ -77,6 +77,80 @@ async fn portal(pressed: UnboundedSender<()>, hotkey: Hotkey) -> Result<(), ashp
     Ok(())
 }
 
+/// The icon next to the clock, as the desktop's tray asks programs to offer it (StatusNotifierItem): a click opens
+/// the launcher. It is a name on the session bus, so it costs nothing while nobody asks it anything.
+struct Icon {
+    pressed: UnboundedSender<()>,
+}
+
+#[zbus::interface(name = "org.kde.StatusNotifierItem")]
+impl Icon {
+    fn activate(&self, _x: i32, _y: i32) {
+        let _ = self.pressed.unbounded_send(());
+    }
+
+    fn secondary_activate(&self, _x: i32, _y: i32) {
+        let _ = self.pressed.unbounded_send(());
+    }
+
+    fn context_menu(&self, _x: i32, _y: i32) {
+        let _ = self.pressed.unbounded_send(());
+    }
+
+    fn scroll(&self, _delta: i32, _orientation: &str) {}
+
+    #[zbus(property)]
+    fn category(&self) -> &str {
+        "ApplicationStatus"
+    }
+
+    #[zbus(property)]
+    fn id(&self) -> &str {
+        "talis-files-launcher"
+    }
+
+    #[zbus(property)]
+    fn title(&self) -> &str {
+        crate::system::LAUNCHER_NAME
+    }
+
+    #[zbus(property)]
+    fn status(&self) -> &str {
+        "Active"
+    }
+
+    #[zbus(property)]
+    fn window_id(&self) -> u32 {
+        0
+    }
+
+    /// The icon `--setup` put in the icon theme.
+    #[zbus(property)]
+    fn icon_name(&self) -> &str {
+        "talis-files"
+    }
+
+    #[zbus(property)]
+    fn item_is_menu(&self) -> bool {
+        false
+    }
+
+    #[zbus(property)]
+    fn menu(&self) -> zbus::zvariant::ObjectPath<'_> {
+        zbus::zvariant::ObjectPath::from_static_str_unchecked("/NO_DBUSMENU")
+    }
+}
+
+/// Puts the icon in the tray. It stays while the returned connection is kept.
+async fn show_icon(pressed: UnboundedSender<()>) -> zbus::Result<zbus::Connection> {
+    let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
+    let connection = zbus::connection::Builder::session()?.name(name.clone())?.serve_at("/StatusNotifierItem", Icon { pressed })?.build().await?;
+    connection
+        .call_method(Some("org.kde.StatusNotifierWatcher"), "/StatusNotifierWatcher", Some("org.kde.StatusNotifierWatcher"), "RegisterStatusNotifierItem", &name.as_str())
+        .await?;
+    Ok(connection)
+}
+
 /// Listens for the shortcut and for the other processes; every use of either is a `()` in `pressed`.
 pub fn listen(pressed: UnboundedSender<()>) {
     let path = socket();
@@ -109,6 +183,8 @@ pub fn listen(pressed: UnboundedSender<()>) {
         loop {
             let launcher = config::Config::load(&config::file()).0.launcher;
             let hotkey = launcher.shortcut;
+            // Kept until the settings change: leaving the loop takes the icon away.
+            let _icon = launcher.tray_icon.then(|| futures::executor::block_on(show_icon(pressed.clone())).ok()).flatten();
             let session = portal(pressed.clone(), hotkey);
             let alive = futures::executor::block_on(async {
                 futures::pin_mut!(session);

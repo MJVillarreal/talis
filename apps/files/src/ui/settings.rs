@@ -559,8 +559,8 @@ impl Explorer {
                     card.child(self.setting_row(tr("Launcher shortcut", "Atajo del launcher"), &also, keys, p))
                         .children(screen.map(|select| self.setting_row(tr("Screen", "Pantalla"), tr("The active one is where you are working: it follows the mouse. Or always the same one.", "La activa es donde estás trabajando: sigue al mouse. O siempre la misma."), select, p)))
                         .child(self.setting_row(tr("Recent programs", "Programas recientes"), tr("Shows the last ones opened before you type.", "Muestra los últimos abiertos antes de escribir."), recent, p))
-                        // The icon in the tray is only drawn on Windows for now.
-                        .when(cfg!(windows), |card| card.child(self.setting_row(tr("Icon next to the clock", "Icono junto al reloj"), tr("Click it to open the launcher.", "Haz clic para abrir el launcher."), icon, p)))
+                        
+                        .when(true, |card| card.child(self.setting_row(tr("Icon next to the clock", "Icono junto al reloj"), tr("Click it to open the launcher.", "Haz clic para abrir el launcher."), icon, p)))
                 }),
         )
     }
