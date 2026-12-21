@@ -87,6 +87,11 @@ fn forget_kind() -> io::Result<()> {
     run_registry(commands, true)
 }
 
+/// Is it offered in "Open with" now?
+fn offered() -> bool {
+    Command::new("reg").args(["query", EXTENSIONS[0], "/v", "Talis.Note"]).creation_flags(0x0800_0000).output().is_ok_and(|out| out.status.success())
+}
+
 /// Offered in "Open with" for `.md` and `.txt`, without taking the place of the program chosen today.
 pub fn install(offer: bool) -> io::Result<()> {
     update()?;
@@ -138,7 +143,7 @@ pub fn product() -> setup::Product {
             icon: Lucide::FileText,
             title: tr("Show in \"Open with\"", "Aparecer en «Abrir con»").into(),
             detail: tr("For .md and .txt files.", "Para archivos .md y .txt.").into(),
-            on: true,
+            on: offered() || !installed(),
         }],
         install: |on| install(on[0]),
         open: open_notes,

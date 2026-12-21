@@ -147,6 +147,11 @@ impl Notes {
                     .child(primary("graph", Lucide::Waypoints, tr("Graph", "Grafo"), p.field, p.text).on_click(cx.listener(|this, _, _, cx| this.show_graph(None, cx))))
                     .child(primary("today", Lucide::Calendar, tr("Today's note", "Nota de hoy"), p.field, p.text).on_click(cx.listener(|this, _, window, cx| this.today(window, cx))))
                     .child(primary("open-file", Lucide::FolderOpen, tr("Open file", "Abrir archivo"), p.field, p.text).on_click(cx.listener(|this, _, window, cx| this.pick(window, cx))))
+                    .child(icon_button("settings", Lucide::Settings, tr("Settings", "Ajustes"), false, p).on_click(cx.listener(|_, _, _, _| {
+                        if let Ok(exe) = std::env::current_exe() {
+                            let _ = std::process::Command::new(exe).arg("--settings").spawn();
+                        }
+                    })))
                     .child(primary("new-note", Lucide::Plus, tr("New note", "Nueva nota"), p.accent, p.on_accent).on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))),
             )
             .when_some(self.message.clone(), |d, message| d.child(div().pt(px(12.0)).text_color(rgb(p.danger)).child(message)));

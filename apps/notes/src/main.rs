@@ -685,6 +685,8 @@ fn main() {
         Some("--install") => done(install::install(true)),
         #[cfg(not(windows))]
         Some("--setup") => return setup::run(install::product()),
+        // The same options as the installer, as switches inside the program.
+        Some("--settings") => return setup::manage(install::product()),
         Some("--update") => done(install::update()),
         Some("--uninstall") => done(install::uninstall()),
         // Opened by hand as TalisNotes-Setup.exe: it is the installer.
