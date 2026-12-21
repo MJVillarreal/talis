@@ -69,20 +69,53 @@ pub fn main() {
             return;
         }
         // The desktop is one picture with every monitor in it: each window takes its part.
-        let bounds: Vec<Bounds<gpui::Pixels>> = displays.iter().map(|d| d.bounds()).collect();
+        let bounds = upright(displays.iter().map(|d| d.bounds()).collect(), (desktop.width(), desktop.height()));
         let left = bounds.iter().map(|b| f32::from(b.origin.x)).fold(f32::MAX, f32::min);
         let top = bounds.iter().map(|b| f32::from(b.origin.y)).fold(f32::MAX, f32::min);
         let right = bounds.iter().map(|b| f32::from(b.origin.x + b.size.width)).fold(f32::MIN, f32::max);
         let scale = desktop.width() as f32 / (right - left).max(1.0);
+        if std::env::var_os("TALIS_DEBUG").is_some() {
+            eprintln!("desktop {}x{} bounds {bounds:?} scale {scale}", desktop.width(), desktop.height());
+        }
         let all: Rc<RefCell<Vec<(usize, AnyWindowHandle)>>> = Rc::default();
         for (index, display) in displays.iter().enumerate() {
-            let b = display.bounds();
+            let b = bounds[index];
             let (x, y) = (((f32::from(b.origin.x) - left) * scale) as u32, ((f32::from(b.origin.y) - top) * scale) as u32);
             let (w, h) = (((f32::from(b.size.width)) * scale) as u32, ((f32::from(b.size.height)) * scale) as u32);
             let part = imageops::crop_imm(&desktop, x.min(desktop.width() - 1), y.min(desktop.height() - 1), w.max(1), h.max(1)).to_image();
-            open_window(cx, display.clone(), index, part, scale, all.clone());
+            open_window(cx, display.clone(), b, index, part, scale, all.clone());
         }
     });
+}
+
+/// Wayland gives the size of a monitor as it comes out of the panel: a turned one (portrait) is told as landscape. The
+/// real sizes are the ones that make the monitors fill the picture of the desktop, so the turned ones are looked for.
+/// What is told is kept when it already fits.
+fn upright(told: Vec<Bounds<gpui::Pixels>>, desktop: (u32, u32)) -> Vec<Bounds<gpui::Pixels>> {
+    let extent = |sizes: &[(f32, f32)]| {
+        let right = told.iter().zip(sizes).map(|(b, s)| f32::from(b.origin.x) + s.0).fold(f32::MIN, f32::max);
+        let bottom = told.iter().zip(sizes).map(|(b, s)| f32::from(b.origin.y) + s.1).fold(f32::MIN, f32::max);
+        let left = told.iter().map(|b| f32::from(b.origin.x)).fold(f32::MAX, f32::min);
+        let top = told.iter().map(|b| f32::from(b.origin.y)).fold(f32::MAX, f32::min);
+        (right - left, bottom - top)
+    };
+    let told_sizes: Vec<(f32, f32)> = told.iter().map(|b| (f32::from(b.size.width), f32::from(b.size.height))).collect();
+    let fits = |sizes: &[(f32, f32)]| {
+        let (w, h) = extent(sizes);
+        // Scaled desktops show a picture bigger than the space of the monitors, by the same amount on both sides.
+        let (kx, ky) = (desktop.0 as f32 / w, desktop.1 as f32 / h);
+        (kx - ky).abs() < 0.01 && kx >= 0.99
+    };
+    if told.len() > 12 || fits(&told_sizes) {
+        return told;
+    }
+    for mask in 1u32..(1 << told.len()) {
+        let sizes: Vec<(f32, f32)> = told_sizes.iter().enumerate().map(|(i, s)| if mask >> i & 1 == 1 { (s.1, s.0) } else { *s }).collect();
+        if fits(&sizes) {
+            return told.iter().zip(sizes).map(|(b, s)| Bounds::new(b.origin, size(px(s.0), px(s.1)))).collect();
+        }
+    }
+    told
 }
 
 /// The picture of the whole desktop, from the portal or, failing that, from KDE's own tool.
@@ -131,8 +164,7 @@ fn from_spectacle() -> Option<PathBuf> {
     (done.success() && file.is_file()).then_some(file)
 }
 
-fn open_window(cx: &mut App, display: Rc<dyn PlatformDisplay>, index: usize, part: RgbaImage, scale: f32, all: Rc<RefCell<Vec<(usize, AnyWindowHandle)>>>) {
-    let b = display.bounds();
+fn open_window(cx: &mut App, display: Rc<dyn PlatformDisplay>, b: Bounds<gpui::Pixels>, index: usize, part: RgbaImage, scale: f32, all: Rc<RefCell<Vec<(usize, AnyWindowHandle)>>>) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(b)),
         display_id: Some(display.id()),
@@ -880,6 +912,21 @@ impl Render for Shot {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turned_monitor_is_found_by_the_picture_it_has_to_fill() {
+        let at = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        // The right one is portrait but told as landscape.
+        let told = vec![at(3840.0, 0.0, 1920.0, 1080.0), at(1920.0, 382.0, 1920.0, 1080.0), at(0.0, 382.0, 1920.0, 1080.0)];
+        let real = upright(told.clone(), (4920, 1920));
+        assert_eq!((f32::from(real[0].size.width), f32::from(real[0].size.height)), (1080.0, 1920.0));
+        assert_eq!(f32::from(real[1].size.width), 1920.0);
+        // Already right: nothing changes.
+        let fine = vec![at(0.0, 0.0, 1920.0, 1080.0), at(1920.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(upright(fine.clone(), (3840, 1080)), fine);
+    }
+
     #[test]
     fn a_uri_becomes_a_path() {
         assert_eq!(super::file_path("file:///tmp/Screenshot%20a.png"), Some(std::path::PathBuf::from("/tmp/Screenshot a.png")));

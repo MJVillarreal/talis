@@ -43,8 +43,8 @@ fn set_keys(component: &str, action: &str, component_name: &str, action_name: &s
     args.extend(names);
     args.push(keys.len().to_string());
     args.extend(keys.iter().map(i32::to_string));
-    // 4: do not load what was saved before.
-    args.push("4".to_owned());
+    // 2: it is there, so its keys are watched (without it the key does nothing); 4: do not load what was saved before.
+    args.push("6".to_owned());
     // The answer lists the keys it kept: none when it refused.
     busctl(args).is_ok_and(|out| out.status.success() && (keys.is_empty() || !String::from_utf8_lossy(&out.stdout).trim().starts_with("ai 0")))
 }
