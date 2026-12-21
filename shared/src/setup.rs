@@ -59,13 +59,30 @@ struct Setup {
     product: Product,
     stage: Stage,
     focus: FocusHandle,
+    /// The window is the settings of an installed program: each switch applies as it is pressed.
+    manage: bool,
+    /// What went wrong with the last switch.
+    problem: Option<SharedString>,
 }
 
+/// The installer: choose, and install.
 pub fn run(product: Product) {
+    open(product, false);
+}
+
+/// The options of a program already installed, as switches that apply at once: the same choices the installer asked,
+/// kept where the program itself can reach them.
+pub fn manage(product: Product) {
+    open(product, true);
+}
+
+fn open(product: Product, manage: bool) {
     let rows = product.choices.len();
     // Room for the rows beyond the three that fit in the base height. On Linux the descriptions take two lines, and
     // the height is what the pieces add up to (head, rows, note, button) with some air.
     let height = if cfg!(windows) { HEIGHT + 80.0 * rows.saturating_sub(3) as f32 } else { 400.0 + 84.0 * rows as f32 };
+    // Without the step of installing, the window is shorter.
+    let height = if manage { height - 60.0 } else { height };
     gpui_platform::application().with_assets(gpui_kit_assets::Assets).run(move |cx: &mut App| {
         theme::load_fonts(cx);
         let options = WindowOptions {
@@ -73,12 +90,16 @@ pub fn run(product: Product) {
             #[cfg(not(windows))]
             app_id: Some(crate::install::app_slug(product.name)),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(WIDTH), px(height)), cx))),
-            titlebar: Some(TitlebarOptions { title: Some(trf!("Install {}", "Instalar {}", product.name).into()), appears_transparent: true, ..Default::default() }),
+            titlebar: Some(TitlebarOptions {
+                title: Some(if manage { trf!("{} settings", "Ajustes de {}", product.name) } else { trf!("Install {}", "Instalar {}", product.name) }.into()),
+                appears_transparent: true,
+                ..Default::default()
+            }),
             is_resizable: false,
             ..Default::default()
         };
         cx.open_window(options, move |window, cx| {
-            let view = cx.new(|cx| Setup { product, stage: Stage::Choosing, focus: cx.focus_handle() });
+            let view = cx.new(|cx| Setup { product, stage: Stage::Choosing, focus: cx.focus_handle(), manage, problem: None });
             view.read(cx).focus.clone().focus(window, cx);
             let closing = view.downgrade();
             // Closing halfway would leave the installation incomplete.
@@ -99,6 +120,9 @@ pub fn run(product: Product) {
 impl Setup {
     /// The main button (and Enter).
     fn go(&mut self, cx: &mut Context<Self>) {
+        if self.manage {
+            return cx.quit();
+        }
         match self.stage {
             Stage::Working => return,
             Stage::Done => match (self.product.open)() {
@@ -124,6 +148,24 @@ impl Setup {
             }
         }
         cx.notify();
+    }
+
+    /// Puts what the switches say in place, without leaving the window; if it cannot, the switch goes back.
+    fn apply(&mut self, index: usize, cx: &mut Context<Self>) {
+        let on: Vec<bool> = self.product.choices.iter().map(|c| c.on).collect();
+        let install = self.product.install;
+        let work = cx.background_executor().spawn(async move { install(&on) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(e) = result {
+                    this.product.choices[index].on = !this.product.choices[index].on;
+                    this.problem = Some(e.to_string().into());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn tip(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
@@ -199,6 +241,10 @@ impl Setup {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.product.choices[index].on = !this.product.choices[index].on;
+                this.problem = None;
+                if this.manage {
+                    this.apply(index, cx);
+                }
                 cx.notify();
             }))
     }
@@ -252,7 +298,7 @@ impl Render for Setup {
         let body = match &self.stage {
             Stage::Choosing => body
                 .children((0..self.product.choices.len()).map(|i| self.choice(i, &p, cx)))
-                .child(note(tr("Run this installer again to change it.", "Vuelve a abrir este instalador para cambiarlo."), p.dim).pt(px(4.0))),
+                .children(self.problem.clone().map(|why| note(why, p.danger).pt(px(4.0)))),
             Stage::Working => {
                 let fill = div().absolute().top_0().h_full().rounded(px(2.0)).bg(rgb(p.accent));
                 let fill = match animated {
@@ -279,6 +325,7 @@ impl Render for Setup {
         };
 
         let label: SharedString = match &self.stage {
+            Stage::Choosing if self.manage => tr("Close", "Cerrar").into(),
             Stage::Choosing if self.product.installed => tr("Update", "Actualizar").into(),
             Stage::Choosing => tr("Install", "Instalar").into(),
             Stage::Working => tr("Installing…", "Instalando…").into(),
