@@ -9,6 +9,18 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 lucide-icons.workspace = true
 talis-shared = { path = "../../shared" }
 unicode-segmentation = "1"
+
+[target.'cfg(not(windows))'.dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+gpui-component.workspace = true
+gpui-kit-assets.workspace = true
+# The capture comes from the desktop's portal; its answer is waited for here, with nothing resident.
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "screenshot", "global_shortcuts"] }
+futures = "0.3"
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
 # Text is laid out and drawn with DirectWrite, which shows emoji in color.
 windows = { version = "0.62", features = [
     "Win32_Graphics_Direct2D_Common",

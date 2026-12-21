@@ -6950,8 +6950,15 @@ dependencies = [
 name = "talis-shot"
 version = "0.1.6"
 dependencies = [
+ "ashpd 0.13.13",
  "embed-resource",
+ "futures",
+ "gpui",
+ "gpui-component",
+ "gpui-kit-assets",
+ "gpui_platform",
  "image",
+ "libc",
  "lucide-icons",
  "talis-shared",
  "unicode-segmentation",

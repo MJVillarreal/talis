@@ -1,16 +1,37 @@
 // No console window in the program that is installed.
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(windows)]
 mod draw;
+#[cfg(windows)]
 mod install;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod model;
+#[cfg(windows)]
 mod overlay;
+#[cfg(not(windows))]
+mod raster;
+#[cfg(windows)]
 mod shortcut;
+#[cfg(windows)]
 mod tray;
 
+#[cfg(not(windows))]
+mod install_linux;
+#[cfg(not(windows))]
+mod linux;
+
+#[cfg(not(windows))]
+fn main() {
+    linux::main();
+}
+
+#[cfg(windows)]
 use talis_shared::setup;
+#[cfg(windows)]
 use windows_sys::Win32::UI::{HiDpi::*, WindowsAndMessaging::*};
 
+#[cfg(windows)]
 fn main() {
     let exe = std::env::current_exe().unwrap_or_default().display().to_string().to_lowercase();
     let option = std::env::args().nth(1);
