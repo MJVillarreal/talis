@@ -1,5 +1,17 @@
 # Talis Files
 
+## 0.4.0
+
+### Features
+
+- **Linux (in progress).** Runs on KDE Plasma with Wayland: the launcher on the Super key, the icon next to the clock,
+  network locations (shared folders, SFTP and WebDAV through KDE), video and sound preview with `ffmpeg`, and the
+  default file explorer, all as switches in Settings.
+- Folder vaults, finding duplicate files, filters typed in the search box and commands in the address bar.
+- Drive space updates by itself.
+- The launcher's power actions are one chip that unfolds the rest.
+- The installer's options are now switches in Settings: no need to run the installer again.
+
 ## 0.3.4
 
 - Video and sound preview now works for everyone, with nothing else to download: it uses the player Windows has,

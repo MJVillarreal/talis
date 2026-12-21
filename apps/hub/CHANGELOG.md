@@ -1,5 +1,9 @@
 # Talis
 
+## 0.3.0
+
+- Runs on Linux (in progress), installing and updating the Linux versions of the other programs.
+
 ## 0.2.1
 
 - A minimized window gives back the memory it is not using.

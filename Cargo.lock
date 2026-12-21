@@ -6865,7 +6865,7 @@ dependencies = [
 
 [[package]]
 name = "talis-files"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "ashpd 0.13.13",
  "calamine",
@@ -6901,7 +6901,7 @@ dependencies = [
 
 [[package]]
 name = "talis-hub"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "embed-resource",
  "gpui",
@@ -6912,7 +6912,7 @@ dependencies = [
 
 [[package]]
 name = "talis-notes"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-channel",
  "embed-resource",
@@ -6967,7 +6967,7 @@ dependencies = [
 
 [[package]]
 name = "talis-shot"
-version = "0.1.6"
+version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "ashpd 0.13.13",

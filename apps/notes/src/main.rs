@@ -48,7 +48,7 @@ use editor::Block;
 use md::Kind;
 
 const TITLE: &str = "Talis Notes";
-const RELEASES: update::Source = update::Source { app: "notes", asset: "TalisNotes-Setup.exe", version: env!("CARGO_PKG_VERSION") };
+const RELEASES: update::Source = update::Source { app: "notes", asset: if cfg!(windows) { "TalisNotes-Setup.exe" } else { "TalisNotes-linux-x86_64" }, version: env!("CARGO_PKG_VERSION") };
 /// Above this a markdown file is edited as plain text: a field for each line would be too heavy.
 const MOST_BLOCKS: usize = 2000;
 

@@ -1,5 +1,18 @@
 # Talis Shot
 
+## 0.2.0
+
+### Features
+
+- **New marks**: ellipse, numbered circles (outlined or filled, with the number in the color you choose), filled boxes,
+  pixelate and blur. They replace Cover, whose job a filled box does.
+- A row under the toolbar with what the tool in hand can set: outlined or filled, the color of the numbers, and what
+  the wheel changes (size, or strength as a percentage).
+- **Linux (in progress).** Runs on KDE Plasma with Wayland, with the same marks. One selection over every monitor, that
+  can cross them and be moved between them. Print Screen is taken from whichever program has it, and given back.
+- **Start with Windows** is a switch in the menu of the icon next to the clock, and on Linux the options are in
+  **Settings**: no need to run the installer again.
+
 ## 0.1.6
 
 ### Features
