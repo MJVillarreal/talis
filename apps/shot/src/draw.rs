@@ -24,7 +24,7 @@ use windows::{
 use windows_numerics::{Matrix3x2, Vector2};
 
 // Ours, not the GDI+ ones with the same names.
-use crate::model::{Button, COLORS, Edit, Hsv, Point, Rect, Shape, Tool, arrow_head, FONTS, font_row, Grab, picker, point, shortcut, stroke_width, toolbar, share_menu, dialog_places};
+use crate::model::{Setting, number_radius, effect_level, width_percent, settings_row, Button, COLORS, Edit, Hsv, Point, Rect, Shape, Tool, arrow_head, FONTS, font_row, Grab, picker, point, shortcut, stroke_width, toolbar, share_menu, dialog_places};
 
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -110,6 +110,8 @@ pub struct Canvas {
     dc: HDC,
     size: (i32, i32),
     limit: Cell<Option<Rect>>,
+    /// The pixels of the picture drawn on, for what has to read them (pixelating, blurring); none without a picture.
+    bits: *mut u32,
 }
 
 impl Drop for Canvas {
@@ -127,7 +129,7 @@ impl Canvas {
             GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
             GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAliasGridFit);
         }
-        Canvas { graphics, dc: dib.dc, size: (dib.width, dib.height), limit: Cell::new(None) }
+        Canvas { graphics, dc: dib.dc, size: (dib.width, dib.height), limit: Cell::new(None), bits: dib.bits }
     }
 
     /// Nothing is painted outside `r` from here on; `None` removes the limit.
@@ -340,9 +342,23 @@ impl Canvas {
                     GdipFillPolygonI(self.graphics, b, head.as_ptr(), 3, FillModeAlternate);
                 });
             }
+            // Filled it is solid.
+            Tool::Box if shape.fill => self.fill(Rect::between(start, end), shape.color),
             Tool::Box => self.frame(Rect::between(start, end), shape.width as f32, shape.color),
-            // Solid: a blur or a mosaic can be undone.
-            Tool::Cover => self.fill(Rect::between(start, end), shape.color),
+            Tool::Ellipse => {
+                let r = Rect::between(start, end);
+                if shape.fill {
+                    self.brush(color, |b| unsafe {
+                        GdipFillEllipseI(self.graphics, b, r.left, r.top, r.width(), r.height());
+                    });
+                } else {
+                    self.pen(color, shape.width as f32, |p| unsafe {
+                        GdipDrawEllipseI(self.graphics, p, r.left, r.top, r.width(), r.height());
+                    });
+                }
+            }
+            Tool::Number => self.numbered(shape, start),
+            Tool::Pixelate | Tool::Blur => self.censor(shape, Rect::between(start, end)),
             Tool::Text => {
                 let pivot = shape.pivot();
                 self.typed(shape, start, point(pivot.x + offset.x, pivot.y + offset.y));
@@ -352,6 +368,52 @@ impl Canvas {
 }
 
 const MARKER_ALPHA: u8 = 90;
+
+impl Canvas {
+    /// A circle with its number in the middle.
+    fn numbered(&self, shape: &Shape, center: Point) {
+        let radius = number_radius(shape.width).round() as i32;
+        if shape.fill {
+            self.dot(center, radius, shape.color);
+        } else {
+            self.pen(argb(shape.color, 255), 2.0, |p| unsafe {
+                GdipDrawEllipseI(self.graphics, p, center.x - radius, center.y - radius, radius * 2, radius * 2);
+            });
+        }
+        let ink = shape.ink.unwrap_or(if shape.fill { 0xffffff } else { shape.color });
+        // Two digits need a smaller number to fit.
+        let size = radius as f32 * if shape.number > 9 { 1.0 } else { 1.25 };
+        self.write(&shape.number.to_string(), inter_family(), size, false, ink, center, true);
+    }
+
+    /// What is in `r` of the picture made of big squares or blurred.
+    fn censor(&self, shape: &Shape, r: Rect) {
+        let r = r.within(Rect { left: 0, top: 0, right: self.size.0, bottom: self.size.1 });
+        if self.bits.is_null() || r.width() < 2 || r.height() < 2 {
+            return;
+        }
+        // What GDI+ has drawn so far has to be in the pixels before they are read.
+        unsafe { GdiFlush() };
+        let (width, height, stride) = (r.width() as u32, r.height() as u32, self.size.0 as usize);
+        let pixels = unsafe { std::slice::from_raw_parts_mut(self.bits, (self.size.0 * self.size.1) as usize) };
+        let at = |x: u32, y: u32| (r.top as usize + y as usize) * stride + r.left as usize + x as usize;
+        let mut part = image::RgbaImage::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                let v = pixels[at(x, y)];
+                part.put_pixel(x, y, image::Rgba([(v >> 16) as u8, (v >> 8) as u8, v as u8, 255]));
+            }
+        }
+        let done = crate::effects::effect(&part, shape.tool == Tool::Pixelate, effect_level(shape.tool, shape.width));
+        for y in 0..height {
+            for x in 0..width {
+                let p = done.get_pixel(x, y);
+                let slot = &mut pixels[at(x, y)];
+                *slot = (*slot & 0xff00_0000) | u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]);
+            }
+        }
+    }
+}
 
 /// How typed text is laid out: the same for drawing it and for placing the cursor between its letters.
 struct Type {
@@ -441,6 +503,9 @@ fn cursors(shape: &Shape) -> (Vec<Point>, i32) {
 
 /// The box of an element before turning, with a little air.
 fn bounds(shape: &Shape) -> Rect {
+    if shape.tool == Tool::Number {
+        return shape.around().inflate(number_radius(shape.width) as i32 + 4);
+    }
     if shape.tool != Tool::Text {
         return shape.around().inflate(stroke_width(shape.tool, shape.width) / 2 + 4);
     }
@@ -462,10 +527,11 @@ pub fn handles(shape: &Shape, scale: f32) -> ([Point; 4], Vec<(Grab, Point)>) {
     let r = bounds(shape);
     let corners = [point(r.left, r.top), point(r.right, r.top), point(r.right, r.bottom), point(r.left, r.bottom)].map(|p| shape.shown(p));
     let knob = shape.shown(point((r.left + r.right) / 2, r.top - (22.0 * scale) as i32));
-    let mut grips = vec![(Grab::Rotate, knob)];
+    // Squares of pixels and circles with a number do not turn.
+    let mut grips = if matches!(shape.tool, Tool::Number | Tool::Pixelate | Tool::Blur) { vec![] } else { vec![(Grab::Rotate, knob)] };
     match shape.tool {
-        // A text grows with the wheel.
-        Tool::Text => {}
+        // A text grows with the wheel, and so does a number.
+        Tool::Text | Tool::Number => {}
         Tool::Line | Tool::Arrow => grips.extend(shape.points.iter().take(2).enumerate().map(|(i, &p)| (Grab::End(i), shape.shown(p)))),
         _ => grips.extend(corners.iter().enumerate().map(|(i, &p)| (Grab::Corner(i), p))),
     }
@@ -488,7 +554,7 @@ pub fn text_index(shape: &Shape, p: Point) -> usize {
 /// A mouse cursor that is the tip of the stroke (its size and color) with the tool beside it.
 pub fn brush_cursor(tool: Tool, width: i32, color: u32) -> HCURSOR {
     start();
-    let radius = (stroke_width(tool, width) / 2).max(2);
+    let radius = if tool == Tool::Number { number_radius(width) as i32 } else { (stroke_width(tool, width) / 2).max(2) };
     let side = radius * 2 + 28;
     let hot = radius + 3;
     unsafe {
@@ -498,7 +564,7 @@ pub fn brush_cursor(tool: Tool, width: i32, color: u32) -> HCURSOR {
         let mut graphics = null_mut();
         GdipGetImageGraphicsContext(bitmap.cast(), &mut graphics);
         GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
-        let canvas = Canvas { graphics, dc: null_mut(), size: (side, side), limit: Cell::new(None) };
+        let canvas = Canvas { graphics, dc: null_mut(), size: (side, side), limit: Cell::new(None), bits: null_mut() };
         let center = point(hot, hot);
         let alpha = if tool == Tool::Marker { MARKER_ALPHA } else { 255 };
         canvas.brush(argb(color, alpha), |b| {
@@ -560,6 +626,17 @@ fn load(family: &std::sync::OnceLock<usize>, bytes: &'static [u8]) -> *mut GpFon
     }) as *mut GpFontFamily
 }
 
+/// The row of options under the bar: its place, screen scale, the tool, what is chosen and what is under the mouse.
+pub struct SettingsView {
+    pub at: Point,
+    pub scale: f32,
+    pub tool: Tool,
+    pub fill: bool,
+    pub ink: Option<u32>,
+    pub width: i32,
+    pub hovered: Option<Setting>,
+}
+
 /// What the screen shows while capturing.
 pub struct Scene<'a> {
     pub selection: Option<Rect>,
@@ -580,6 +657,8 @@ pub struct Scene<'a> {
     pub history: (bool, bool),
     /// The row of fonts, when writing: its place, screen scale, the chosen one and the one under the mouse.
     pub fonts: Option<(Point, f32, usize, Option<usize>)>,
+    /// The row of options of the tool: what it shows and where.
+    pub settings: Option<SettingsView>,
     /// The height to name the hovered button at, once the mouse has stayed on it.
     pub tip: Option<i32>,
     /// The bar's place and its screen scale; none while the mouse is drawing or selecting.
@@ -607,6 +686,9 @@ pub fn scene(back: &Dib, base: &Dib, dim: &Dib, damage: Rect, scene: &Scene) {
             canvas.turned(pivot, shape.angle, || canvas.editing(shape, edit, caret, true));
             canvas.shape(shape, point(0, 0));
             canvas.turned(pivot, shape.angle, || canvas.editing(shape, edit, caret, false));
+        } else if shape.tool.is_effect() {
+            // Only its area is outlined while it is drawn or held: it takes effect once it is let go.
+            canvas.frame(shape.around(), 1.0, 0xffffff);
         } else {
             canvas.shape(shape, point(0, 0));
         }
@@ -690,6 +772,49 @@ pub fn scene(back: &Dib, base: &Dib, dim: &Dib, damage: Rect, scene: &Scene) {
             canvas.text(FONTS[i], i, 12.5 * scale, if i == chosen { p.on_accent } else { p.text }, point((r.left + r.right) / 2, (r.top + r.bottom) / 2), true);
         }
     }
+    if let Some(view) = &scene.settings {
+        let (at, scale) = (view.at, view.scale);
+        let (width, height, places, label) = settings_row(view.tool, scale);
+        canvas.rounded(Rect::sized(at.x, at.y, width, height), (12.0 * scale) as i32, p.chrome);
+        let moved = |r: Rect| Rect::sized(at.x + r.left, at.y + r.top, r.width(), r.height());
+        for (setting, r) in places {
+            let r = moved(r);
+            let on = match setting {
+                Setting::Outline => !view.fill,
+                Setting::Filled => view.fill,
+                Setting::Ink(ink) => view.ink == ink,
+            };
+            let middle = point((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            if let Setting::Ink(Some(color)) = setting {
+                // The ring is apart from the color: with the color under it, its edge shows jagged.
+                canvas.dot(middle, (11.0 * scale) as i32, if on { p.accent } else { p.line });
+                canvas.dot(middle, (9.0 * scale) as i32, p.chrome);
+                canvas.dot(middle, (7.5 * scale) as i32, color);
+                continue;
+            }
+            if on {
+                canvas.rounded(r, (8.0 * scale) as i32, p.accent);
+            } else if view.hovered == Some(setting) {
+                canvas.rounded(r, (8.0 * scale) as i32, p.hover);
+            }
+            let name = match setting {
+                Setting::Outline => tr("Outline", "Sin relleno"),
+                Setting::Filled => tr("Filled", "Con relleno"),
+                _ => tr("Auto", "Auto"),
+            };
+            canvas.label(name, 12.5 * scale, if on { p.on_accent } else { p.text }, middle);
+        }
+        // A mouse with its wheel painted, and what the wheel changes.
+        let label = moved(label);
+        let (mouse_w, mouse_h) = ((14.0 * scale) as i32, (20.0 * scale) as i32);
+        let body = Rect::sized(label.left + (4.0 * scale) as i32, (label.top + label.bottom) / 2 - mouse_h / 2, mouse_w, mouse_h);
+        canvas.rounded(body, mouse_w / 2, p.text);
+        canvas.rounded(body.inflate(-((2.0 * scale) as i32).max(1)), mouse_w / 2 - 2, p.chrome);
+        canvas.rounded(Rect::sized((body.left + body.right) / 2 - (scale as i32).max(1), body.top + (3.5 * scale) as i32, ((2.0 * scale) as i32).max(2), (5.0 * scale) as i32), (scale as i32).max(1), p.accent);
+        let words = if view.tool.is_effect() { format!("{} {}%", tr("Strength", "Intensidad"), width_percent(view.width)) } else { tr("Size", "Tamaño").to_owned() };
+        let start = body.right + (8.0 * scale) as i32;
+        canvas.label(&words, 12.5 * scale, p.text, point(start + (words.chars().count() as f32 * 3.4 * scale) as i32, (label.top + label.bottom) / 2));
+    }
     if let Some((at, scale, hsv)) = scene.picker {
         color_picker(back, &canvas, &p, at, scale, hsv);
     }
@@ -729,9 +854,12 @@ fn name(button: Button) -> &'static str {
         Button::Tool(Tool::Line) => tr("Line", "Línea"),
         Button::Tool(Tool::Arrow) => tr("Arrow", "Flecha"),
         Button::Tool(Tool::Box) => tr("Box", "Recuadro"),
+        Button::Tool(Tool::Ellipse) => tr("Ellipse", "Elipse"),
+        Button::Tool(Tool::Number) => tr("Number", "Número"),
         Button::Tool(Tool::Text) => tr("Text", "Texto"),
         Button::Tool(Tool::Marker) => tr("Marker", "Resaltador"),
-        Button::Tool(Tool::Cover) => tr("Cover", "Tapar"),
+        Button::Tool(Tool::Pixelate) => tr("Pixelate", "Pixelar"),
+        Button::Tool(Tool::Blur) => tr("Blur", "Desenfocar"),
         Button::Color(_) => tr("Color", "Color"),
         Button::Mix => tr("Custom color", "Otro color"),
         Button::Undo => tr("Undo", "Deshacer"),
@@ -1029,9 +1157,12 @@ fn button_icon(button: Button) -> Icon {
         Button::Tool(Tool::Line) => Icon::Slash,
         Button::Tool(Tool::Arrow) => Icon::MoveUpRight,
         Button::Tool(Tool::Box) => Icon::Square,
+        Button::Tool(Tool::Ellipse) => Icon::Circle,
+        Button::Tool(Tool::Number) => Icon::Hash,
         Button::Tool(Tool::Text) => Icon::Type,
         Button::Tool(Tool::Marker) => Icon::Highlighter,
-        Button::Tool(Tool::Cover) => Icon::EyeOff,
+        Button::Tool(Tool::Pixelate) => Icon::Grid3x3,
+        Button::Tool(Tool::Blur) => Icon::Droplet,
         Button::Undo => Icon::Undo2,
         Button::Redo => Icon::Redo2,
         Button::Copy => Icon::Copy,
@@ -1107,14 +1238,14 @@ mod tests {
     }
 
     fn shapes() -> Vec<Shape> {
-        let shape = |tool, color, points: &[(i32, i32)], text: &str| Shape { tool, color: COLORS[color], width: 4, points: points.iter().map(|&(x, y)| point(x, y)).collect(), text: text.into(), font: 0, angle: 0.0, straight: None };
+        let shape = |tool, color, points: &[(i32, i32)], text: &str| Shape { tool, color: COLORS[color], width: 4, points: points.iter().map(|&(x, y)| point(x, y)).collect(), text: text.into(), font: 0, angle: 0.0, straight: None, fill: false, number: 0, ink: None };
         vec![
             shape(Tool::Arrow, 0, &[(150, 300), (330, 180)], ""),
             shape(Tool::Box, 3, &[(360, 120), (520, 210)], ""),
             shape(Tool::Line, 2, &[(150, 100), (300, 100)], ""),
             shape(Tool::Pencil, 0, &[(560, 130), (600, 170), (640, 130), (680, 180)], ""),
             shape(Tool::Marker, 1, &[(150, 340), (420, 340)], ""),
-            shape(Tool::Cover, 4, &[(460, 320), (640, 350)], ""),
+            Shape { fill: true, ..shape(Tool::Box, 4, &[(460, 320), (640, 350)], "") },
             shape(Tool::Text, 0, &[(380, 230)], "Talis Shot"),
         ]
     }
@@ -1145,7 +1276,7 @@ mod tests {
 
     #[test]
     fn the_cursor_falls_between_the_letters() {
-        let shape = Shape { tool: Tool::Text, color: 0, width: 4, points: vec![point(10, 10)], text: "Hi \nyou".into(), font: 0, angle: 0.0, straight: None };
+        let shape = Shape { tool: Tool::Text, color: 0, width: 4, points: vec![point(10, 10)], text: "Hi \nyou".into(), font: 0, angle: 0.0, straight: None, fill: false, number: 0, ink: None };
         let (places, height) = cursors(&shape);
         assert_eq!(places.len(), 8);
         assert!(places[..4].windows(2).all(|w| w[1].x > w[0].x) && places[4] == point(10, 10 + height));
@@ -1158,7 +1289,7 @@ mod tests {
     fn typed_text_is_in_the_copy_and_turns_with_its_shape() {
         let shot = Dib::new(200, 200).unwrap();
         let red = |angle: f32| {
-            let text = Shape { tool: Tool::Text, color: COLORS[0], width: 4, points: vec![point(100, 100)], text: "HHHH".into(), font: 0, angle, straight: None };
+            let text = Shape { tool: Tool::Text, color: COLORS[0], width: 4, points: vec![point(100, 100)], text: "HHHH".into(), font: 0, angle, straight: None, fill: false, number: 0, ink: None };
             let out = export(&shot, Rect::sized(0, 0, 200, 200), &[text]).unwrap();
             unsafe { GdiFlush() };
             let inked: Vec<(usize, usize)> = out.pixels().iter().enumerate().filter(|(_, p)| (**p >> 16) & 0xff > 100).map(|(i, _)| (i % 200, i / 200)).collect();
@@ -1228,9 +1359,9 @@ mod tests {
         let selection = Rect { left: 100, top: 82, right: 800, bottom: 424 };
         let (width, height, _) = toolbar(1.0);
         let bar = if second { point(225, 376) } else { place_bar(selection, width, height, screen, 8) };
-        let shape = |tool, color, points: &[(i32, i32)], text: &str| Shape { tool, color: COLORS[color], width: 4, points: points.iter().map(|&(x, y)| point(x, y)).collect(), text: text.into(), font: 0, angle: 0.0, straight: None };
+        let shape = |tool, color, points: &[(i32, i32)], text: &str| Shape { tool, color: COLORS[color], width: 4, points: points.iter().map(|&(x, y)| point(x, y)).collect(), text: text.into(), font: 0, angle: 0.0, straight: None, fill: false, number: 0, ink: None };
         let shapes = [
-            shape(Tool::Cover, 4, &[(207, 151), (356, 171)], ""),
+            Shape { fill: true, ..shape(Tool::Box, 4, &[(207, 151), (356, 171)], "") },
             shape(Tool::Marker, 1, &[(330, 137), (478, 137)], ""),
             shape(Tool::Box, 0, &[(648, 208), (722, 396)], ""),
             shape(Tool::Arrow, 0, &[(530, 196), (636, 244)], ""),
@@ -1245,7 +1376,7 @@ mod tests {
             Canvas::over(&base).shape(&shape(Tool::Pencil, 2, &[(300, 262), (330, 244), (362, 258), (396, 232), (430, 240)], ""), point(0, 0));
         }
         let active = second.then_some(&picked);
-        scene(&back, &base, &dim, screen, &Scene { selection: Some(selection), active, edit: None, picked: second.then_some(1.0), tool: Some(if second { Tool::Text } else { Tool::Arrow }), color: COLORS[if second { 3 } else { 0 }], custom: 0x9d6ce8, picker: None, hovered: None, history: (true, false), fonts: second.then(|| (point(225, 424), 1.0, 4, None)), tip: None, bar: Some((bar, 1.0)), share_menu: None, confirm: None, qr: None });
+        scene(&back, &base, &dim, screen, &Scene { selection: Some(selection), active, edit: None, picked: second.then_some(1.0), tool: Some(if second { Tool::Text } else { Tool::Arrow }), color: COLORS[if second { 3 } else { 0 }], custom: 0x9d6ce8, picker: None, hovered: None, history: (true, false), settings: None, fonts: second.then(|| (point(225, 424), 1.0, 4, None)), tip: None, bar: Some((bar, 1.0)), share_menu: None, confirm: None, qr: None });
         image::save_buffer(path, &rgb(&back), 900, 500, image::ExtendedColorType::Rgb8).unwrap();
     }
 }

@@ -107,12 +107,44 @@ pub enum Tool {
     Line,
     Arrow,
     Box,
+    Ellipse,
+    /// A circle with the number of the order it was put in.
+    Number,
     Text,
     Marker,
-    Cover,
+    /// What is under it turns into big squares.
+    Pixelate,
+    Blur,
 }
 
-pub const TOOLS: [Tool; 7] = [Tool::Pencil, Tool::Line, Tool::Arrow, Tool::Box, Tool::Text, Tool::Marker, Tool::Cover];
+pub const TOOLS: [Tool; 10] = [Tool::Pencil, Tool::Line, Tool::Arrow, Tool::Box, Tool::Ellipse, Tool::Number, Tool::Text, Tool::Marker, Tool::Pixelate, Tool::Blur];
+
+impl Tool {
+    /// Boxes, ellipses and numbered circles can come filled.
+    pub fn fills(self) -> bool {
+        matches!(self, Tool::Box | Tool::Ellipse | Tool::Number)
+    }
+
+    /// Changes the capture under it instead of drawing over it.
+    pub fn is_effect(self) -> bool {
+        matches!(self, Tool::Pixelate | Tool::Blur)
+    }
+}
+
+/// The radius of a numbered circle, from the thickness.
+pub fn number_radius(width: i32) -> f32 {
+    (14.0 + 4.0 * width as f32) / 2.0
+}
+
+/// How strong pixelating and blurring are, from the thickness (the wheel).
+pub fn effect_level(tool: Tool, width: i32) -> f32 {
+    if tool == Tool::Pixelate { 3.0 + 2.0 * width as f32 } else { 2.0 + width as f32 }
+}
+
+/// The wheel's range as a percentage: 2 is 0 and 16 is 100.
+pub fn width_percent(width: i32) -> i32 {
+    ((width - 2) * 100 + 7) / 14
+}
 
 /// Drawing colors (content, not interface): red, yellow, green, blue, black, white.
 pub const COLORS: [u32; 6] = [0xe5484d, 0xf5c518, 0x30a46c, 0x2f7df6, 0x111111, 0xffffff];
@@ -131,6 +163,12 @@ pub struct Shape {
     pub angle: f32,
     /// Pencil and marker with Shift held: the point the straight piece starts at.
     pub straight: Option<usize>,
+    /// Boxes, ellipses and numbered circles: filled, or only their line.
+    pub fill: bool,
+    /// The number written in a numbered circle.
+    pub number: u32,
+    /// The color of that number; without one, what suits the circle.
+    pub ink: Option<u32>,
 }
 
 impl Shape {
@@ -138,7 +176,7 @@ impl Shape {
     pub fn extend(&mut self, p: Point, straight: bool) {
         let far = |a: Point| (a.x - p.x).abs() + (a.y - p.y).abs() >= 3;
         match self.tool {
-            Tool::Text => {}
+            Tool::Text | Tool::Number => {}
             Tool::Pencil | Tool::Marker if straight => {
                 // The corner goes twice so the curve does not bend the straight piece.
                 let from = *self.straight.get_or_insert_with(|| {
@@ -178,6 +216,7 @@ impl Shape {
     pub fn empty(&self) -> bool {
         match self.tool {
             Tool::Text => self.text.trim().is_empty(),
+            Tool::Number => false,
             Tool::Pencil | Tool::Marker => self.points.len() < 2,
             _ => self.points.len() < 2 || self.points[0] == self.points[1],
         }
@@ -241,9 +280,12 @@ fn key_of(button: Button) -> Option<u8> {
         Button::Tool(Tool::Line) => b'L',
         Button::Tool(Tool::Arrow) => b'A',
         Button::Tool(Tool::Box) => b'R',
+        Button::Tool(Tool::Ellipse) => b'E',
+        Button::Tool(Tool::Number) => b'N',
         Button::Tool(Tool::Text) => b'T',
         Button::Tool(Tool::Marker) => b'M',
-        Button::Tool(Tool::Cover) => b'H',
+        Button::Tool(Tool::Pixelate) => b'X',
+        Button::Tool(Tool::Blur) => b'B',
         Button::Color(i) => b'1' + i as u8,
         Button::Mix => b'1' + COLORS.len() as u8,
         _ => return None,
@@ -380,8 +422,19 @@ impl Shape {
         let reach = stroke_width(self.tool, self.width) / 2 + 6;
         match self.tool {
             Tool::Text => false,
+            Tool::Box if self.fill => self.around().inflate(4).contains(p),
             Tool::Box => self.around().inflate(reach).contains(p) && !self.around().inflate(-reach).contains(p),
-            Tool::Cover => self.around().inflate(4).contains(p),
+            Tool::Pixelate | Tool::Blur => self.around().inflate(4).contains(p),
+            Tool::Number => self.points.first().is_some_and(|c| ((p.x - c.x) as f32).hypot((p.y - c.y) as f32) <= number_radius(self.width) + 4.0),
+            Tool::Ellipse => {
+                let r = self.around();
+                let (a, b) = (r.width() as f32 / 2.0 + 0.5, r.height() as f32 / 2.0 + 0.5);
+                let (x, y) = (p.x as f32 - (r.left + r.right) as f32 / 2.0, p.y as f32 - (r.top + r.bottom) as f32 / 2.0);
+                let inside = (x / a).powi(2) + (y / b).powi(2);
+                // Near its line (in the scale of the line's width), or anywhere inside a filled one.
+                let near = reach as f32 / a.min(b).max(1.0);
+                if self.fill { inside <= 1.0 + near } else { (inside.sqrt() - 1.0).abs() <= near }
+            }
             _ => self.points.windows(2).any(|s| segment_distance(p, s[0], s[1]) <= reach as f32),
         }
     }
@@ -516,6 +569,44 @@ pub fn font_row(scale: f32) -> (i32, i32, Vec<Rect>) {
     (x + px(3.0), px(38.0), places)
 }
 
+/// What the row of options under the bar can set.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Setting {
+    Outline,
+    Filled,
+    /// The color of the numbers: one of `INKS`, or automatic.
+    Ink(Option<u32>),
+}
+
+/// The colors a number can be written in.
+pub const INKS: [u32; 5] = [0xffffff, 0x111111, 0xf5c518, 0xe5484d, 0x2f7df6];
+
+/// The row of options of a tool: its size, the place of each button and where the wheel's label goes (a mouse and
+/// what the wheel changes).
+pub fn settings_row(tool: Tool, scale: f32) -> (i32, i32, Vec<(Setting, Rect)>, Rect) {
+    let px = |v: f32| (v * scale).round() as i32;
+    let mut x = px(5.0);
+    let mut places = Vec::new();
+    let mut put = |setting: Setting, width: f32, gap: f32, x: &mut i32| {
+        places.push((setting, Rect::sized(*x, px(5.0), px(width), px(28.0))));
+        *x += px(width + gap);
+    };
+    if tool.fills() {
+        put(Setting::Outline, 92.0, 2.0, &mut x);
+        put(Setting::Filled, 92.0, 2.0, &mut x);
+    }
+    if tool == Tool::Number {
+        x += px(8.0);
+        put(Setting::Ink(None), 52.0, 4.0, &mut x);
+        INKS.into_iter().for_each(|c| put(Setting::Ink(Some(c)), 24.0, 2.0, &mut x));
+    }
+    if !places.is_empty() {
+        x += px(8.0);
+    }
+    let label = Rect::sized(x, px(5.0), px(if tool.is_effect() { 150.0 } else { 90.0 }), px(28.0));
+    (label.right + px(5.0), px(38.0), places, label)
+}
+
 /// The two back corners and the tip of an arrow from `from` to `to`, and where its line ends.
 pub fn arrow_head(from: Point, to: Point, width: i32) -> ([Point; 3], Point) {
     let (dx, dy) = ((to.x - from.x) as f32, (to.y - from.y) as f32);
@@ -609,7 +700,7 @@ mod tests {
 
     #[test]
     fn a_click_without_dragging_draws_nothing() {
-        let mut line = Shape { tool: Tool::Line, color: 0, width: 4, points: vec![point(1, 1)], text: String::new(), font: 0, angle: 0.0, straight: None };
+        let mut line = Shape { tool: Tool::Line, color: 0, width: 4, points: vec![point(1, 1)], text: String::new(), font: 0, angle: 0.0, straight: None, fill: false, number: 0, ink: None };
         assert!(line.empty());
         line.extend(point(5, 5), false);
         line.extend(point(9, 9), false);
@@ -621,7 +712,7 @@ mod tests {
     fn shift_keeps_to_45_degrees() {
         assert_eq!(snap(point(0, 0), point(100, 8)), point(100, 0));
         assert_eq!(snap(point(0, 0), point(90, 100)), point(95, 95));
-        let mut stroke = Shape { tool: Tool::Pencil, color: 0, width: 4, points: vec![point(0, 0)], text: String::new(), font: 0, angle: 0.0, straight: None };
+        let mut stroke = Shape { tool: Tool::Pencil, color: 0, width: 4, points: vec![point(0, 0)], text: String::new(), font: 0, angle: 0.0, straight: None, fill: false, number: 0, ink: None };
         stroke.extend(point(50, 4), true);
         stroke.extend(point(80, 6), true);
         assert_eq!(stroke.points, [point(0, 0), point(0, 0), point(80, 0)]);
@@ -667,7 +758,7 @@ mod tests {
 
     #[test]
     fn elements_are_hit_turned_and_resized() {
-        let line = Shape { tool: Tool::Line, color: 0, width: 4, points: vec![point(0, 0), point(100, 0)], text: String::new(), font: 0, angle: 0.0, straight: None };
+        let line = Shape { tool: Tool::Line, color: 0, width: 4, points: vec![point(0, 0), point(100, 0)], text: String::new(), font: 0, angle: 0.0, straight: None, fill: false, number: 0, ink: None };
         assert!(line.hits(point(50, 5)) && !line.hits(point(50, 30)));
         // A quarter turn around the middle stands it up.
         let up = line.rotated(point(50, 0), point(100, 0), point(50, 50), false);
@@ -724,5 +815,44 @@ mod tests {
         assert_eq!(place_bar(low, width, height, SCREEN, 8), point(0, 700 - 8 - height));
         let all = place_bar(SCREEN, width, height, SCREEN, 8);
         assert_eq!(all, point(1000 - width, 800 - 8 - height));
+    }
+
+    fn mark(tool: Tool, points: &[(i32, i32)], fill: bool) -> Shape {
+        Shape { tool, color: 0, width: 4, points: points.iter().map(|&(x, y)| point(x, y)).collect(), text: String::new(), font: 0, angle: 0.0, straight: None, fill, number: 1, ink: None }
+    }
+
+    #[test]
+    fn a_numbered_circle_is_one_click_and_the_new_tools_have_keys() {
+        assert!(!mark(Tool::Number, &[(5, 5)], true).empty());
+        assert!(mark(Tool::Ellipse, &[(5, 5)], false).empty());
+        for (key, tool) in [(b'E', Tool::Ellipse), (b'N', Tool::Number), (b'X', Tool::Pixelate), (b'B', Tool::Blur)] {
+            assert_eq!(button_for(u16::from(key)), Some(Button::Tool(tool)));
+        }
+        assert!(TOOLS.contains(&Tool::Pixelate) && TOOLS.len() == 10);
+    }
+
+    #[test]
+    fn an_ellipse_is_hit_on_its_line_or_anywhere_inside_when_filled() {
+        let ring = mark(Tool::Ellipse, &[(0, 0), (100, 60)], false);
+        assert!(ring.hits(point(0, 30)));
+        assert!(!ring.hits(point(50, 30)));
+        assert!(!ring.hits(point(0, 0)));
+        let filled = mark(Tool::Ellipse, &[(0, 0), (100, 60)], true);
+        assert!(filled.hits(point(50, 30)));
+        assert!(!filled.hits(point(2, 2)));
+        assert!(mark(Tool::Number, &[(50, 50)], false).hits(point(55, 50)));
+        assert!(!mark(Tool::Number, &[(50, 50)], false).hits(point(120, 50)));
+    }
+
+    #[test]
+    fn the_row_of_options_has_what_each_tool_can_set() {
+        let (_, _, pencil, _) = settings_row(Tool::Pencil, 1.0);
+        assert!(pencil.is_empty());
+        let (_, _, boxed, _) = settings_row(Tool::Box, 1.0);
+        assert_eq!(boxed.iter().map(|b| b.0).collect::<Vec<_>>(), [Setting::Outline, Setting::Filled]);
+        let (width, _, number, label) = settings_row(Tool::Number, 1.0);
+        assert_eq!(number.len(), 2 + 1 + INKS.len());
+        assert!(number.iter().all(|(_, r)| r.right <= label.left && r.right < width));
+        assert_eq!((width_percent(2), width_percent(16)), (0, 100));
     }
 }

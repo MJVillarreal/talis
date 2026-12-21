@@ -61,7 +61,7 @@ pub struct Mark {
 
 impl Mark {
     pub fn new(pick: Pick, color: u32, width: i32, at: Point, fill: bool, number: u32, ink: Option<u32>) -> Mark {
-        let shape = Shape { tool: pick.tool(), color, width, points: vec![at], text: if pick == Pick::Number { "#".into() } else { String::new() }, font: 0, angle: 0.0, straight: None };
+        let shape = Shape { tool: pick.tool(), color, width, points: vec![at], text: if pick == Pick::Number { "#".into() } else { String::new() }, font: 0, angle: 0.0, straight: None, fill: false, number: 0, ink: None };
         Mark { pick, shape, fill: fill && pick.fills(), number, ink }
     }
 

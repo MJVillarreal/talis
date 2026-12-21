@@ -1,6 +1,7 @@
 // No console window in the program that is installed.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod effects;
 #[cfg(windows)]
 mod draw;
 #[cfg(windows)]

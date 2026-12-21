@@ -71,6 +71,11 @@ struct Overlay {
     /// Which of `FONTS` the next text is written in.
     font: usize,
     hovered_font: Option<usize>,
+    /// Whether boxes, ellipses and numbered circles come filled.
+    filled: [bool; 3],
+    /// The color of the numbers; without one, what suits the circle.
+    ink: Option<u32>,
+    hovered_setting: Option<Setting>,
     mouse: Point,
     sharing: Option<Sharing>,
     /// Asking whether to throw the drawings away.
@@ -149,7 +154,7 @@ pub fn capture(quits: bool) {
         ReleaseDC(null_mut(), screen);
         let (Some(dim), Some(back), Some(base)) = (draw::dimmed(&shot), Dib::new(width, height), Dib::new(width, height)) else { return };
         base.copy(point(0, 0), &shot, Rect::sized(0, 0, width, height));
-        let state = Overlay { shot, dim, back, base, baked: 0, caret: true, brush: None, origin: point(x, y), selection: None, shapes: Vec::new(), history: Vec::new(), future: Vec::new(), saved: Vec::new(), picked: None, original: None, tool: None, color: COLORS[0], custom: saved_color(), picking: None, width: 4, drag: None, typing: None, hovered: None, tip: false, font: 0, hovered_font: None, mouse: point(0, 0), sharing: None, confirm: false, half: None, composing: 0, quits };
+        let state = Overlay { shot, dim, back, base, baked: 0, caret: true, brush: None, origin: point(x, y), selection: None, shapes: Vec::new(), history: Vec::new(), future: Vec::new(), saved: Vec::new(), picked: None, original: None, tool: None, color: COLORS[0], custom: saved_color(), picking: None, width: 4, drag: None, typing: None, hovered: None, tip: false, font: 0, hovered_font: None, filled: [false, false, true], ink: None, hovered_setting: None, mouse: point(0, 0), sharing: None, confirm: false, half: None, composing: 0, quits };
         let instance = GetModuleHandleW(std::ptr::null());
         let class = wide(CLASS);
         let definition = WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
@@ -325,6 +330,54 @@ impl Overlay {
         Rect::sized(at.x, at.y, width, height).contains(p).then(|| places.iter().position(|r| r.contains(point(p.x - at.x, p.y - at.y))))
     }
 
+    /// Where the row of options of the tool goes: where the fonts go, for the tools that are not the text.
+    fn settings_at(&self) -> Option<(Point, f32, Tool)> {
+        let tool = self.tool.filter(|t| *t != Tool::Text)?;
+        let (at, scale) = self.bar()?;
+        let bar_height = toolbar(scale).1;
+        let (width, height, ..) = settings_row(tool, scale);
+        let screen = monitor(at, self.origin).0;
+        let below = at.y + bar_height + (6.0 * scale) as i32;
+        let y = if below + height <= screen.bottom { below } else { at.y - height - (6.0 * scale) as i32 };
+        let x = at.x.clamp(screen.left, (screen.right - width).max(screen.left));
+        Some((point(x, y), scale, tool))
+    }
+
+    /// Over the row of options: `Some(None)` is between two buttons.
+    fn setting_under(&self, p: Point) -> Option<Option<Setting>> {
+        let (at, scale, tool) = self.settings_at()?;
+        let (width, height, places, _) = settings_row(tool, scale);
+        Rect::sized(at.x, at.y, width, height).contains(p).then(|| places.iter().find(|(_, r)| r.contains(point(p.x - at.x, p.y - at.y))).map(|s| s.0))
+    }
+
+    /// An option chosen: for what comes next and for the element being drawn, if there is one.
+    fn choose_setting(&mut self, setting: Setting) {
+        let tool = self.target().map(|s| s.tool).or(self.tool);
+        let slot = match tool {
+            Some(Tool::Box) => Some(0),
+            Some(Tool::Ellipse) => Some(1),
+            Some(Tool::Number) => Some(2),
+            _ => None,
+        };
+        match setting {
+            Setting::Outline | Setting::Filled => {
+                let fill = setting == Setting::Filled;
+                if let Some(slot) = slot {
+                    self.filled[slot] = fill;
+                }
+                if let Some(shape) = self.target().filter(|s| s.tool.fills()) {
+                    shape.fill = fill;
+                }
+            }
+            Setting::Ink(ink) => {
+                self.ink = ink;
+                if let Some(shape) = self.target().filter(|s| s.tool == Tool::Number) {
+                    shape.ink = ink;
+                }
+            }
+        }
+    }
+
     /// The font for what is being written and what comes after.
     fn choose_font(&mut self, font: usize) {
         self.font = font;
@@ -340,7 +393,7 @@ impl Overlay {
         let screen = monitor(at, self.origin).0;
         let below = at.y + height + (18.0 * scale) as i32;
         // Not over the row of fonts.
-        let taken = self.fonts_at().is_some_and(|(row, _)| row.y > at.y);
+        let taken = self.fonts_at().is_some_and(|(row, _)| row.y > at.y) || self.settings_at().is_some_and(|(row, ..)| row.y > at.y);
         Some(if !taken && below + (12.0 * scale) as i32 <= screen.bottom { below } else { at.y - (18.0 * scale) as i32 })
     }
 
@@ -365,6 +418,10 @@ impl Overlay {
         }
         if let Some((at, scale)) = self.fonts_at() {
             let (width, height, _) = font_row(scale);
+            all = all.union(Rect::sized(at.x, at.y, width, height).inflate(2));
+        }
+        if let Some((at, scale, tool)) = self.settings_at() {
+            let (width, height, ..) = settings_row(tool, scale);
             all = all.union(Rect::sized(at.x, at.y, width, height).inflate(2));
         }
         if let Some((at, scale)) = self.picker_at() {
@@ -523,6 +580,12 @@ impl Overlay {
             }
             return After::Nothing;
         }
+        if let Some(setting) = self.setting_under(p).filter(|_| !on_picker) {
+            if let Some(setting) = setting {
+                self.choose_setting(setting);
+            }
+            return After::Nothing;
+        }
         if let (Some((at, scale)), true) = (self.picker_at(), self.button_at(p).is_none()) {
             let (width, height, field, strip) = picker(scale);
             let inside = point(p.x - at.x, p.y - at.y);
@@ -589,9 +652,18 @@ impl Overlay {
             // Sides and corners resize with or without a tool; inside, the tool draws.
             (Some((grip, selection)), tool) if tool.is_none() || grip != MOVE => self.drag = Some(Drag::Adjust(grip, p, selection)),
             (_, Some(tool)) if self.selection.is_some() => {
-                self.shapes.push(Shape { tool, color: self.color, width: self.width, points: vec![p], text: String::new(), font: self.font, angle: 0.0, straight: None });
+                let fill = match tool {
+                    Tool::Box => self.filled[0],
+                    Tool::Ellipse => self.filled[1],
+                    Tool::Number => self.filled[2],
+                    _ => false,
+                };
+                let number = self.shapes.iter().filter(|s| s.tool == Tool::Number).count() as u32 + 1;
+                self.shapes.push(Shape { tool, color: self.color, width: self.width, points: vec![p], text: String::new(), font: self.font, angle: 0.0, straight: None, fill, number, ink: self.ink });
                 match tool {
                     Tool::Text => (self.typing, self.caret) = (Some((self.shapes.len() - 1, Edit::default(), true)), true),
+                    // A numbered circle is one click.
+                    Tool::Number => {}
                     _ => self.drag = Some(Drag::Draw),
                 }
             }
@@ -642,6 +714,7 @@ impl Overlay {
             None => {
                 self.hovered = self.button_at(p).flatten();
                 self.hovered_font = self.font_under(p).flatten();
+                self.hovered_setting = self.setting_under(p).flatten();
             }
         }
     }
@@ -862,7 +935,7 @@ impl Overlay {
         }
         let damage = damage.within(self.screen());
         let picking = self.picker_at().zip(self.picking).map(|((at, scale), hsv)| (at, scale, hsv));
-        let scene = Scene { selection: self.selection, active: active.and_then(|i| self.shapes.get(i)), edit: self.typing.map(|t| (t.1, self.caret)), picked: self.picked.map(|_| monitor(self.mouse, self.origin).1), tool: self.tool, color: self.color, custom: self.custom, picker: picking, hovered: self.hovered, history: (!self.history.is_empty() || self.shapes != self.saved, !self.future.is_empty()), fonts: self.fonts_at().map(|(at, scale)| (at, scale, self.font, self.hovered_font)), tip: self.tip_at().filter(|_| self.sharing.is_none()), bar: self.bar(), share_menu: self.share_menu_at().map(|(at, scale)| (at, scale, self.on_share_row(self.mouse))), confirm: self.confirm_at().map(|(at, scale)| (at, scale, self.confirm_button(self.mouse))), qr: self.qr_at().and_then(|(at, scale)| match &self.sharing {
+        let scene = Scene { selection: self.selection, active: active.and_then(|i| self.shapes.get(i)), edit: self.typing.map(|t| (t.1, self.caret)), picked: self.picked.map(|_| monitor(self.mouse, self.origin).1), tool: self.tool, color: self.color, custom: self.custom, picker: picking, hovered: self.hovered, history: (!self.history.is_empty() || self.shapes != self.saved, !self.future.is_empty()), settings: self.settings_at().map(|(at, scale, tool)| draw::SettingsView { at, scale, tool, fill: match tool { Tool::Box => self.filled[0], Tool::Ellipse => self.filled[1], Tool::Number => self.filled[2], _ => false }, ink: self.ink, width: self.width, hovered: self.hovered_setting }), fonts: self.fonts_at().map(|(at, scale)| (at, scale, self.font, self.hovered_font)), tip: self.tip_at().filter(|_| self.sharing.is_none()), bar: self.bar(), share_menu: self.share_menu_at().map(|(at, scale)| (at, scale, self.on_share_row(self.mouse))), confirm: self.confirm_at().map(|(at, scale)| (at, scale, self.confirm_button(self.mouse))), qr: self.qr_at().and_then(|(at, scale)| match &self.sharing {
             Some(Sharing::Qr(server, _)) => Some((at, scale, server.code, server.url.as_str())),
             _ => None,
         }) };
@@ -904,6 +977,9 @@ impl Overlay {
         if let Some(font) = self.font_under(p) {
             return pressed(font.is_some());
         }
+        if let Some(setting) = self.setting_under(p) {
+            return pressed(setting.is_some());
+        }
         if self.sharing.is_some() {
             return pressed(self.on_share_row(p));
         }
@@ -927,7 +1003,7 @@ impl Overlay {
         }
         match (self.tool, grip) {
             // Over where it would draw: the tip of the stroke, as big as it will be.
-            (Some(tool @ (Tool::Pencil | Tool::Marker | Tool::Line | Tool::Arrow | Tool::Box)), grip) if drawing || grip == Some(MOVE) => {
+            (Some(tool @ (Tool::Pencil | Tool::Marker | Tool::Line | Tool::Arrow | Tool::Box | Tool::Ellipse | Tool::Number)), grip) if drawing || grip == Some(MOVE) => {
                 let key = (tool, self.width, self.color);
                 if self.brush.is_none_or(|b| b.0 != key) {
                     if let Some((_, old)) = self.brush.take() {

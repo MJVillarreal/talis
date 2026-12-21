@@ -40,14 +40,14 @@ pub fn paint(image: &mut RgbaImage, marks: &[Mark], origin: Point, scale: f32) {
         let (x0, y0) = (px(left, origin.x, image.width()), px(top, origin.y, image.height()));
         let (x1, y1) = (px(right, origin.x, image.width()), px(bottom, origin.y, image.height()));
         if x1 > x0 && y1 > y0 {
-            let part = effect(&imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0).to_image(), mark.pick, mark.level() * scale);
+            let part = crate::effects::effect(&imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0).to_image(), mark.pick == Pick::Pixelate, mark.level() * scale);
             imageops::replace(image, &part, i64::from(x0), i64::from(y0));
         }
     }
     for mark in marks.iter().filter(|m| !m.pick.is_effect()) {
         match mark.pick {
             // A filled box is a solid block.
-            Pick::Box if mark.fill => paint_one(image, &Shape { tool: Tool::Cover, ..mark.shape.clone() }, origin, scale),
+            Pick::Box if mark.fill => paint_one(image, &Shape { fill: true, ..mark.shape.clone() }, origin, scale),
             Pick::Ellipse => {
                 if let Some((l, t, r, b)) = mark.corners() {
                     let (cx, cy) = (((l + r) as f32 / 2.0 - origin.x as f32 + 0.5) * scale, ((t + b) as f32 / 2.0 - origin.y as f32 + 0.5) * scale);
@@ -57,73 +57,6 @@ pub fn paint(image: &mut RgbaImage, marks: &[Mark], origin: Point, scale: f32) {
             }
             Pick::Number => number(image, mark, origin, scale),
             _ => paint_one(image, &mark.shape, origin, scale),
-        }
-    }
-}
-
-/// `picture` pixelated or blurred, as strong as `level` pixels.
-pub fn effect(picture: &RgbaImage, pick: Pick, level: f32) -> RgbaImage {
-    let mut out = picture.clone();
-    let (w, h) = (out.width() as usize, out.height() as usize);
-    match pick {
-        Pick::Pixelate => {
-            let block = (level.round() as usize).max(2);
-            for y in (0..h).step_by(block) {
-                for x in (0..w).step_by(block) {
-                    let (xe, ye) = ((x + block).min(w), (y + block).min(h));
-                    let mut sum = [0u64; 3];
-                    for yy in y..ye {
-                        for xx in x..xe {
-                            let p = picture.get_pixel(xx as u32, yy as u32);
-                            (0..3).for_each(|c| sum[c] += u64::from(p[c]));
-                        }
-                    }
-                    let n = ((xe - x) * (ye - y)) as u64;
-                    let mean = Rgba([(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8, 255]);
-                    for yy in y..ye {
-                        for xx in x..xe {
-                            out.put_pixel(xx as u32, yy as u32, mean);
-                        }
-                    }
-                }
-            }
-        }
-        _ => {
-            // Three passes of a box blur in each direction come close enough to a Gaussian one.
-            let radius = (level.round() as usize).max(1);
-            let mut data: Vec<[f32; 3]> = picture.pixels().map(|p| [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])]).collect();
-            for _ in 0..3 {
-                blur_pass(&mut data, w, h, radius, true);
-                blur_pass(&mut data, w, h, radius, false);
-            }
-            for (pixel, value) in out.pixels_mut().zip(&data) {
-                *pixel = Rgba([value[0].round() as u8, value[1].round() as u8, value[2].round() as u8, 255]);
-            }
-        }
-    }
-    out
-}
-
-/// One pass of a box blur along the rows or the columns; what is beyond the edge is the edge.
-fn blur_pass(data: &mut [[f32; 3]], w: usize, h: usize, radius: usize, rows: bool) {
-    let (lines, length) = if rows { (h, w) } else { (w, h) };
-    let at = |line: usize, i: usize| if rows { line * w + i } else { i * w + line };
-    let width = (2 * radius + 1) as f32;
-    let mut copy = vec![[0.0f32; 3]; length];
-    for line in 0..lines {
-        for (i, slot) in copy.iter_mut().enumerate() {
-            *slot = data[at(line, i)];
-        }
-        let edge = |i: isize| copy[i.clamp(0, length as isize - 1) as usize];
-        let mut sum = [0.0f32; 3];
-        for k in -(radius as isize)..=radius as isize {
-            let v = edge(k);
-            (0..3).for_each(|c| sum[c] += v[c]);
-        }
-        for i in 0..length {
-            data[at(line, i)] = [sum[0] / width, sum[1] / width, sum[2] / width];
-            let (out, into) = (edge(i as isize - radius as isize), edge(i as isize + radius as isize + 1));
-            (0..3).for_each(|c| sum[c] += into[c] - out[c]);
         }
     }
 }
@@ -205,13 +138,14 @@ fn paint_one(image: &mut RgbaImage, shape: &Shape, origin: Point, scale: f32) {
             pieces.push((points[0], (base.0, base.1)));
             head = Some([at(&corners[0]), at(&corners[1]), at(&corners[2])]);
         }
+        Tool::Box if shape.fill => solid = Some((points[0], points[1])),
         Tool::Box => {
             let (a, b) = (points[0], points[1]);
             let corners = [a, (b.0, a.1), b, (a.0, b.1), a];
             pieces.extend(corners.windows(2).map(|w| (w[0], w[1])));
         }
-        Tool::Cover => solid = Some((points[0], points[1])),
-        Tool::Text => return,
+        // The rest are drawn by `paint` on its own.
+        Tool::Text | Tool::Ellipse | Tool::Number | Tool::Pixelate | Tool::Blur => return,
     }
     let alpha = if shape.tool == Tool::Marker { MARKER_ALPHA } else { 1.0 };
     let (r, g, b) = ((shape.color >> 16 & 0xff) as u8, (shape.color >> 8 & 0xff) as u8, (shape.color & 0xff) as u8);

@@ -317,7 +317,7 @@ impl Shot {
         if w == 0 || h == 0 {
             return None;
         }
-        let mut done = raster::effect(&imageops::crop_imm(&*self.part, x, y, w, h).to_image(), mark.pick, mark.level() * k);
+        let mut done = crate::effects::effect(&imageops::crop_imm(&*self.part, x, y, w, h).to_image(), mark.pick == Pick::Pixelate, mark.level() * k);
         done.pixels_mut().for_each(|p| p.0.swap(0, 2));
         Some(Arc::new(RenderImage::new(vec![image::Frame::new(done)])))
     }
