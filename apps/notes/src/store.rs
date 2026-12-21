@@ -8,6 +8,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
+#[cfg(windows)]
 use windows::Win32::{
     System::Com::CoTaskMemFree,
     UI::Shell::{FOLDERID_Documents, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
@@ -26,14 +27,31 @@ pub struct State {
 }
 
 /// Where what is not a note is kept.
+#[cfg(windows)]
 pub fn data() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Talis Notes")
+}
+
+/// Where what is not a note is kept: `~/.config/talis-notes`.
+#[cfg(not(windows))]
+pub fn data() -> PathBuf {
+    talis_shared::theme::config_dir().join("talis-notes")
 }
 
 fn state_file() -> PathBuf {
     data().join("state.json")
 }
 
+/// The user's Documents folder, as `~/.config/user-dirs.dirs` says (`XDG_DOCUMENTS_DIR="$HOME/Documentos"`).
+#[cfg(not(windows))]
+pub fn folder() -> PathBuf {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let dirs = fs::read_to_string(talis_shared::theme::config_dir().join("user-dirs.dirs")).unwrap_or_default();
+    let documents = dirs.lines().find_map(|l| l.strip_prefix("XDG_DOCUMENTS_DIR=")).map(|v| v.trim().trim_matches('"').replace("$HOME", &home.to_string_lossy()));
+    documents.map(PathBuf::from).filter(|d| d.is_absolute() && d != &home).unwrap_or_else(|| home.join("Documents")).join("Talis Notes")
+}
+
+#[cfg(windows)]
 pub fn folder() -> PathBuf {
     let documents = unsafe {
         SHGetKnownFolderPath(&FOLDERID_Documents, KF_FLAG_DEFAULT, None).ok().and_then(|raw| {

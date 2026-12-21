@@ -6,12 +6,19 @@ mod format;
 mod graph;
 mod history;
 mod home;
+#[cfg(windows)]
+mod install;
+#[cfg(not(windows))]
+#[path = "install_linux.rs"]
 mod install;
 mod marks;
 mod md;
 mod motion;
+#[cfg(not(windows))]
+mod single;
 mod store;
 
+use talis_shared::window::WindowArea as _;
 use std::{path::PathBuf, time::Instant};
 
 use gpui::{
@@ -31,6 +38,7 @@ use talis_shared::{
     recycle::recycle,
     setup, theme, update,
 };
+#[cfg(windows)]
 use windows::{
     Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow},
     core::{HSTRING, PCWSTR},
@@ -264,8 +272,7 @@ impl Notes {
     }
 
     fn today(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-        let date = format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay);
+        let date = local_date();
         match store::daily(&store::folder(), &date) {
             Ok(path) => self.open(path, window, cx),
             Err(_) => {
@@ -443,7 +450,7 @@ impl Notes {
 
     fn title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(self.dark);
-        let drag = || div().flex_1().h_full().min_w(px(40.0)).window_control_area(WindowControlArea::Drag);
+        let drag = || div().flex_1().h_full().min_w(px(40.0)).window_area(WindowControlArea::Drag);
         let bar = div().flex().flex_none().items_center().h(px(44.0));
         let bar = match &self.doc {
             _ if self.graph.is_some() => bar.pl(px(8.0)).child(icon_button("leave-graph", Lucide::ArrowLeft, tr("Back", "Volver"), false, &p).on_click(cx.listener(|this, _, _, cx| {
@@ -568,7 +575,7 @@ impl Render for Notes {
         let confirmation = self.confirmation(window, cx);
         let picker = self.search_to_link(&p, window, cx);
         let menu = self.menu(&p, window, cx);
-        div()
+        let root = div()
             .size_full()
             .relative()
             .flex()
@@ -602,7 +609,8 @@ impl Render for Notes {
             .child(body)
             .children(confirmation)
             .children(picker)
-            .children(menu)
+            .children(menu);
+        root
     }
 }
 
@@ -611,7 +619,49 @@ fn asked() -> Option<PathBuf> {
     std::env::args_os().skip(1).map(PathBuf::from).find(|p| p.is_file()).and_then(|p| std::path::absolute(p).ok())
 }
 
+/// Today, as "2026-12-21".
+#[cfg(windows)]
+fn local_date() -> String {
+    let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay)
+}
+
+#[cfg(not(windows))]
+fn local_date() -> String {
+    let (mut now, mut parts) = (0 as libc::time_t, unsafe { std::mem::zeroed::<libc::tm>() });
+    unsafe {
+        libc::time(&mut now);
+        libc::localtime_r(&now, &mut parts);
+    }
+    format!("{:04}-{:02}-{:02}", parts.tm_year + 1900, parts.tm_mon + 1, parts.tm_mday)
+}
+
+/// What the next copies say to the first one, on Linux.
+#[cfg(not(windows))]
+static WAKE: std::sync::Mutex<Option<async_channel::Receiver<single::Message>>> = std::sync::Mutex::new(None);
+
+/// Two windows would write over each other: the first one comes forward and gets the file asked for.
+#[cfg(not(windows))]
+fn already_open() -> bool {
+    match single::claim() {
+        Err(()) => {
+            if let Some(path) = asked() {
+                let _ = std::fs::create_dir_all(store::data());
+                let _ = std::fs::write(store::data().join("open.txt"), path.to_string_lossy().as_bytes());
+                // Told again, now that what it has to look at is there.
+                single::tell("raise");
+            }
+            true
+        }
+        Ok(receiver) => {
+            *WAKE.lock().unwrap() = receiver;
+            false
+        }
+    }
+}
+
 /// Two windows would write over each other: the one already open comes forward.
+#[cfg(windows)]
 fn already_open() -> bool {
     unsafe {
         let Ok(window) = FindWindowW(PCWSTR::null(), &HSTRING::from(TITLE)) else { return false };
@@ -629,12 +679,16 @@ fn already_open() -> bool {
 }
 
 fn main() {
+    talis_shared::gpu::lean_vulkan();
     let done = |result: std::io::Result<()>| std::process::exit(i32::from(result.is_err()));
     match std::env::args().nth(1).as_deref() {
         Some("--install") => done(install::install(true)),
+        #[cfg(not(windows))]
+        Some("--setup") => return setup::run(install::product()),
         Some("--update") => done(install::update()),
         Some("--uninstall") => done(install::uninstall()),
         // Opened by hand as TalisNotes-Setup.exe: it is the installer.
+        #[cfg(windows)]
         None if std::env::current_exe().is_ok_and(|e| e.to_string_lossy().to_lowercase().ends_with("setup.exe")) => return setup::run(install::product()),
         _ => {}
     }
@@ -647,18 +701,39 @@ fn main() {
         theme::load_fonts(cx);
         talis_shared::memory::give_back_when_minimized();
         let options = WindowOptions {
+            window_decorations: talis_shared::window::decorations(),
+            #[cfg(not(windows))]
+            app_id: Some("talis-notes".into()),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(860.0), px(720.0)), cx))),
             window_min_size: Some(size(px(640.0), px(360.0))),
             titlebar: Some(TitlebarOptions { title: Some(TITLE.into()), appears_transparent: true, ..Default::default() }),
             ..Default::default()
         };
-        cx.open_window(options, |window, cx| {
+        let opened = cx.open_window(options, |window, cx| {
             let dark = matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark);
             theme::apply(dark, window, cx);
             let view = cx.new(|cx| Notes::new(dark, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
-        })
-        .detach();
+        });
+        #[cfg(not(windows))]
+        match WAKE.lock().unwrap().take() {
+            Some(wake) => cx
+                .spawn(async move |cx| {
+                    let Ok(handle) = opened.await else { return };
+                    while let Ok(message) = wake.recv().await {
+                        match message {
+                            single::Message::Raise => drop(handle.update(cx, |_, window, _| window.activate_window())),
+                            single::Message::Quit => drop(cx.update(|cx| cx.quit())),
+                        }
+                    }
+                })
+                .detach(),
+            None => opened.detach(),
+        }
+        #[cfg(windows)]
+        opened.detach();
+        #[cfg(not(windows))]
+        cx.on_app_quit(|_| async { single::release() }).detach();
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);
     });
