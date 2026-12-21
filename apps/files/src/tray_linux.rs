@@ -68,6 +68,7 @@ async fn portal(pressed: UnboundedSender<()>, hotkey: Hotkey) -> Result<(), ashp
     }
     // The key alone, if the settings say so (now that the shortcut exists, it can be given).
     sync_windows_key(config::Config::load(&config::file()).0.launcher.windows_key);
+    crate::system::sync_explorer_key();
     let mut activated = shortcuts.receive_activated().await?;
     while let Some(event) = activated.next().await {
         if event.shortcut_id() == SHORTCUT && pressed.unbounded_send(()).is_err() {

@@ -18,6 +18,7 @@ use std::{
 };
 
 use crate::extras::Wake;
+use talis_shared::plasma_keys;
 use talis_shared::install::{data_home, desktop_entry, install_icon, remove_icon, install_dir, installed_version, log_failure, replace_exe, roll_back, start_menu_link, start_staying, write_version};
 
 /// What other launches sent and the window has not picked up yet.
@@ -252,22 +253,52 @@ fn xdg_default(desktop: &str) -> io::Result<()> {
     }
 }
 
+/// Meta+E, which Windows gives to its explorer and Plasma to its own file manager.
+const META_E: i32 = 0x1000_0000 | 0x45;
+
+/// Where it is remembered that Meta+E was taken from the program that had it, to give it back.
+fn explorer_key_file() -> PathBuf {
+    previous_file().with_file_name("meta-e-taken")
+}
+
+fn explorer_key() -> plasma_keys::Ours<'static> {
+    plasma_keys::Ours { component: DESKTOP, action: "_launch", name: APP }
+}
+
+/// Meta+E (Win+E) opens this program while it is the default explorer, and goes back to the one that had it when it
+/// stops being. It is only touched when it is not so already. Only Plasma lets a program do this.
+pub fn sync_explorer_key() {
+    if plasma_keys::plasma() && (default_for_folders().as_deref() == Some(DESKTOP)) != plasma_keys::taken(&explorer_key_file()) {
+        let _ = match plasma_keys::taken(&explorer_key_file()) {
+            true => plasma_keys::give_back(&explorer_key(), &explorer_key_file()),
+            false => plasma_keys::take(META_E, &explorer_key(), &explorer_key_file()),
+        };
+    }
+}
+
 pub fn set_default_explorer(on: bool) -> io::Result<()> {
     if on {
         if let Some(current) = default_for_folders().filter(|name| name != DESKTOP) {
             fs::create_dir_all(previous_file().parent().unwrap_or(&PathBuf::new()))?;
             fs::write(previous_file(), current)?;
         }
-        return xdg_default(DESKTOP);
+        xdg_default(DESKTOP)?;
+        sync_explorer_key();
+        return Ok(());
     }
-    match fs::read_to_string(previous_file()) {
+    let result = match fs::read_to_string(previous_file()) {
         Ok(previous) if !previous.trim().is_empty() => {
             let _ = fs::remove_file(previous_file());
             xdg_default(previous.trim())
         }
         // Nothing was remembered: the desktop's own choice comes back when the entry is gone.
         _ => Ok(()),
+    };
+    // The entry is still the default for a moment if nothing was remembered: Meta+E goes back anyway.
+    if plasma_keys::taken(&explorer_key_file()) {
+        let _ = plasma_keys::give_back(&explorer_key(), &explorer_key_file());
     }
+    result
 }
 
 /// Writes in the settings whether the launcher takes the Meta key (the Windows key); the running one is told.

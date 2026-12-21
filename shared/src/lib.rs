@@ -9,6 +9,8 @@ pub mod memory;
 pub mod menu;
 pub mod modal;
 pub mod picker;
+#[cfg(not(windows))]
+pub mod plasma_keys;
 pub mod player;
 pub mod qr;
 pub mod recycle;
