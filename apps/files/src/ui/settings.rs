@@ -415,7 +415,7 @@ impl Explorer {
         let sections = [
             (Section::Appearance, Lucide::Palette, tr("Appearance", "Apariencia")),
             (Section::General, Lucide::SlidersHorizontal, tr("General", "General")),
-            (Section::Windows, Lucide::AppWindow, "Windows"),
+            (Section::Windows, Lucide::AppWindow, system_name()),
             (Section::Menu, Lucide::SquareMenu, tr("Context menu", "Menú contextual")),
             (Section::Layout, Lucide::PanelsTopLeft, tr("Layout and toolbar", "Diseño y barra")),
             (Section::Shortcuts, Lucide::Keyboard, tr("Shortcuts", "Atajos")),
@@ -498,7 +498,7 @@ impl Explorer {
         let (shortcut, tray_icon) = (self.app.config.launcher.shortcut, self.app.config.launcher.tray_icon);
         // The Windows key is one more choice; the combination chosen before keeps working with it.
         let takes = self.app.config.launcher.windows_key;
-        let labels: Vec<&'static str> = ["Windows"].into_iter().chain(config::Hotkey::ALL.map(config::Hotkey::label)).collect();
+        let labels: Vec<&'static str> = [if cfg!(windows) { "Windows" } else { tr("Super", "Super") }].into_iter().chain(config::Hotkey::ALL.map(config::Hotkey::label)).collect();
         let picked = if takes { 0 } else { 1 + config::Hotkey::ALL.iter().position(|h| *h == shortcut).unwrap_or(0) };
         // A drop-down: the five do not fit side by side.
         let choose = move |this: &mut Self, i: usize, window: &mut Window, cx: &mut Context<Self>| {
@@ -521,10 +521,28 @@ impl Explorer {
         let also = match takes {
             true => {
                 let keys = shortcut.label();
-                trf!("The key alone, instead of Start. {keys} still works.", "La tecla sola, en vez de Inicio. {keys} sigue funcionando.")
+                if cfg!(windows) {
+                    trf!("The key alone, instead of Start. {keys} still works.", "La tecla sola, en vez de Inicio. {keys} sigue funcionando.")
+                } else {
+                    trf!("The Super key (the one with the Windows logo) alone, instead of the application menu. {keys} still works.", "La tecla Super (la del logo de Windows) sola, en vez del menú de aplicaciones. {keys} sigue funcionando.")
+                }
             }
             false => String::new(),
         };
+        // Only worth asking with more than one monitor.
+        let found = crate::screens::list(cx);
+        let screen = (found.len() > 1).then(|| {
+            let saved = self.app.config.launcher.screen.clone();
+            let picked = 1 + found.iter().position(|s| s.name == saved).unwrap_or(usize::MAX - 1);
+            let picked = if picked > found.len() { 0 } else { picked };
+            let options: Vec<SharedString> = std::iter::once(SharedString::from(tr("Active screen", "Pantalla activa"))).chain(talis_shared::screens::labels(&found).into_iter().map(SharedString::from)).collect();
+            let names: Vec<String> = found.iter().map(|s| s.name.clone()).collect();
+            let view = self.me.clone();
+            controls::select("launcher-screen", options, picked, 260.0, p, window, cx, move |i, window, cx| {
+                let wanted = i.checked_sub(1).map(|i| names[i].clone()).unwrap_or_default();
+                let _ = view.update(cx, |this, cx| this.edit_config(window, cx, |c| c.launcher.screen = wanted));
+            })
+        });
         let icon = self.toggle(window, "launcher-tray", tray_icon, tr("Icon next to the clock", "Icono junto al reloj"), p, cx, move |this, window, cx| {
             this.edit_config(window, cx, |c| c.launcher.tray_icon = !tray_icon);
         });
@@ -533,14 +551,16 @@ impl Explorer {
             this.edit_config(window, cx, |c| c.launcher.recent = !offers);
         });
         Some(
-            self.card("Windows", "", p)
-                .child(self.setting_row(tr("Default file explorer", "Explorador predeterminado"), tr("Folders and Win+E open Talis Files.", "Las carpetas y Win+E abren Talis Files."), default, p))
-                .child(self.setting_row(tr("Keep running in the background", "Mantener en segundo plano"), tr("Starts with Windows without a window, so folders open instantly. Uses some memory all the time.", "Arranca con Windows sin ventana, así las carpetas abren al instante. Usa algo de memoria todo el tiempo."), background, p))
-                .child(self.setting_row(system::LAUNCHER_NAME, tr("Opens programs and files from anywhere. Starts with Windows.", "Abre programas y archivos desde cualquier lado. Arranca con Windows."), launcher, p))
+            self.card(system_name(), "", p)
+                .child(self.setting_row(tr("Default file explorer", "Explorador predeterminado"), if cfg!(windows) { tr("Folders and Win+E open Talis Files.", "Las carpetas y Win+E abren Talis Files.") } else { tr("Folders open in Talis Files.", "Las carpetas abren en Talis Files.") }, default, p))
+                .child(self.setting_row(tr("Keep running in the background", "Mantener en segundo plano"), if cfg!(windows) { tr("Starts with Windows without a window, so folders open instantly. Uses some memory all the time.", "Arranca con Windows sin ventana, así las carpetas abren al instante. Usa algo de memoria todo el tiempo.") } else { tr("Starts with the session without a window, so folders open instantly. Uses some memory all the time.", "Arranca con la sesión sin ventana, así las carpetas abren al instante. Usa algo de memoria todo el tiempo.") }, background, p))
+                .child(self.setting_row(system::LAUNCHER_NAME, if cfg!(windows) { tr("Opens programs and files from anywhere. Starts with Windows.", "Abre programas y archivos desde cualquier lado. Arranca con Windows.") } else { tr("Opens programs and files from anywhere. Starts with the session.", "Abre programas y archivos desde cualquier lado. Arranca con la sesión.") }, launcher, p))
                 .when(now.launcher, |card| {
                     card.child(self.setting_row(tr("Launcher shortcut", "Atajo del launcher"), &also, keys, p))
+                        .children(screen.map(|select| self.setting_row(tr("Screen", "Pantalla"), tr("The active one is where you are working: it follows the mouse. Or always the same one.", "La activa es donde estás trabajando: sigue al mouse. O siempre la misma."), select, p)))
                         .child(self.setting_row(tr("Recent programs", "Programas recientes"), tr("Shows the last ones opened before you type.", "Muestra los últimos abiertos antes de escribir."), recent, p))
-                        .child(self.setting_row(tr("Icon next to the clock", "Icono junto al reloj"), tr("Click it to open the launcher.", "Haz clic para abrir el launcher."), icon, p))
+                        // The icon in the tray is only drawn on Windows for now.
+                        .when(cfg!(windows), |card| card.child(self.setting_row(tr("Icon next to the clock", "Icono junto al reloj"), tr("Click it to open the launcher.", "Haz clic para abrir el launcher."), icon, p)))
                 }),
         )
     }
@@ -1433,4 +1453,9 @@ mod tests {
             assert!(super::Lucide::try_from(name).is_ok(), "{name}");
         }
     }
+}
+
+/// What the section of the system is called: where the program is installed and how it starts.
+fn system_name() -> &'static str {
+    if cfg!(windows) { "Windows" } else { tr("System", "Sistema") }
 }

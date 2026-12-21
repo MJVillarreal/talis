@@ -93,6 +93,10 @@ blue `#4A80E8`, purple `#9D6CE8`.
 
 **Launcher commands** (`theme::BADGE_*`, the same in both themes): shut down red, restart yellow, lock blue,
 sleep moon blue; each a filled rounded square with its drawing.
+With nothing typed, one small chip with the power icon sits in the middle under the results (30 high). Pressing it unfolds the six to
+both sides, with a fade, and the chip turns into a cross that folds them again; it never moves. Each chip is an icon beside its name (the word
+that finds it in the current language), and the most used (shut down, restart, lock) are the nearest to the middle. Shut down, restart and sign out
+ask for a second click (the chip says "Confirm").
 
 **Disk usage chart** (`theme::CHART`, the same in both themes): eight hues, one per slice of the first ring, shared
 with its row in the list; each outer ring is mixed a bit more with `surface`, and `surface` separates the slices.
@@ -129,7 +133,7 @@ Inter (Regular, Medium, SemiBold), bundled with the program. Icons are Lucide.
 | Switch | 40 × 22 |
 | Dropdown | 32 high, rows 30, at most 260 high |
 | Dialog button (`modal::pill`) | 30 high, 16 at the sides |
-| Launcher | 620 wide, 58 bar, 46 rows, 10 gap |
+| Launcher | 620 wide, 58 bar, 46 rows, 30 command chips, 10 gap |
 
 Every radius goes through `theme::round`, so that the user's roundness applies. No shadows in the window itself
 (`theme.shadow = false`); what floats over it (menus, dropdowns, the launcher) has them.

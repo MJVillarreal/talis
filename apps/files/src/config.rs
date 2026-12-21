@@ -1,4 +1,4 @@
-//! User settings: `%APPDATA%\Talis Files\config.toml`.
+//! User settings: `%APPDATA%\Talis Files\config.toml` (on Linux, `~/.config/Talis Files/config.toml`).
 //!
 //! Everything configurable lives here and what is missing in the file takes its default value, which is
 //! the built-in behavior. The logic (which entries a menu has, which shortcut triggers what,
@@ -13,8 +13,12 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 pub fn file() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
-    base.join(r"Talis Files\config.toml")
+    folder().join("config.toml")
+}
+
+/// Where the program keeps what it remembers: `%APPDATA%\Talis Files`, or `~/.config/Talis Files`.
+pub fn folder() -> PathBuf {
+    talis_shared::theme::config_dir().join("Talis Files")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -179,7 +183,8 @@ impl Hotkey {
     /// The keys joined with "+", for display.
     pub fn label(self) -> &'static str {
         match self {
-            Hotkey::WinAltSpace => tr("Win+Alt+Space", "Win+Alt+Espacio"),
+            Hotkey::WinAltSpace if cfg!(windows) => tr("Win+Alt+Space", "Win+Alt+Espacio"),
+            Hotkey::WinAltSpace => tr("Super+Alt+Space", "Super+Alt+Espacio"),
             Hotkey::CtrlAltSpace => tr("Ctrl+Alt+Space", "Ctrl+Alt+Espacio"),
             Hotkey::AltShiftSpace => tr("Alt+Shift+Space", "Alt+Mayús+Espacio"),
             Hotkey::CtrlSpace => tr("Ctrl+Space", "Ctrl+Espacio"),
@@ -187,6 +192,7 @@ impl Hotkey {
     }
 
     /// Windows `MOD_*` flags; the key is always Space.
+    #[cfg(windows)]
     pub fn modifiers(self) -> u32 {
         const ALT: u32 = 1;
         const CTRL: u32 = 2;
@@ -211,11 +217,13 @@ pub struct LauncherConfig {
     pub windows_key: bool,
     /// Offers the programs opened last when nothing is typed.
     pub recent: bool,
+    /// The monitor it opens on (see `screens`); empty: the one in use.
+    pub screen: String,
 }
 
 impl Default for LauncherConfig {
     fn default() -> Self {
-        LauncherConfig { shortcut: Hotkey::default(), tray_icon: true, windows_key: false, recent: true }
+        LauncherConfig { shortcut: Hotkey::default(), tray_icon: true, windows_key: false, recent: true, screen: String::new() }
     }
 }
 
@@ -954,6 +962,7 @@ background = [\"paste\"]
         assert_eq!(Shortcut::parse("ctrl+,").unwrap().label(), "Ctrl+,");
     }
 
+    #[cfg(windows)]
     #[test]
     fn fills_commands_with_the_selection() {
         let command = Command { id: "t".into(), run: "%COMSPEC%".into(), args: strings(&["/c", "echo", "{name}|{stem}|{ext}|{parent}|{dir}", "{paths}"]), ..Command::default() };
@@ -969,6 +978,22 @@ background = [\"paste\"]
         let weird = vec![PathBuf::from(r"C:\x\a b & c.txt")];
         assert_eq!(expand(&Command { args: strings(&["{path}"]), ..command }, &weird, Path::new(r"C:\x")).args, [r"C:\x\a b & c.txt"]);
         assert_eq!(expand_env("%NEVER_EXISTS% 100%"), "%NEVER_EXISTS% 100%");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn fills_commands_with_the_selection() {
+        let command = Command { id: "t".into(), run: "$SHELL".into(), args: strings(&["-c", "{name}|{stem}|{ext}|{parent}|{dir}", "{paths}"]), ..Command::default() };
+        let picked = vec![PathBuf::from("/x/photo.png"), PathBuf::from("/x/other.jpg")];
+        let launch = expand(&command, &picked, Path::new("/x"));
+        assert_eq!(launch.args[1], "photo.png|photo|png|/x|/x");
+        assert_eq!(&launch.args[2..], ["/x/photo.png", "/x/other.jpg"]);
+        // Without selection, the folder in view acts as the item.
+        let launch = expand(&Command { args: strings(&["{path}", "{paths}"]), ..command.clone() }, &[], Path::new("/folder"));
+        assert_eq!(launch.args, ["/folder", "/folder"]);
+        // Arguments go separately: a name with spaces or symbols is neither split nor interpreted.
+        let weird = vec![PathBuf::from("/x/a b & c.txt")];
+        assert_eq!(expand(&Command { args: strings(&["{path}"]), ..command }, &weird, Path::new("/x")).args, ["/x/a b & c.txt"]);
     }
 
     #[test]

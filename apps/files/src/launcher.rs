@@ -3,11 +3,13 @@
 
 use crate::i18n::{tr, trf};
 use talis_shared::menu;
-use std::{cell::RefCell, os::windows::process::CommandExt as _, path::{Path, PathBuf}, process::Command, rc::Rc, sync::{Arc, Mutex}, time::{Duration, Instant}};
+#[cfg(windows)]
+use crate::sys::Quiet as _;
+use std::{cell::RefCell, path::{Path, PathBuf}, process::Command, rc::Rc, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 use futures::{StreamExt as _, channel::mpsc::unbounded};
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, DismissEvent, Entity, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, QuitMode, ScrollEvent, Subscription, Window,
+    AnyWindowHandle, App, Bounds, Context, DismissEvent, Entity, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, QuitMode, Role, ScrollEvent, Subscription, Window,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img, point, prelude::*, px, rgb, size,
 };
 use gpui_component::{
@@ -15,6 +17,7 @@ use gpui_component::{
     input::{Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveLeft, MoveRight, MoveUp},
     menu::{PopupMenu, PopupMenuItem, ShowContextMenu},
 };
+#[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 mod more;
@@ -38,7 +41,9 @@ const TAB: f32 = 134.0;
 const FRAME: f32 = 14.0;
 /// The line under the results that says which key opens the options.
 const HINT: f32 = 32.0;
-const HEIGHT: f32 = MARGIN * 2.0 + TABS + GAP + BAR + GAP + SHOWN as f32 * ROW + FRAME + HINT;
+/// The line of computer commands under the results (with nothing typed): small chips.
+const POWER: f32 = 30.0;
+const HEIGHT: f32 = MARGIN * 2.0 + TABS + GAP + BAR + GAP + SHOWN as f32 * ROW + FRAME + HINT + GAP + POWER;
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Programs,
@@ -116,6 +121,7 @@ impl Power {
         }
     }
 
+    #[cfg(windows)]
     fn run(self) {
         #[link(name = "user32")]
         unsafe extern "system" {
@@ -127,7 +133,7 @@ impl Power {
         }
         // Without /f: a program with unsaved work can still ask.
         let shutdown = |options: &[&str]| {
-            let _ = Command::new("shutdown.exe").args(options).creation_flags(0x0800_0000).spawn();
+            let _ = Command::new("shutdown.exe").args(options).quiet().spawn();
         };
         match self {
             Power::Lock => unsafe {
@@ -141,6 +147,22 @@ impl Power {
             Power::Hibernate => shutdown(&["/h"]),
             Power::Restart => shutdown(&["/r", "/t", "0"]),
             Power::ShutDown => shutdown(&["/s", "/t", "0"]),
+        }
+    }
+
+    /// Through logind and systemd: they ask whoever has to say yes (the session itself, polkit).
+    #[cfg(not(windows))]
+    fn run(self) {
+        let command = |program: &str, args: &[&str]| {
+            let _ = Command::new(program).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        };
+        match self {
+            Power::Lock => command("loginctl", &["lock-session"]),
+            Power::SignOut => command("loginctl", &["terminate-session", &std::env::var("XDG_SESSION_ID").unwrap_or_else(|_| "self".into())]),
+            Power::Sleep => command("systemctl", &["suspend"]),
+            Power::Hibernate => command("systemctl", &["hibernate"]),
+            Power::Restart => command("systemctl", &["reboot"]),
+            Power::ShutDown => command("systemctl", &["poweroff"]),
         }
     }
 }
@@ -192,17 +214,33 @@ struct Program {
 
 impl Program {
     /// The name the shell opens it with and gives it an icon.
+    #[cfg(windows)]
     fn shell_path(&self) -> PathBuf {
         PathBuf::from(format!(r"shell:AppsFolder\{}", self.id))
+    }
+
+    /// On Linux the id is the `.desktop` file itself.
+    #[cfg(not(windows))]
+    fn shell_path(&self) -> PathBuf {
+        PathBuf::from(&self.id)
     }
 }
 
 type Programs = Arc<Mutex<Vec<Program>>>;
 
+#[cfg(not(windows))]
+fn installed() -> Vec<Program> {
+    crate::desktop_linux::programs()
+        .into_iter()
+        .map(|e| Program { name: e.name, id: e.file.display().to_string(), target: e.target.map(|t| t.display().to_string()).unwrap_or_default() })
+        .collect()
+}
+
+#[cfg(windows)]
 fn installed() -> Vec<Program> {
     // The folder behind the Start menu's list: also says where each program is.
     let script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; (New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder').Items() | ForEach-Object { $_.Name + \"`t\" + $_.Path + \"`t\" + $_.ExtendedProperty('System.Link.TargetParsingPath') }";
-    let Ok(out) = Command::new("powershell.exe").args(["-NoProfile", "-Command", script]).creation_flags(0x0800_0000).output() else {
+    let Ok(out) = Command::new("powershell.exe").args(["-NoProfile", "-Command", script]).quiet().output() else {
         return Vec::new();
     };
     String::from_utf8_lossy(&out.stdout)
@@ -312,7 +350,7 @@ fn hit(found: Found) -> Hit {
             let (en, es, _, page) = more::SETTINGS[i];
             Hit {
                 name: tr(en, es).to_owned(),
-                detail: Some(tr("Windows settings", "Configuración de Windows").to_owned()),
+                detail: Some(if cfg!(windows) { tr("Windows settings", "Configuración de Windows") } else { tr("System settings", "Ajustes del sistema") }.to_owned()),
                 icon: Some(Icon::Badge(Lucide::Settings, theme::BADGE_MOON)),
                 extra: Some(Extra::Setting(page)),
                 ..Default::default()
@@ -341,10 +379,41 @@ fn every(programs: &[Program]) -> Vec<Hit> {
 }
 
 /// Through the Start menu entry, so its arguments go along; if Windows cannot, the file itself.
+#[cfg(not(windows))]
+fn run_as_admin(_entry: &Path, file: &Path) {
+    crate::desktop_linux::start_as_admin(file);
+}
+
+#[cfg(windows)]
 fn run_as_admin(entry: &Path, file: &Path) {
     if !more::shell_execute("runas", entry.as_os_str(), "") {
         more::shell_execute("runas", file.as_os_str(), "");
     }
+}
+
+/// Starts a program of the list.
+fn open_program(path: &Path) {
+    #[cfg(windows)]
+    let _ = Command::new("explorer.exe").arg(path).spawn();
+    #[cfg(not(windows))]
+    crate::desktop_linux::start(path);
+}
+
+/// A page of the system settings.
+fn open_page(page: &str) {
+    #[cfg(windows)]
+    more::shell_execute("open", page.as_ref(), "");
+    #[cfg(not(windows))]
+    more::open_setting(page);
+}
+
+/// Where programs are removed from: Windows' own list, or the software center. Guessing each program's
+/// uninstaller could remove the wrong one.
+fn open_uninstall() {
+    #[cfg(windows)]
+    open_page("ms-settings:appsfeatures");
+    #[cfg(not(windows))]
+    open_page("discover:");
 }
 
 struct Launcher {
@@ -385,6 +454,10 @@ struct Launcher {
     wheel: f32,
     /// The open menu of a program, where, and what closes it.
     menu: Option<menu::Menu>,
+    /// The command of the strip that was clicked once and waits for a second click.
+    confirming: Option<Power>,
+    /// The strip is unfolded, and since when it last changed (it fans out and folds with an animation).
+    power_open: (bool, Instant),
     /// The one just closed, while it fades.
     old_menu: Option<menu::Menu>,
     _subscriptions: Vec<Subscription>,
@@ -408,7 +481,12 @@ impl Launcher {
         theme::load_look();
         theme::apply(dark, window, cx);
         // The window is transparent: only the bar and the results show. This process is the launcher's alone.
-        Theme::update(cx, |theme| theme.colors.background = gpui::transparent_black());
+        Theme::update(cx, |theme| {
+            theme.colors.background = gpui::transparent_black();
+            // The window is bigger than the bar: no outline around the transparent part.
+            theme.window_border = gpui::transparent_black();
+            theme.window_radius = px(0.0);
+        });
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search programs", "Buscar programas")));
         input.update(cx, |input, cx| input.focus(window, cx));
         let view = cx.entity().downgrade();
@@ -462,7 +540,7 @@ impl Launcher {
         }
         let now = Instant::now();
         let animation = if animate { 0.18 } else { 0.0 };
-        let mut launcher = Launcher { programs, thumbs, input, mode: Mode::Programs, switched: now - Duration::from_secs(1), files, search: None, wake, results: Vec::new(), selected: 0, dark, animation, opened: now, closing: None, grow: (0.0, now), query_waiting: false, listed: 0, none: false, first: 0, all: false, run: None, history: more::History::load(), recent: config.launcher.recent, wheel: 0.0, menu: None, old_menu: None, _subscriptions: subscriptions };
+        let mut launcher = Launcher { programs, thumbs, input, mode: Mode::Programs, switched: now - Duration::from_secs(1), files, search: None, wake, results: Vec::new(), selected: 0, dark, animation, opened: now, closing: None, grow: (0.0, now), query_waiting: false, listed: 0, none: false, first: 0, all: false, run: None, history: more::History::load(), recent: config.launcher.recent, wheel: 0.0, menu: None, confirming: None, power_open: (false, now - Duration::from_secs(1)), old_menu: None, _subscriptions: subscriptions };
         launcher.find(&typed);
         launcher
     }
@@ -528,6 +606,8 @@ impl Launcher {
         let from = self.card_height();
         self.search = None;
         self.query_waiting = false;
+        self.confirming = None;
+        self.power_open = (false, Instant::now() - Duration::from_secs(1));
         (self.all, self.first, self.selected, self.run) = (false, 0, 0, None);
         match self.mode {
             Mode::Programs => {
@@ -774,7 +854,7 @@ impl Launcher {
                 .min_w(px(230.0))
                 .item(item(Lucide::ExternalLink, tr("Open", "Abrir"), None, Box::new(move |this, window, cx| {
                     this.opened(&chosen);
-                    let _ = Command::new("explorer.exe").arg(&shell).spawn();
+                    open_program(&shell);
                     this.close(window, cx);
                 })))
                 .item(item(pin_icon, pin_label, None, Box::new(move |this, window, cx| {
@@ -799,9 +879,8 @@ impl Launcher {
                         this.close(window, cx);
                     })));
             }
-            // Windows' own list: guessing each program's uninstaller could remove the wrong one.
             menu.item(item(Lucide::Trash2, tr("Uninstall", "Desinstalar"), Some(danger), Box::new(|this, window, cx| {
-                more::shell_execute("open", "ms-settings:appsfeatures".as_ref(), "");
+                open_uninstall();
                 this.close(window, cx);
             })))
         });
@@ -833,6 +912,29 @@ impl Launcher {
         }
     }
 
+    /// The strip is offered with nothing typed, in the programs tab and not over the list of every program.
+    fn has_power_strip(&self, cx: &App) -> bool {
+        self.mode == Mode::Programs && !self.all && self.input.read(cx).value().is_empty()
+    }
+
+    /// The one chip that unfolds the others, or folds them again.
+    fn toggle_power(&mut self, cx: &mut Context<Self>) {
+        self.power_open = (!self.power_open.0, Instant::now());
+        self.confirming = None;
+        cx.notify();
+    }
+
+    /// A click on the strip: the commands that ask twice (as `Enter` does) wait for a second click.
+    fn run_power(&mut self, power: Power, window: &mut Window, cx: &mut Context<Self>) {
+        if power.warning().is_some() && self.confirming != Some(power) {
+            self.confirming = Some(power);
+            cx.notify();
+            return;
+        }
+        power.run();
+        self.close(window, cx);
+    }
+
     fn launch(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         // With a search in progress, what shows belongs to what was typed before: it is not opened.
         if self.search.is_some() {
@@ -857,13 +959,13 @@ impl Launcher {
             self.show_all(cx);
             return;
         } else if let Some(Extra::Setting(page)) = hit.extra {
-            more::shell_execute("open", page.as_ref(), "");
+            open_page(page);
         } else if self.mode == Mode::Files {
             if opener::open(&hit.path).is_ok() {
                 crate::recent::note(&hit.path);
             }
         } else {
-            let _ = Command::new("explorer.exe").arg(&hit.path).spawn();
+            open_program(&hit.path);
             if let Some(Extra::Program(id)) = hit.extra.clone() {
                 self.opened(&id);
             }
@@ -891,7 +993,7 @@ impl Render for Launcher {
             Some(since) => 1.0 - (since.elapsed().as_secs_f32() / self.animation.max(0.001)).min(1.0).powi(2),
             None => self.progress(self.opened),
         };
-        let moving = self.closing.is_some() || self.opened.elapsed().as_secs_f32() < self.animation || self.grow.1.elapsed().as_secs_f32() < self.animation || self.switched.elapsed().as_secs_f32() < self.animation;
+        let moving = self.closing.is_some() || self.opened.elapsed().as_secs_f32() < self.animation || self.grow.1.elapsed().as_secs_f32() < self.animation || self.switched.elapsed().as_secs_f32() < self.animation || self.power_open.1.elapsed().as_secs_f32() < self.animation;
         if moving {
             window.request_animation_frame();
         }
@@ -987,6 +1089,76 @@ impl Render for Launcher {
             );
         }
         let height = self.card_height();
+        let strip = self.has_power_strip(cx).then(|| {
+            // 0 folded, 1 unfolded: the chips grow out of the one at the end and fade in.
+            let moved = self.progress(self.power_open.1);
+            let unfolded = if self.power_open.0 { moved } else { 1.0 - moved };
+            // Each chip is named with the word that finds it in this language ("Apagar", "Shut down").
+            // The chip that unfolds them stays in the middle, under the mouse: the ones used most are next to it
+            // (shut down, then restart, then lock...), the rarest at the far sides.
+            let left = [Power::Hibernate, Power::Sleep, Power::Restart];
+            let right = [Power::ShutDown, Power::Lock, Power::SignOut];
+            let chip = |c: Power| {
+                let asked = self.confirming == Some(c);
+                let name = if asked { tr("Confirm", "Confirmar") } else { c.label() };
+                let group = format!("power-{}", c as usize);
+                let (color, _) = c.badge();
+                div()
+                    .id(("power", c as usize))
+                    .group(group.clone())
+                    .role(Role::Button)
+                    .aria_label(c.label())
+                    .flex()
+                    // Each takes what its name needs plus an equal share of what is left: "Cerrar sesión" is longer.
+                    .flex_auto()
+                    .min_w_0()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(5.0))
+                    .h(px(POWER))
+                    .px(px(8.0))
+                    .rounded(px(theme::round(10.0)))
+                    .border_1()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .opacity(unfolded)
+                    .text_size(px(11.0))
+                    .map(|t| match asked {
+                        true => t.bg(rgb(tint(c.badge().0, p.chrome))).border_color(rgb(c.badge().0)).text_color(rgb(p.text)),
+                        false => t.bg(rgb(p.chrome)).border_color(rgb(p.line)).text_color(rgb(p.dim)).hover(move |s| s.bg(rgb(tint(color, p.chrome))).border_color(rgb(color)).text_color(rgb(p.text))),
+                    })
+                    .child(lucide(c.icon(), 14.0).group_hover(group, move |s| s.text_color(rgb(color))))
+                    .child(name)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| this.run_power(c, window, cx)))
+            };
+            // No gap between the three pieces while folded: the chip would not be in the middle by what the gaps add up to.
+            let gap = 4.0 * unfolded;
+            let side = || div().flex().flex_1().min_w_0().gap(px(4.0)).overflow_hidden();
+            // The same chip in the middle: power while folded, a cross to fold them again.
+            let open = self.power_open.0;
+            let toggle = div()
+                .id("power-toggle")
+                .role(Role::Button)
+                .aria_label(if open { tr("Hide power commands", "Ocultar comandos de energía") } else { tr("Power commands", "Comandos de energía") })
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(POWER))
+                .rounded(px(theme::round(10.0)))
+                .border_1()
+                .bg(rgb(p.chrome))
+                .border_color(rgb(p.line))
+                .text_color(rgb(p.dim))
+                .hover(move |s| s.text_color(rgb(p.text)))
+                .child(lucide(if open { Lucide::X } else { Lucide::Power }, 14.0))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_power(cx)));
+            // In the middle: the strip widens to both sides.
+            let wide = POWER + (WIDTH - POWER) * unfolded;
+            div().flex().flex_none().w(px(WIDTH)).justify_center().occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(div().flex().flex_none().w(px(wide)).child(side().mr(px(gap)).children(left.into_iter().filter(|_| unfolded > 0.0).map(chip))).child(toggle).child(side().ml(px(gap)).children(right.into_iter().filter(|_| unfolded > 0.0).map(chip))))
+        });
         div()
             .flex()
             .flex_col()
@@ -1043,6 +1215,7 @@ impl Render for Launcher {
                 let scroll = cx.listener(|this, event: &ScrollEvent, _, cx| this.scroll(f32::from(event.delta.pixel_delta(px(ROW)).y), cx));
                 d.child(panel().h(px(height)).on_scroll(scroll).child(list))
             })
+            .children(strip)
             .children(self.menu.as_ref().or(self.old_menu.as_ref()).and_then(|menu| menu.element(window)))
     }
 }
@@ -1060,10 +1233,39 @@ struct Shared {
 type Open = Rc<RefCell<Option<AnyWindowHandle>>>;
 
 /// The screen the mouse pointer is on.
+#[cfg(not(windows))]
+fn cursor_display(_: &App) -> Option<Rc<dyn gpui::PlatformDisplay>> {
+    // Wayland does not tell where the pointer is: the compositor puts the bar on the screen in use.
+    None
+}
+
+#[cfg(windows)]
 fn cursor_display(cx: &App) -> Option<Rc<dyn gpui::PlatformDisplay>> {
     let monitor = extras::cursor_monitor()?;
     // On Windows GPUI names each display by its handle.
     cx.displays().into_iter().find(|d| u64::from(d.id()) == monitor as u64)
+}
+
+/// A floating window on Windows. On Linux a layer of the compositor: it comes over everything, takes no frame and
+/// is placed from the top edge, which a normal window cannot ask for on Wayland.
+fn bar_kind(top: Pixels) -> WindowKind {
+    #[cfg(windows)]
+    {
+        let _ = top;
+        WindowKind::PopUp
+    }
+    #[cfg(not(windows))]
+    {
+        use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+        WindowKind::LayerShell(LayerShellOptions {
+            namespace: "talis-launcher".into(),
+            layer: Layer::Overlay,
+            anchor: Anchor::TOP,
+            margin: Some((top, px(0.0), px(0.0), px(0.0))),
+            keyboard_interactivity: KeyboardInteractivity::OnDemand,
+            ..Default::default()
+        })
+    }
 }
 
 /// Opens the bar; if it was already open, closes it.
@@ -1075,7 +1277,9 @@ fn toggle(open: &Open, shared: &Shared, cx: &mut App) {
     {
         return;
     }
-    let display = cursor_display(cx).or_else(|| cx.primary_display());
+    // The monitor chosen in Settings, if it is still connected; otherwise the one in use.
+    let chosen = config::Config::load(&config::file()).0.launcher.screen;
+    let display = crate::screens::find(cx, &chosen).or_else(|| cursor_display(cx)).or_else(|| cx.primary_display());
     let screen = display.as_ref().map_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0))), |d| d.bounds());
     let window_size = size(px(WIDTH + MARGIN * 2.0), px(HEIGHT));
     let origin = point(screen.origin.x + (screen.size.width - window_size.width) / 2.0, screen.origin.y + screen.size.height * 0.22 - px(MARGIN));
@@ -1086,7 +1290,7 @@ fn toggle(open: &Open, shared: &Shared, cx: &mut App) {
         // On the way out it no longer has focus, and GPUI would limit the animation to 30 fps.
         inactive_frame_interval: None,
         titlebar: None,
-        kind: WindowKind::PopUp,
+        kind: bar_kind(origin.y),
         // It is created hidden and shown already without a frame: otherwise the frame flickers for an instant.
         show: false,
         is_movable: false,
@@ -1103,6 +1307,7 @@ fn toggle(open: &Open, shared: &Shared, cx: &mut App) {
             return;
         };
         let _ = handle.update(cx, |_, window, _| {
+            #[cfg(windows)]
             if let Ok(RawWindowHandle::Win32(native)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
                 system::remove_frame(native.hwnd.get());
             }
@@ -1190,8 +1395,9 @@ mod tests {
             assert_eq!(names(query), [expected], "{query}");
         }
         // The name of the file finds the program, whatever it is called.
-        let prompt = [Program { name: "Símbolo del sistema".into(), id: "p".into(), target: r"C:\Windows\System32\cmd.exe".into() }];
-        assert!(matches!(&matching(&prompt, "cmd")[..], [Found::Program(_)]));
+        let (target, typed) = if cfg!(windows) { (r"C:\Windows\System32\cmd.exe", "cmd") } else { ("/usr/bin/gnome-terminal", "gnome-term") };
+        let prompt = [Program { name: "Símbolo del sistema".into(), id: "p".into(), target: target.into() }];
+        assert!(matches!(&matching(&prompt, typed)[..], [Found::Program(_)]));
     }
 
     #[test]
@@ -1222,7 +1428,7 @@ mod tests {
         for (keys, verb) in [("ctrl-enter", "open"), ("ctrl-shift-enter", "runas"), ("enter", "open")] {
             view.update(cx, |this, cx| {
                 this.closing = None;
-                this.find("regedit");
+                this.find(if cfg!(windows) { "regedit" } else { "uname" });
                 cx.notify();
             });
             cx.run_until_parked();
@@ -1231,7 +1437,7 @@ mod tests {
             cx.simulate_keystrokes(keys);
             let asked = more::ASKED.take();
             assert_eq!(asked.len(), 1, "{keys}: {asked:?}");
-            assert!(asked[0].starts_with(verb) && asked[0].to_lowercase().contains("regedit.exe"), "{keys}: {asked:?}");
+            assert!(asked[0].starts_with(verb) && asked[0].to_lowercase().contains(if cfg!(windows) { "regedit.exe" } else { "/uname" }), "{keys}: {asked:?}");
         }
     }
 
@@ -1279,15 +1485,19 @@ mod tests {
 
     #[test]
     fn installed_programs_have_icons() {
-        #[link(name = "ole32")]
-        unsafe extern "system" {
-            fn OleInitialize(reserved: *mut std::ffi::c_void) -> i32;
+        #[cfg(windows)]
+        {
+            #[link(name = "ole32")]
+            unsafe extern "system" {
+                fn OleInitialize(reserved: *mut std::ffi::c_void) -> i32;
+            }
+            unsafe { OleInitialize(std::ptr::null_mut()) };
         }
-        unsafe { OleInitialize(std::ptr::null_mut()) };
         let programs = installed();
         assert!(programs.len() > 5, "{}", programs.len());
         let with_icon = programs.iter().take(10).filter(|p| extras::shell_icon(&p.shell_path()).is_some()).count();
-        assert!(with_icon >= 8, "{with_icon} of 10");
+        // Some programs of a Linux menu name an icon the theme does not have.
+        assert!(with_icon >= if cfg!(windows) { 8 } else { 6 }, "{with_icon} of 10");
     }
 }
 
