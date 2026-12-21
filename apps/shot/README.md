@@ -4,7 +4,7 @@ Screenshots you can draw on, without opening a window: press **Print Screen**, c
 it wherever you want. Part of the [Talis suite](../../README.md). It runs on Windows and, still in progress, on
 [Linux](#linux-in-progress-not-released).
 
-**[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.6/TalisShot-Setup.exe)** `TalisShot-Setup.exe`,
+**[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.2.0/TalisShot-Setup.exe)** `TalisShot-Setup.exe`,
 run it and choose whether it starts with Windows, so the shortcut always works. That option, like the rest, can be
 changed later from the menu of its icon next to the clock: there is no need to run the installer again.
 
