@@ -81,7 +81,23 @@ program that installs and updates any of the others. [More info](apps/hub/README
 | **[Talis Shot](apps/shot/README.md)** | Screenshots you can draw on: arrows, boxes, ellipses, numbered circles, text, and pixelating or blurring what must not be seen. | Windows 10 and later. Linux (KDE Plasma): in progress | **[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.2.0/TalisShot-Setup.exe)** · [More info](apps/shot/README.md) |
 | **[Talis Files](apps/files/README.md)** | A file explorer that replaces Windows Explorer, with tabs, previews, instant search and a launcher. | Windows 10 and later. Linux (KDE Plasma): in progress | **[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.4.0/TalisFiles-Setup.exe)** · [More info](apps/files/README.md) |
 | **[Talis Replay](apps/replay/README.md)** | Saves what just happened on screen. PC, Discord and microphone stay apart, so you can [take one out after saving](#talis-replay-fix-the-sound-after-the-clip). | Windows 10 (2004) and later, with a graphics card that encodes H.264 | **[Download](https://github.com/juanigarciadev/talis/releases/download/replay-v0.1.5/TalisReplay-Setup.exe)** · [More info](apps/replay/README.md) |
-| **[Talis Notes](apps/notes/README.md)** | Notes in markdown or plain text, as ordinary files, with links between them. | Windows 10 and later. Linux (KDE Plasma): in progress | Not released yet · [More info](apps/notes/README.md) |
+| **[Talis Notes](apps/notes/README.md)** | Notes in markdown or plain text, as ordinary files, with links between them. | Windows 10 and later. Linux (KDE Plasma): in progress **[Download](https://github.com/juanigarciadev/talis/releases/download/notes-v0.1.1/TalisNotes-Setup.exe)** · [More info](apps/notes/README.md) |
+
+### Portable and Linux downloads
+
+The same programs without an installer: the `.zip` of Windows runs from any folder and touches nothing else. On Linux, the
+program alone installs for your user with `./TalisFiles-linux-x86_64 --setup` (no administrator rights) and is what the
+programs update from; the `.tar.gz` is the same with its icon and entry; the `.deb` is a system package. An `.rpm` and
+an AppImage are still to come. Every file is signed, like the installers.
+
+| Program | Windows (portable) | Linux (program alone) | Linux (portable) | Debian and Ubuntu |
+|---|---|---|---|---|
+| **Talis Files** | [.zip](https://github.com/juanigarciadev/talis/releases/download/files-v0.4.0/TalisFiles-0.4.0-windows-portable.zip) | [TalisFiles-linux-x86_64](https://github.com/juanigarciadev/talis/releases/download/files-v0.4.0/TalisFiles-linux-x86_64) | [.tar.gz](https://github.com/juanigarciadev/talis/releases/download/files-v0.4.0/TalisFiles-0.4.0-linux-x86_64.tar.gz) | [.deb](https://github.com/juanigarciadev/talis/releases/download/files-v0.4.0/talis-files_0.4.0_amd64.deb) |
+| **Talis Shot** | [.zip](https://github.com/juanigarciadev/talis/releases/download/shot-v0.2.0/TalisShot-0.2.0-windows-portable.zip) | [TalisShot-linux-x86_64](https://github.com/juanigarciadev/talis/releases/download/shot-v0.2.0/TalisShot-linux-x86_64) | [.tar.gz](https://github.com/juanigarciadev/talis/releases/download/shot-v0.2.0/TalisShot-0.2.0-linux-x86_64.tar.gz) | [.deb](https://github.com/juanigarciadev/talis/releases/download/shot-v0.2.0/talis-shot_0.2.0_amd64.deb) |
+| **Talis Notes** | [.zip](https://github.com/juanigarciadev/talis/releases/download/notes-v0.1.1/TalisNotes-0.1.1-windows-portable.zip) | [TalisNotes-linux-x86_64](https://github.com/juanigarciadev/talis/releases/download/notes-v0.1.1/TalisNotes-linux-x86_64) | [.tar.gz](https://github.com/juanigarciadev/talis/releases/download/notes-v0.1.1/TalisNotes-0.1.1-linux-x86_64.tar.gz) | [.deb](https://github.com/juanigarciadev/talis/releases/download/notes-v0.1.1/talis-notes_0.1.1_amd64.deb) |
+| **Talis** | [.zip](https://github.com/juanigarciadev/talis/releases/download/hub-v0.3.0/Talis-0.3.0-windows-portable.zip) | [Talis-linux-x86_64](https://github.com/juanigarciadev/talis/releases/download/hub-v0.3.0/Talis-linux-x86_64) | [.tar.gz](https://github.com/juanigarciadev/talis/releases/download/hub-v0.3.0/Talis-0.3.0-linux-x86_64.tar.gz) | [.deb](https://github.com/juanigarciadev/talis/releases/download/hub-v0.3.0/talis_0.3.0_amd64.deb) |
+
+Linux is **in progress**: see [below](#linux-in-progress).
 
 ## At a glance
 
@@ -151,16 +167,17 @@ You can repeat it: `TALIS_BENCH_SRC` and `TALIS_BENCH_DST` set to two folders, t
 
 ## Linux (in progress)
 
-Talis Hub, Notes, Files and Shot already run on Linux, tried only on **KDE Plasma with Wayland**. Nothing is released
-for it yet: build it from the source (below) and run each program's own installer (`talis-files --setup`,
-`talis-shot --setup`, `talis-notes --setup`). Replay does not run there yet.
+Talis Hub, Notes, Files and Shot already run on Linux, tried only on **KDE Plasma with Wayland**. They are published
+in each release as [portable and Linux downloads](#portable-and-linux-downloads), or you can build them from the source
+(below) and run each program's own installer (`talis-files --setup`, `talis-shot --setup`, `talis-notes --setup`).
+Replay does not run there yet.
 
 - **Files:** the launcher with the Super key, the icon next to the clock, network locations (shared folders, SFTP and
   WebDAV through KDE), and video and sound preview (needs `ffmpeg`).
 - **Shot:** the same marks as on Windows, with Print Screen taken from whichever program has it and given back when
   you turn it off. The selection can cross several monitors.
 - What is still missing, above all the **global shortcuts and the launcher on desktops other than Plasma**, is listed in
-  [Talis Shot](apps/shot/README.md#linux-in-progress-not-released) and [Talis Files](apps/files/README.md#linux-in-progress-not-released).
+  [Talis Shot](apps/shot/README.md#linux-in-progress) and [Talis Files](apps/files/README.md#linux-in-progress).
 
 ## Talis Replay: fix the sound after the clip
 
@@ -190,7 +207,7 @@ Ideas for later, in no particular order. What belongs to one program is in its o
   what a password manager marks as private.
 - [ ] **Linux and macOS.** Linux is in progress (see [above](#linux-in-progress); tried only on KDE Plasma with Wayland):
   Talis Hub, Notes, Files and Shot run there; Replay does not yet. What is still missing, above all **global shortcuts and the launcher on desktops other
-  than Plasma** (GNOME, X11 sessions, tiling compositors), is listed in [Talis Shot](apps/shot/README.md#linux-in-progress-not-released).
+  than Plasma** (GNOME, X11 sessions, tiling compositors), is listed in [Talis Shot](apps/shot/README.md#linux-in-progress).
   macOS has not been started. Until now the programs were Windows only. The interface already comes from
   [GPUI](https://crates.io/crates/gpui), which also runs on both, so the work is the code that talks to Windows.
   The first step, for the two programs, is the same: **put everything that touches the system behind one layer per

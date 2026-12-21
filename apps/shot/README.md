@@ -2,7 +2,7 @@
 
 Screenshots you can draw on, without opening a window: press **Print Screen**, choose the area, mark it up and paste
 it wherever you want. Part of the [Talis suite](../../README.md). It runs on Windows and, still in progress, on
-[Linux](#linux-in-progress-not-released).
+[Linux](#linux-in-progress).
 
 **[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.2.0/TalisShot-Setup.exe)** `TalisShot-Setup.exe`,
 run it and choose whether it starts with Windows, so the shortcut always works. That option, like the rest, can be
@@ -84,7 +84,7 @@ Rest the mouse on a button and it tells you its name and shortcut.
 - **Start with Windows** is a switch in that same menu.
 - The screen is frozen as it is when the shortcut is pressed; the mouse pointer is not included.
 
-## Linux (in progress, not released)
+## Linux (in progress)
 
 It runs on **KDE Plasma with Wayland**, the only desktop it has been tried on. Nothing stays running: the Print Screen key
 starts it, it takes the picture through the system's portal, and it ends with the capture.

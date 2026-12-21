@@ -7,8 +7,8 @@ One portable program to get the whole suite: **[Download](https://github.com/jua
 - Updates the installed ones, with the download's progress.
 - Needs no installation, and replaces itself with its newest version when opened.
 - Also runs on Linux (in progress, tried on KDE Plasma with Wayland). The programs it lists have their own Linux status
-  in their README: [Files](../files/README.md#linux-in-progress-not-released),
-  [Shot](../shot/README.md#linux-in-progress-not-released) and [Notes](../notes/README.md#linux-in-progress).
+  in their README: [Files](../files/README.md#linux-in-progress),
+  [Shot](../shot/README.md#linux-in-progress) and [Notes](../notes/README.md#linux-in-progress).
 
 Adding a program to the suite means adding it to `CATALOG` in `src/main.rs` and publishing a new version:
 `./publish.sh hub 0.2.0`.

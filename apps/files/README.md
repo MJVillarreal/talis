@@ -12,7 +12,7 @@ without it.
 > **Coming in 0.4.0.** What is marked *(0.4.0)* below is already in the code but not in the download yet:
 > folder vaults, finding duplicate files, filters typed in the search box, commands in the address bar, drive
 > space that updates by itself and the launcher's power actions as one chip that unfolds the rest. It also runs on
-> [Linux](#linux-in-progress-not-released), in progress.
+> [Linux](#linux-in-progress), in progress.
 >
 > To try it before the release, [build it yourself](#try-what-is-coming). It has had less testing than a release,
 > so keep a copy of anything you put in a vault.
@@ -320,7 +320,7 @@ Type a program there, like `cmd`, `wt` or `code .`, and it runs in the open fold
   out. They carry no icon.
 - **Drag to other programs**, and **Eject** removable drives (right click the drive).
 
-## Linux (in progress, not released)
+## Linux (in progress)
 
 It runs on **KDE Plasma with Wayland**, the only desktop it has been tried on. Build it from the source (see the
 [suite's instructions](../../README.md#building-from-source)); `talis-files --setup` opens the installer, and the same
