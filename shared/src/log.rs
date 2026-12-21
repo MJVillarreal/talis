@@ -7,9 +7,7 @@
 use std::{
     fs,
     io::Write as _,
-    os::windows::process::CommandExt as _,
     path::{Path, PathBuf},
-    process::Command,
     sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -60,8 +58,20 @@ pub fn recent(max: usize) -> Vec<String> {
     lines
 }
 
+/// "Fedora Linux 45 (Workstation Edition), kernel 7.2.11", read from `/etc/os-release` and `/proc`.
+#[cfg(not(windows))]
+pub fn system_version() -> String {
+    let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let name = release.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map_or("Linux", |v| v.trim_matches('"'));
+    let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+    format!("{name}, kernel {}{}", kernel.trim(), if session.is_empty() { String::new() } else { format!(", {session}") })
+}
+
 /// "Windows 10 22H2 (build 19045.5555)", read from the registry.
-pub fn windows_version() -> String {
+#[cfg(windows)]
+pub fn system_version() -> String {
+    use std::{os::windows::process::CommandExt as _, process::Command};
     let query = |name: &str| {
         let out = Command::new("reg.exe").args(["query", r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "/v", name]).creation_flags(0x0800_0000).output().ok()?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -76,7 +86,7 @@ pub fn windows_version() -> String {
 /// The text of the report: what the program and the system are, what the caller adds and the last problems.
 pub fn report(app: &str, version: &str, installed: bool, extra: &[(&str, String)]) -> String {
     let mut out = format!("**{app} {version}**{}\n\n", if installed { "" } else { " (not installed: a build or a download)" });
-    out.push_str(&format!("- Windows: {}\n- Architecture: {}\n", windows_version(), std::env::consts::ARCH));
+    out.push_str(&format!("- {}: {}\n- Architecture: {}\n", if cfg!(windows) { "Windows" } else { "System" }, system_version(), std::env::consts::ARCH));
     for (name, value) in extra {
         out.push_str(&format!("- {name}: {value}\n"));
     }

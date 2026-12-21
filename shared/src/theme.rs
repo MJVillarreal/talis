@@ -304,10 +304,18 @@ fn parse(text: &str) -> (Look, Vec<String>) {
     (look, wrong)
 }
 
+/// Where a user's settings live: `%APPDATA%`, or `$XDG_CONFIG_HOME` (`~/.config`).
+pub fn config_dir() -> PathBuf {
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+    base.unwrap_or_else(std::env::temp_dir)
+}
+
 /// Where the suite keeps what every program shares.
 pub fn folder() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
-    base.join("Talis")
+    config_dir().join("Talis")
 }
 
 pub fn file() -> PathBuf {
@@ -424,7 +432,8 @@ pub fn drop_wash(p: &Palette) -> Rgba {
     rgba(p.accent << 8 | 0x66)
 }
 
-/// The Windows "Show animations" setting.
+/// The system's "Show animations" setting.
+#[cfg(windows)]
 pub fn animations_enabled() -> bool {
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -434,6 +443,17 @@ pub fn animations_enabled() -> bool {
     let mut on = 1;
     unsafe { SystemParametersInfoW(GET_CLIENT_AREA_ANIMATION, 0, &mut on, 0) };
     on != 0
+}
+
+/// The desktop's "Show animations" setting (GNOME's `enable-animations`; others have none, so on). Asked once,
+/// the first time an animation wants to know, and kept: it is a program, not a call.
+#[cfg(not(windows))]
+pub fn animations_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "enable-animations"]).stderr(std::process::Stdio::null()).output();
+        asked.map_or(true, |out| String::from_utf8_lossy(&out.stdout).trim() != "false")
+    })
 }
 
 /// Inter (OFL license, in assets/fonts) for text and Lucide for icons.

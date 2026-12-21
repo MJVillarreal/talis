@@ -1,7 +1,7 @@
 //! Updates from GitHub releases. Every program of the suite publishes in the same repository, with tags like
 //! `files-v1.2.3`: the newest one of this program, if greater than the running version, is offered; it is
 //! downloaded, its SHA-256 is checked and it installs over this one (the downloaded .exe is run with `--update`,
-//! which each program has to handle). Uses Windows' `curl.exe`.
+//! which each program has to handle). Uses `curl` (Windows' `curl.exe`).
 //!
 //! Every release file is signed (minisign, Ed25519) with a key that only the owner holds, and the public half is in
 //! this file: a download is only run if its signature is valid, so a compromised GitHub account or a swapped file
@@ -11,7 +11,6 @@
 use crate::i18n::tr;
 use std::{
     fs, io,
-    os::windows::process::CommandExt as _,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -67,10 +66,20 @@ pub enum State {
     Failed(Release, String),
 }
 
+#[cfg(windows)]
 fn curl() -> Command {
+    use std::os::windows::process::CommandExt as _;
     let windows = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     let mut command = Command::new(windows.join(r"System32\curl.exe"));
     command.creation_flags(0x0800_0000).args(["-fsSL", "--proto", "=https", "-H", "User-Agent: TalisFiles"]);
+    command
+}
+
+/// The `curl` every Linux has, from the `PATH`.
+#[cfg(not(windows))]
+fn curl() -> Command {
+    let mut command = Command::new("curl");
+    command.args(["-fsSL", "--proto", "=https", "-H", "User-Agent: TalisFiles"]);
     command
 }
 
@@ -184,6 +193,12 @@ pub fn download(release: &Release, dir: &Path, percent: impl Fn(u8)) -> io::Resu
         return Err(io::Error::other(tr("could not download the signature", "no se pudo descargar la firma")));
     }
     verify(&bytes, &String::from_utf8_lossy(&signature.stdout))?;
+    // A download has no permission to run until it is checked.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755))?;
+    }
     Ok(file)
 }
 

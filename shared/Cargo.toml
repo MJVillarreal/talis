@@ -16,9 +16,16 @@ toml.workspace = true
 sha2.workspace = true
 minisign-verify = "0.3.2"
 image = { version = "0.25", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+trash = "5.4.2"
+
 # For the macro that implements a COM interface (the player).
+[target.'cfg(windows)'.dependencies]
 windows-core = "0.62"
 windows = { version = "0.62", features = [
+    "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D10",

@@ -1,4 +1,4 @@
-//! English by default; Spanish when Windows is in Spanish.
+//! English by default; Spanish when the system is in Spanish.
 
 use std::sync::LazyLock;
 
@@ -9,14 +9,26 @@ static SPANISH: LazyLock<bool> = LazyLock::new(|| {
         Ok("en") => return false,
         _ => {}
     }
+    system_is_spanish()
+});
+
+#[cfg(windows)]
+fn system_is_spanish() -> bool {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetUserDefaultUILanguage() -> u16;
     }
     is_spanish(unsafe { GetUserDefaultUILanguage() })
-});
+}
+
+/// The first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set says it ("es_AR.UTF-8").
+#[cfg(not(windows))]
+fn system_is_spanish() -> bool {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty())).is_some_and(|v| v.starts_with("es"))
+}
 
 /// The low ten bits of a Windows language id are the primary language; 0x0A is Spanish.
+#[cfg(any(windows, test))]
 fn is_spanish(id: u16) -> bool {
     id & 0x3ff == 0x0a
 }

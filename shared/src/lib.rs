@@ -1,6 +1,7 @@
 //! What every program of the Talis suite uses.
 
 pub mod controls;
+pub mod gpu;
 pub mod i18n;
 pub mod install;
 pub mod log;
@@ -11,6 +12,7 @@ pub mod picker;
 pub mod player;
 pub mod qr;
 pub mod recycle;
+pub mod screens;
 pub mod setup;
 pub mod share;
 pub mod shortcut;
