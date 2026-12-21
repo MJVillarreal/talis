@@ -1,6 +1,6 @@
 # Talis Notes
 
-Notes in markdown or plain text. Not released yet.
+Notes in markdown or plain text. Not released yet. Part of the [Talis suite](../../README.md).
 
 ## What it does
 
@@ -11,6 +11,17 @@ Notes in markdown or plain text. Not released yet.
 - Links between notes (`[[` or the link button), what links to the one on screen, and a graph of all or of one.
 - Tabs, undo over the whole note, and the last note opens again. If another program changes a note while it is open,
   its version is kept in a file beside it.
+
+## Settings
+
+The gear on the first screen opens **Settings**: the installer's option (offering Talis Notes in "Open with" for notes)
+is a switch there, applied at once. There is no need to run the installer again.
+
+## Linux (in progress)
+
+It runs on **KDE Plasma with Wayland**, the only desktop it has been tried on. `talis-notes --setup` installs it for the
+current user (desktop entry and icon), it opens as a single window, and `talis-notes --settings` opens the same
+Settings as the gear. Notes live in `~/Documents/Talis Notes` unless opened from elsewhere.
 
 ## Your notes are yours
 

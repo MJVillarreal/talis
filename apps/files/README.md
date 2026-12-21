@@ -10,8 +10,9 @@ without it.
 
 > [!NOTE]
 > **Coming in 0.4.0.** What is marked *(0.4.0)* below is already in the code but not in the download yet:
-> folder vaults, finding duplicate files, filters typed in the search box, commands in the address bar and drive
-> space that updates by itself.
+> folder vaults, finding duplicate files, filters typed in the search box, commands in the address bar, drive
+> space that updates by itself and the launcher's power actions as one chip that unfolds the rest. It also runs on
+> [Linux](#linux-in-progress-not-released), in progress.
 >
 > To try it before the release, [build it yourself](#try-what-is-coming). It has had less testing than a release,
 > so keep a copy of anything you put in a vault.
@@ -128,6 +129,8 @@ installed `git`, shows in list view, and a repository without changes shows noth
   `Esc` or a click outside to close.
 - **Lock**, **Sign out**, **Sleep**, **Hibernate**, **Restart** and **Shut down** too: type their name (in English or
   Spanish). Signing out, restarting and shutting down ask for a second `Enter`.
+- *(0.4.0)* With nothing typed, these actions are one **power chip** at the bottom of the bar: pressing it unfolds the
+  others around it with an animation (the most used ones closest), and the same chip, now an X, folds them again.
 - **Windows settings pages** by name (`bluetooth`, `wifi`, `sound`, `resolution`...).
 - `Ctrl+Enter` runs what is typed, like `Win+R`: `cmd`, `regedit`, `%appdata%`, `shell:startup` or a command with its
   arguments. With `Shift` too, as administrator. If nothing else matches, it shows as a result and `Enter` is enough.
@@ -169,7 +172,7 @@ Ideas for later, in no particular order:
 
 - [ ] **Actions in the launcher:** a name and a list of steps (open a program, a folder, a file or a web page, run a
   command) that all run in order with one `Enter`. Made in Settings, with no configuration file to write.
-- [ ] **SFTP** locations next to shared folders and WebDAV.
+- [ ] **SFTP** locations on Windows, next to shared folders and WebDAV (on Linux they already work).
 - [ ] **Move the tray and the workspaces button** from the layout editor.
 - [ ] **Linux and macOS**, after the per-system layer described in [the suite's roadmap](../../README.md#roadmap).
 - [ ] **Rooms:** connect two computers with Talis Files by a code and send files between them.
@@ -262,7 +265,7 @@ items = ["open", "-", "cmd:terminal", "-", "copy", "delete", "windows"]
 ### Network locations
 Paste an address in "Network location" (sidebar, under Drives) and Talis tells whether it is a shared folder
 (`\\nas\photos`) or a WebDAV server (`https://cloud.example.com/dav`), picks a free drive letter and connects
-through Windows, with your account or another one. SFTP is not supported yet.
+through Windows, with your account or another one. SFTP is not supported yet on Windows; on Linux it is (see below).
 
 ### Search filters
 While searching, or in a list of results, filters for **kind**, **size** and **date** narrow what is listed; each one
@@ -316,6 +319,34 @@ Type a program there, like `cmd`, `wt` or `code .`, and it runs in the open fold
   the right click opens at once. Those the program already has are left
   out. They carry no icon.
 - **Drag to other programs**, and **Eject** removable drives (right click the drive).
+
+## Linux (in progress, not released)
+
+It runs on **KDE Plasma with Wayland**, the only desktop it has been tried on. Build it from the source (see the
+[suite's instructions](../../README.md#building-from-source)); `talis-files --setup` opens the installer, and the same
+options are switches in **Settings** afterwards.
+
+- **Talis Launcher** with the **Super** key pressed alone (assigned through Plasma's shortcut service; taking the key
+  away in Settings gives it back to Plasma's own Super), and the power actions of the launcher. In Settings you choose
+  the monitor it opens on.
+- The **icon next to the clock** (a StatusNotifierItem, so it also appears in other desktops' trays): a click opens the
+  launcher.
+- **Network locations**: shared folders (`smb://`), **SFTP** and WebDAV, connected through KDE's `kio-fuse`.
+- **Video and audio preview** with `ffmpeg` (it has to be installed), the same player for every format it opens.
+- **Hidden** in a file's properties adds or takes off the dot at the start of its name, which is what hides a file on
+  Linux.
+- **Keep running in the background** and **launcher** start with the system: a desktop entry in `~/.config/autostart`, the
+  same on any distribution or desktop.
+- **Default file explorer**: the installer and Settings set Talis Files as the program that opens folders (the
+  `inode/directory` type, through `xdg-mime`) and give it back the same way.
+
+**Pending, and it matters**
+
+- [ ] **The Super key and the launcher shortcut on other desktops.** Only Plasma lets a program assign a global key by
+  itself; on GNOME, X11 sessions and tiling compositors the launcher has to be bound by the user to `talis-files --launcher --show`.
+- [ ] The whole-computer search reads the NTFS index on Windows; on Linux it walks the folders, and what is created
+  after a walk shows up in the next one.
+- [ ] Right click menus with the actions of other programs (7-Zip, Git, Share...) do not exist on Linux yet.
 
 ## Updates
 

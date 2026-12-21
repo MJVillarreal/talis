@@ -5,6 +5,9 @@ Save what just happened on screen. It keeps the last seconds in memory and write
 
 **[Download](https://github.com/juanigarciadev/talis/releases/download/replay-v0.1.5/TalisReplay-Setup.exe)**
 
+Windows only for now: it records through the Windows graphics card and audio, and has not been ported to Linux. Part of
+the [Talis suite](../../README.md).
+
 ## Fix the sound after the clip
 
 PC sound, Discord and microphone are kept as separate tracks. In a clip, **⋯ → Edit** sets the volume of each one or switches off what you do not

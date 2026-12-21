@@ -15,6 +15,7 @@
   <a href="https://github.com/juanigarciadev/talis/releases?q=shot-v"><img alt="Última versión de Talis Shot" src="https://img.shields.io/github/v/release/juanigarciadev/talis?filter=shot-v*&label=Talis%20Shot&labelColor=232326&color=0a64c8"></a>
   <a href="https://github.com/juanigarciadev/talis/releases?q=replay-v"><img alt="Última versión de Talis Replay" src="https://img.shields.io/github/v/release/juanigarciadev/talis?filter=replay-v*&label=Talis%20Replay&labelColor=232326&color=0a64c8"></a>
   <img alt="Windows 10 en adelante" src="https://img.shields.io/badge/Windows-10_en_adelante-3d3d44?labelColor=232326">
+  <a href="#linux-en-desarrollo"><img alt="Linux, en desarrollo" src="https://img.shields.io/badge/Linux-en_desarrollo-3d3d44?labelColor=232326"></a>
   <img alt="Hecho en Rust" src="https://img.shields.io/badge/Rust-GPUI-3d3d44?labelColor=232326">
   <a href="LICENSE"><img alt="Licencia MIT" src="https://img.shields.io/badge/licencia-MIT-3d3d44?labelColor=232326"></a>
 </p>
@@ -47,10 +48,10 @@
 
 | Programa | Qué es | Funciona en | Descargar |
 |----------|--------|-------------|-----------|
-| **[Talis Shot](apps/shot/README.md)** | Capturas de pantalla sobre las que se puede dibujar: flechas, cajas, texto y tapar lo que no debe verse. | Windows 10 en adelante | **[Descargar](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.6/TalisShot-Setup.exe)** |
-| **[Talis Files](apps/files/README.md)** | Un explorador de archivos que reemplaza al de Windows, con pestañas, vistas previas, búsqueda instantánea y un lanzador. | Windows 10 en adelante | **[Descargar](https://github.com/juanigarciadev/talis/releases/download/files-v0.3.4/TalisFiles-Setup.exe)** |
-| **[Talis Replay](apps/replay/README.md)** | Guarda lo que acaba de pasar en la pantalla. La PC, Discord y el micrófono quedan separados, así que podés [sacar uno después de guardar](#talis-replay-arreglá-el-sonido-después-del-clip). | Windows 10 (2004) en adelante, con una placa de video que codifique H.264 | **[Descargar](https://github.com/juanigarciadev/talis/releases/download/replay-v0.1.5/TalisReplay-Setup.exe)** |
-| **[Talis Notes](apps/notes/README.md)** | Notas en markdown o texto plano, como archivos comunes, con enlaces entre ellas. | Windows 10 en adelante | Todavía sin publicar |
+| **[Talis Shot](apps/shot/README.md)** | Capturas de pantalla sobre las que se puede dibujar: flechas, cajas, elipses, círculos numerados, texto, y pixelar o desenfocar lo que no debe verse. | Windows 10 en adelante. Linux (KDE Plasma): en desarrollo | **[Descargar](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.6/TalisShot-Setup.exe)** · [Más info](apps/shot/README.md) |
+| **[Talis Files](apps/files/README.md)** | Un explorador de archivos que reemplaza al de Windows, con pestañas, vistas previas, búsqueda instantánea y un lanzador. | Windows 10 en adelante. Linux (KDE Plasma): en desarrollo | **[Descargar](https://github.com/juanigarciadev/talis/releases/download/files-v0.3.4/TalisFiles-Setup.exe)** · [Más info](apps/files/README.md) |
+| **[Talis Replay](apps/replay/README.md)** | Guarda lo que acaba de pasar en la pantalla. La PC, Discord y el micrófono quedan separados, así que podés [sacar uno después de guardar](#talis-replay-arreglá-el-sonido-después-del-clip). | Windows 10 (2004) en adelante, con una placa de video que codifique H.264 | **[Descargar](https://github.com/juanigarciadev/talis/releases/download/replay-v0.1.5/TalisReplay-Setup.exe)** · [Más info](apps/replay/README.md) |
+| **[Talis Notes](apps/notes/README.md)** | Notas en markdown o texto plano, como archivos comunes, con enlaces entre ellas. | Windows 10 en adelante. Linux (KDE Plasma): en desarrollo | Todavía sin publicar · [Más info](apps/notes/README.md) |
 
 ## De un vistazo
 
@@ -119,7 +120,20 @@ separado. Las pistas separadas vienen activadas; Discord tiene la suya cuando es
 
 También graba a pedido con pausa, comprime un clip para que entre en Discord y graba cualquiera de tus monitores. Más en [su README](apps/replay/README.md).
 
-**[Talis](apps/hub/README.md)** es un programa portátil que instala y actualiza a los otros.
+**[Talis](apps/hub/README.md)** es un programa portátil que instala y actualiza a los otros. [Más info](apps/hub/README.md).
+
+## Linux (en desarrollo)
+
+Talis Hub, Notes, Files y Shot ya funcionan en Linux, probados solo en **KDE Plasma con Wayland**. Todavía no hay nada
+publicado para Linux: se compilan desde el código y cada programa tiene su instalador (`talis-files --setup`,
+`talis-shot --setup`, `talis-notes --setup`). Replay todavía no funciona ahí.
+
+- **Files:** el lanzador con la tecla Super, el ícono junto al reloj, ubicaciones de red (carpetas compartidas, SFTP y
+  WebDAV a través de KDE) y vista previa de video y sonido (necesita `ffmpeg`).
+- **Shot:** las mismas marcas que en Windows, con Impr Pant tomada del programa que la tenga y devuelta al apagar la
+  opción. La selección puede abarcar varios monitores.
+- Lo que falta, sobre todo **los atajos globales y el lanzador en escritorios que no sean Plasma**, está en el README de
+  [Talis Shot](apps/shot/README.md#linux-in-progress-not-released) y en el de [Talis Files](apps/files/README.md#linux-in-progress-not-released), en inglés.
 
 ## Hoja de ruta
 
@@ -128,8 +142,10 @@ Ideas para más adelante, sin orden. Lo de cada programa está en su propio READ
 
 ## Instalar
 
-1. Pulsá **Descargar** junto al programa que quieras: baja el instalador de su versión más nueva.
-2. Ejecutalo, elegí tus opciones y pulsá **Instalar**.
+1. Pulsá **Descargar** junto al programa que quieras: baja el instalador de su versión más nueva. **Más info** abre el
+   README de ese programa.
+2. Ejecutalo, elegí tus opciones y pulsá **Instalar**. Cada opción se puede cambiar después desde dentro del programa
+   (sus Ajustes, o el menú de su ícono), sin volver a abrir el instalador.
 
 Las versiones anteriores están en [Releases](https://github.com/juanigarciadev/talis/releases). Cada programa se
 actualiza solo desde entonces y se desinstala desde *Aplicaciones instaladas* de Windows.

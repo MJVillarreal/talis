@@ -15,6 +15,7 @@
   <a href="https://github.com/juanigarciadev/talis/releases?q=shot-v"><img alt="Latest Talis Shot" src="https://img.shields.io/github/v/release/juanigarciadev/talis?filter=shot-v*&label=Talis%20Shot&labelColor=232326&color=0a64c8"></a>
   <a href="https://github.com/juanigarciadev/talis/releases?q=replay-v"><img alt="Latest Talis Replay" src="https://img.shields.io/github/v/release/juanigarciadev/talis?filter=replay-v*&label=Talis%20Replay&labelColor=232326&color=0a64c8"></a>
   <img alt="Windows 10 and later" src="https://img.shields.io/badge/Windows-10_and_later-3d3d44?labelColor=232326">
+  <a href="#linux-in-progress"><img alt="Linux, in progress" src="https://img.shields.io/badge/Linux-in_progress-3d3d44?labelColor=232326"></a>
   <img alt="Written in Rust" src="https://img.shields.io/badge/Rust-GPUI-3d3d44?labelColor=232326">
   <a href="https://www.virustotal.com"><img alt="Every release is scanned on VirusTotal" src="https://img.shields.io/badge/VirusTotal-every_release_scanned-3d3d44?labelColor=232326"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-3d3d44?labelColor=232326"></a>
@@ -71,16 +72,16 @@ comes from the Arabic for "the third".
 ## Get them all
 
 **[Download Talis](https://github.com/juanigarciadev/talis/releases/download/hub-v0.2.1/Talis.exe)**: one portable
-program that installs and updates any of the others. See [its README](apps/hub/README.md).
+program that installs and updates any of the others. [More info](apps/hub/README.md).
 
 ## Programs
 
 | Program | What it is | Runs on | Get it |
 |---------|------------|---------|--------|
-| **[Talis Shot](apps/shot/README.md)** | Screenshots you can draw on: arrows, boxes, text and covering what must not be seen. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.6/TalisShot-Setup.exe)** |
-| **[Talis Files](apps/files/README.md)** | A file explorer that replaces Windows Explorer, with tabs, previews, instant search and a launcher. | Windows 10 and later | **[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.3.4/TalisFiles-Setup.exe)** |
-| **[Talis Replay](apps/replay/README.md)** | Saves what just happened on screen. PC, Discord and microphone stay apart, so you can [take one out after saving](#talis-replay-fix-the-sound-after-the-clip). | Windows 10 (2004) and later, with a graphics card that encodes H.264 | **[Download](https://github.com/juanigarciadev/talis/releases/download/replay-v0.1.5/TalisReplay-Setup.exe)** |
-| **[Talis Notes](apps/notes/README.md)** | Notes in markdown or plain text, as ordinary files, with links between them. | Windows 10 and later | Not released yet |
+| **[Talis Shot](apps/shot/README.md)** | Screenshots you can draw on: arrows, boxes, ellipses, numbered circles, text, and pixelating or blurring what must not be seen. | Windows 10 and later. Linux (KDE Plasma): in progress | **[Download](https://github.com/juanigarciadev/talis/releases/download/shot-v0.1.6/TalisShot-Setup.exe)** · [More info](apps/shot/README.md) |
+| **[Talis Files](apps/files/README.md)** | A file explorer that replaces Windows Explorer, with tabs, previews, instant search and a launcher. | Windows 10 and later. Linux (KDE Plasma): in progress | **[Download](https://github.com/juanigarciadev/talis/releases/download/files-v0.3.4/TalisFiles-Setup.exe)** · [More info](apps/files/README.md) |
+| **[Talis Replay](apps/replay/README.md)** | Saves what just happened on screen. PC, Discord and microphone stay apart, so you can [take one out after saving](#talis-replay-fix-the-sound-after-the-clip). | Windows 10 (2004) and later, with a graphics card that encodes H.264 | **[Download](https://github.com/juanigarciadev/talis/releases/download/replay-v0.1.5/TalisReplay-Setup.exe)** · [More info](apps/replay/README.md) |
+| **[Talis Notes](apps/notes/README.md)** | Notes in markdown or plain text, as ordinary files, with links between them. | Windows 10 and later. Linux (KDE Plasma): in progress | Not released yet · [More info](apps/notes/README.md) |
 
 ## At a glance
 
@@ -148,6 +149,19 @@ You can repeat it: `TALIS_BENCH_SRC` and `TALIS_BENCH_DST` set to two folders, t
 
 </details>
 
+## Linux (in progress)
+
+Talis Hub, Notes, Files and Shot already run on Linux, tried only on **KDE Plasma with Wayland**. Nothing is released
+for it yet: build it from the source (below) and run each program's own installer (`talis-files --setup`,
+`talis-shot --setup`, `talis-notes --setup`). Replay does not run there yet.
+
+- **Files:** the launcher with the Super key, the icon next to the clock, network locations (shared folders, SFTP and
+  WebDAV through KDE), and video and sound preview (needs `ffmpeg`).
+- **Shot:** the same marks as on Windows, with Print Screen taken from whichever program has it and given back when
+  you turn it off. The selection can cross several monitors.
+- What is still missing, above all the **global shortcuts and the launcher on desktops other than Plasma**, is listed in
+  [Talis Shot](apps/shot/README.md#linux-in-progress-not-released) and [Talis Files](apps/files/README.md#linux-in-progress-not-released).
+
 ## Talis Replay: fix the sound after the clip
 
 A great play with someone talking over it, or your own microphone picking up what it should not: with most of the
@@ -174,8 +188,8 @@ Ideas for later, in no particular order. What belongs to one program is in its o
 
 - [ ] **A clipboard history:** text, pictures and files copied before, with search and pinned items, that never keeps
   what a password manager marks as private.
-- [ ] **Linux and macOS.** Linux is in progress (tried only on KDE Plasma with Wayland): Talis Hub, Notes, Files and Shot
-  run there; Replay does not yet. What is still missing, above all **global shortcuts and the launcher on desktops other
+- [ ] **Linux and macOS.** Linux is in progress (see [above](#linux-in-progress); tried only on KDE Plasma with Wayland):
+  Talis Hub, Notes, Files and Shot run there; Replay does not yet. What is still missing, above all **global shortcuts and the launcher on desktops other
   than Plasma** (GNOME, X11 sessions, tiling compositors), is listed in [Talis Shot](apps/shot/README.md#linux-in-progress-not-released).
   macOS has not been started. Until now the programs were Windows only. The interface already comes from
   [GPUI](https://crates.io/crates/gpui), which also runs on both, so the work is the code that talks to Windows.
@@ -198,8 +212,10 @@ Ideas for later, in no particular order. What belongs to one program is in its o
 
 ## Installing
 
-1. Click **Download** next to the program you want: it gets the installer of its newest version.
-2. Run it, choose your options and press **Install**.
+1. Click **Download** next to the program you want: it gets the installer of its newest version. **More info** opens
+   that program's own README.
+2. Run it, choose your options and press **Install**. Each option can be changed later from inside the program
+   (its Settings, or the menu of its icon), with no need to run the installer again.
 
 Older versions are in [Releases](https://github.com/juanigarciadev/talis/releases).
 
@@ -239,8 +255,10 @@ All programs speak English, or Spanish when Windows is in Spanish.
 <details>
 <summary><b>How to build it</b></summary>
 
-Developed on Windows 10 with Rust 1.100 (`x86_64-pc-windows-gnu` toolchain). No Visual Studio or Windows SDK
-needed.
+Developed on Windows 10 with Rust 1.100 (`x86_64-pc-windows-gnu` toolchain), and on Linux (Fedora, KDE Plasma) with
+the usual `x86_64-unknown-linux-gnu` one. No Visual Studio or Windows SDK needed. The steps below are for Windows; on
+Linux, `cargo build --release -p talis-files -p talis-shot -p talis-notes -p talis-hub` is enough once GPUI's system
+libraries are installed (Replay does not build there yet).
 
 1. Install Rust with [rustup](https://rustup.rs) and the GNU toolchain.
 2. Unpack [w64devkit](https://github.com/skeeto/w64devkit) into `%USERPROFILE%\w64devkit` and add its `bin` to
