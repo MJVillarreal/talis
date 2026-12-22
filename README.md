@@ -280,10 +280,9 @@ libraries are installed (Replay does not build there yet).
 1. Install Rust with [rustup](https://rustup.rs) and the GNU toolchain.
 2. Unpack [w64devkit](https://github.com/skeeto/w64devkit) into `%USERPROFILE%\w64devkit` and add its `bin` to
    the `PATH` (it provides `gcc`, `dlltool`, `windres` and `ar`).
-3. Adjust the two absolute paths in `.cargo/config.toml` (`dlltool` and `windres`) to your user.
-4. `cargo build --release` builds every program into `target\release\`. For just one:
+3. `cargo build --release` builds every program into `target\release\`. For just one:
    `cargo build --release -p talis-files`.
-5. `cargo test --release` runs all the tests.
+4. `cargo test --release` runs all the tests.
 
 Some programs need something else; see their README.
 
