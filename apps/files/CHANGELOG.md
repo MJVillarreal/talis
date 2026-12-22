@@ -1,5 +1,12 @@
 # Talis Files
 
+## 0.4.2
+
+### Fixes
+
+- Undoing a delete brings the file back also when its folder was opened by its short name (`C:\Users\LAPTOP~1`),
+  as happens with a user name that has a space.
+
 ## 0.4.1
 
 ### Fixes
